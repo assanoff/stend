@@ -50,7 +50,7 @@ templ HistoryPage(sessions []*mock.Session, currentSessionID string, history []*
 					<label class="form-label" for="hf-method">Method</label>
 					<select id="hf-method" class="form-select" name="method">
 						<option value="">Any</option>
-						for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"} {
+						for _, method := range []string{"GET", "QUERY", "POST", "PUT", "PATCH", "DELETE", "HEAD"} {
 							<option value={ method } selected?={ filters.Method == method }>{ method }</option>
 						}
 					</select>

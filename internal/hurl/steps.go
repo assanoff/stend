@@ -36,8 +36,8 @@ var (
 	// Requiring the URL prefix makes parsing robust against junk lines and broken
 	// JSON bodies (method-like lines inside a body start with a quote or bracket,
 	// not a URL).
-	methodRE     = regexp.MustCompile(`^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(https?://|\{\{|/)`)
-	methodURLRE  = regexp.MustCompile(`^\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)`)
+	methodRE     = regexp.MustCompile(`^\s*(GET|QUERY|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(https?://|\{\{|/)`)
+	methodURLRE  = regexp.MustCompile(`^\s*(GET|QUERY|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)`)
 	httpStatusRE = regexp.MustCompile(`^\s*HTTP\s+(\d{3})\b`)
 )
 

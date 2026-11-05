@@ -141,6 +141,28 @@ HTTP 200
 	}
 }
 
+func TestParseSteps_QueryMethod(t *testing.T) {
+	// QUERY (RFC 10008) starts a step like any other method; the step above
+	// must not swallow it.
+	src := `# Seed
+POST http://{{host}}/api/querier
+{"operation": "insert"}
+HTTP 200
+
+# Check
+QUERY http://{{host}}/api/querier
+{"operation": "select"}
+HTTP 200
+`
+	pf := ParseSteps(src)
+	if len(pf.Steps) != 2 {
+		t.Fatalf("steps=%d, want 2", len(pf.Steps))
+	}
+	if s := pf.Steps[1]; s.Title != "Check" || s.Method != "QUERY" {
+		t.Errorf("step 1: title=%q method=%q", s.Title, s.Method)
+	}
+}
+
 func TestParseSteps_MalformedStillSplits(t *testing.T) {
 	// an unterminated string (which hurlfmt chokes on) must not break the step parser
 	src := `# Test A

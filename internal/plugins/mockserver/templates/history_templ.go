@@ -93,7 +93,7 @@ func HistoryPage(sessions []*mock.Session, currentSessionID string, history []*m
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"} {
+			for _, method := range []string{"GET", "QUERY", "POST", "PUT", "PATCH", "DELETE", "HEAD"} {
 				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 5, "<option value=\"")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
