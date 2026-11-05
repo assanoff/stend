@@ -1,7 +1,10 @@
 package consumer
 
 import (
+	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/assanoff/skit/broker"
@@ -45,5 +48,30 @@ func TestRecord(t *testing.T) {
 	}
 	if !maps.Equal(got.Headers, map[string]any{"traceparent": "00-abc"}) {
 		t.Errorf("headers = %v, want only the AMQP headers", got.Headers)
+	}
+}
+
+// A binary body is kept with U+FFFD in place of the bytes that are not UTF-8,
+// so the history still encodes as a JSON answer.
+func TestMessagesBinaryBody(t *testing.T) {
+	c := &consumerInstance{config: consumerConfig{Name: "orders"}}
+	c.record(t.Context(), broker.Message{Data: []byte("ok\xff\xfe")})
+	m := &Module{consumers: map[string]*consumerInstance{"orders": c}}
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?consumer=orders", http.NoBody)
+	m.getMessagesHandler(w, r)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body)
+	}
+	var got struct {
+		Messages []Message `json:"messages"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 1 || got.Messages[0].Body != "ok\uFFFD" {
+		t.Errorf("messages = %+v", got.Messages)
 	}
 }

@@ -153,8 +153,8 @@ Timeouts: 5 s for reads, 15 s for writes.
 
 ### Responses
 
-- Reads: an array of objects keyed by column name; SQL `NULL` is `null`. **An empty result is
-  `null`, not `[]`.**
+- Reads: an array of objects keyed by column name; SQL `NULL` is `null`. An empty result is
+  `[]`.
 - `insert`, `update`, write `raw`: `{"status": "ok", "rows_affected": 3}`.
 - `truncate`: `TRUNCATE TABLE ... [RESTART IDENTITY] CASCADE` in one statement:
   `{"status": "ok", "truncated": ["orders", "order_items"], "restart_identity": true}`.

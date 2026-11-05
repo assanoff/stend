@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -164,8 +165,9 @@ func (c *consumerInstance) record(_ context.Context, msg broker.Message) broker.
 		Queue:      c.config.Queue,
 		RoutingKey: msg.Headers[rabbitmq.RoutingKeyHeader],
 		Headers:    amqpHeaders(msg.Headers),
-		Body:       string(msg.Data),
-		Timestamp:  time.Now(),
+		// A JSON string holds UTF-8 only: binary bytes become U+FFFD.
+		Body:      strings.ToValidUTF8(string(msg.Data), "\uFFFD"),
+		Timestamp: time.Now(),
 	})
 	if len(c.messages) > maxMessagesPerQueue {
 		c.messages = c.messages[1:]

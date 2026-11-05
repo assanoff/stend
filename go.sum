@@ -14,8 +14,8 @@ github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERo
 github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
 github.com/a-h/templ v0.3.1020 h1:ypAT/L5ySWEnZ6Zft/5yfoWXYYkhFNvEFOeeqecg4tw=
 github.com/a-h/templ v0.3.1020/go.mod h1:A2DlK61v+K+NRoGnhmYbNYVmtYHcFO5/AisMvBdDxTM=
-github.com/assanoff/skit v0.16.0 h1:gc9HTCA9MeFrqSDUAnfMoiDJd1dfRTLQ69vxykQhCcI=
-github.com/assanoff/skit v0.16.0/go.mod h1:OW6f2l3Q9z4dkUOtlofvEIwxB6+1iwt70zqyi/PxQpM=
+github.com/assanoff/skit v0.18.1 h1:74BoFpxoBFjh9K/R6t3qT9vmD+PddNl2FIvPdDIvgjw=
+github.com/assanoff/skit v0.18.1/go.mod h1:OW6f2l3Q9z4dkUOtlofvEIwxB6+1iwt70zqyi/PxQpM=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/brianvoe/gofakeit/v7 v7.11.0 h1:4fNuEED4iEMLkFvZmpMR7Npu87MbAg15zfmmUsGTYLI=

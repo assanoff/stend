@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -138,8 +139,9 @@ func (m *Module) connectHandler(w http.ResponseWriter, r *http.Request) {
 
 	sub.OnPublication(func(e centrifuge.PublicationEvent) {
 		msg := Message{
-			Channel:   req.Channel,
-			Data:      string(e.Data),
+			Channel: req.Channel,
+			// A JSON string holds UTF-8 only: binary bytes become U+FFFD.
+			Data:      strings.ToValidUTF8(string(e.Data), "\uFFFD"),
 			Timestamp: time.Now(),
 		}
 

@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/Masterminds/sprig/v3 v3.2.2
 	github.com/a-h/templ v0.3.1020
-	github.com/assanoff/skit v0.16.0
+	github.com/assanoff/skit v0.18.1
 	github.com/brianvoe/gofakeit/v7 v7.11.0
 	github.com/centrifugal/centrifuge-go v0.10.12
 	github.com/golang-jwt/jwt/v5 v5.3.1

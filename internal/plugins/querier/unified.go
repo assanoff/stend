@@ -239,7 +239,8 @@ func scanRows(rows *sql.Rows) ([]map[string]any, error) {
 			case nil:
 				rowMap[column] = nil
 			case []byte:
-				rowMap[column] = string(v)
+				// A JSON string holds UTF-8 only: binary bytea bytes become U+FFFD.
+				rowMap[column] = strings.ToValidUTF8(string(v), "\uFFFD")
 			default:
 				rowMap[column] = v
 			}

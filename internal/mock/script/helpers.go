@@ -2,6 +2,7 @@ package script
 
 import (
 	"text/template"
+	"uuid"
 
 	"github.com/brianvoe/gofakeit/v7"
 )
@@ -45,7 +46,7 @@ func helpers() template.FuncMap {
 		"fakeEmail":     gofakeit.Email,
 		"fakeCity":      gofakeit.City,
 		"fakeCountry":   gofakeit.Country,
-		"fakeUUID":      gofakeit.UUID,
+		"fakeUUID":      newUUID,
 		"fakeBool":      gofakeit.Bool,
 		"fakeWord":      gofakeit.Word,
 
@@ -56,5 +57,14 @@ func helpers() template.FuncMap {
 			}
 			return choices[gofakeit.Number(0, len(choices)-1)]
 		},
+
+		// uuidv4 replaces Sprig's, so every UUID comes from the standard
+		// library.
+		"uuidv4": newUUID,
 	}
+}
+
+// newUUID returns a new random (version 4) UUID in the canonical form.
+func newUUID() string {
+	return uuid.New().String()
 }

@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -88,10 +89,12 @@ func (c *Client) Exec(ctx context.Context, service string, cmd []string) (Result
 	if err != nil {
 		return Result{}, err
 	}
+	// The output goes into a JSON answer, which holds UTF-8 only: binary
+	// bytes become U+FFFD.
 	return Result{
 		ExitCode: code,
-		Stdout:   stdout.String(),
-		Stderr:   stderr.String(),
+		Stdout:   strings.ToValidUTF8(stdout.String(), "\uFFFD"),
+		Stderr:   strings.ToValidUTF8(stderr.String(), "\uFFFD"),
 	}, nil
 }
 

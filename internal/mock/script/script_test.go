@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/assanoff/stend/internal/mock"
 )
@@ -124,6 +125,22 @@ func TestHelpersSeqIsPerRender(t *testing.T) {
 			out.Pick != "only" || out.N != 5 || len(out.D) != 4 {
 			t.Fatalf("got %+v", out)
 		}
+	}
+}
+
+// fakeUUID and Sprig's uuidv4 render a new random version 4 UUID in the
+// canonical form.
+func TestHelpersUUID(t *testing.T) {
+	r := render(t, mock.EngineGoTemplate, `body: '{{ fakeUUID }} {{ uuidv4 }}'`, request(""))
+	a, b, _ := strings.Cut(r.Body, " ")
+	for _, s := range []string{a, b} {
+		id, err := uuid.Parse(s)
+		if err != nil || id.String() != s || id[6]>>4 != 4 {
+			t.Errorf("got %q, want a canonical version 4 UUID", s)
+		}
+	}
+	if a == b {
+		t.Errorf("UUID repeated %q", a)
 	}
 }
 
