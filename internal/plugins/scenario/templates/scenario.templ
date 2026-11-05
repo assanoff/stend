@@ -1,0 +1,192 @@
+package templates
+
+import (
+	"strconv"
+
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+// ListPage is the list of bundles grouped by service (GET /api/scenario).
+templ ListPage(v ListView) {
+	@shell.Layout("Scenarios", "scenario") {
+		<div class="page-header">
+			<div>
+				<h1>Scenario bundles</h1>
+				<p class="page-description">Ordered .hurl tests (by reference or inline) compiled into one e2e run.</p>
+			</div>
+		</div>
+		if len(v.Services) == 0 {
+			<div class="empty-state"><div class="empty-state-text">No services with tests</div></div>
+		}
+		for _, svc := range v.Services {
+			<div class="card">
+				<div class="card-header">
+					<span class="card-title">{ svc.Service }</span>
+					<a class="btn btn-sm btn-primary" href={ templ.SafeURL(svc.NewURL) }>
+						@shell.Icon("plus", false, "")
+						New bundle
+					</a>
+				</div>
+				if len(svc.Scenarios) == 0 {
+					<div class="text-muted">No scenarios yet</div>
+				}
+				<ul class="item-list">
+					for _, s := range svc.Scenarios {
+						<li>
+							<span class="item-name code">
+								@shell.Icon("flask-conical", false, "text-muted")
+								{ s.Name }
+							</span>
+							<a class="btn btn-xs btn-outline" href={ templ.SafeURL(s.EditURL) }>
+								@shell.Icon("pencil", false, "")
+								Open
+							</a>
+						</li>
+					}
+				</ul>
+			</div>
+		}
+	}
+}
+
+// EditPage is the bundle editor: the form (a swappable fragment) + preview + run.
+templ EditPage(v EditView) {
+	@shell.Layout("Scenario — "+v.Name, "scenario") {
+		<div class="page-header">
+			<h1>Bundle · <span class="code">{ v.Service }</span></h1>
+			<div class="btn-group">
+				<button type="button" class="btn btn-sm btn-outline" hx-post="/api/scenario/preview" hx-include="#scenario-form" hx-target="#sc-preview" hx-swap="innerHTML">
+					@shell.Icon("file-text", false, "")
+					.hurl preview
+				</button>
+				<button type="button" class="btn btn-sm btn-primary" hx-post="/api/scenario/save" hx-include="#scenario-form" hx-target="#sc-status" hx-swap="innerHTML">
+					@shell.Icon("save", false, "")
+					Save
+				</button>
+				<button type="button" class="btn btn-sm btn-outline" hx-post="/api/scenario/run" hx-include="#scenario-form" hx-target="#sc-run" hx-swap="innerHTML">
+					@shell.Icon("play", false, "")
+					Run
+				</button>
+			</div>
+		</div>
+		<div id="sc-status" class="sc-status"></div>
+		<div id="scenario-form-wrap">
+			@FormFragment(v)
+		</div>
+		<div class="grid grid-2 gap-3 mt-2">
+			<div class="card">
+				<div class="card-header"><span class="card-title">.hurl preview</span></div>
+				<div id="sc-preview"><div class="empty-state"><div class="empty-state-text">Click “.hurl preview”</div></div></div>
+			</div>
+			<div class="card">
+				<div class="card-header"><span class="card-title">Run</span></div>
+				<div id="sc-run"><div class="empty-state"><div class="empty-state-text">Click “Run”</div></div></div>
+			</div>
+		</div>
+		<script src="/assets/sortable.min.js"></script>
+		<script src="/assets/scenario-dnd.js"></script>
+	}
+}
+
+// FormFragment is the swappable bundle form (add/remove/move mutations re-render it).
+templ FormFragment(v EditView) {
+	<form id="scenario-form" class="card sc-form">
+		<input type="hidden" name="service" value={ v.Service }/>
+		<input type="hidden" name="path" value={ v.Path }/>
+		<div class="form-group sc-name">
+			<label class="form-label" for="sc-name">Name</label>
+			<input class="form-input code" id="sc-name" name="name" value={ v.Name } placeholder="bundle name"/>
+		</div>
+		<div class="form-group">
+			<label class="form-label" for="sc-description">Description</label>
+			<textarea class="form-textarea sc-description" id="sc-description" name="description" placeholder="what this e2e scenario checks">{ v.Description }</textarea>
+		</div>
+		<div class="form-group">
+			<label class="form-label" for="sc-vars">Vars <span class="text-muted">(key=value per line) — bundle config</span></label>
+			<textarea class="code-editor sc-vars" id="sc-vars" name="vars" spellcheck="false" placeholder="host=localhost:8080&#10;stend_host=localhost:8081">{ v.Vars }</textarea>
+		</div>
+		<div class="section-label">Steps</div>
+		<div id="sc-steps" class="sc-steps">
+			for _, s := range v.Steps {
+				@stepCard(s, v.RefOptions)
+			}
+		</div>
+		<div class="mt-2 btn-group">
+			<button type="button" class="btn btn-sm btn-outline" hx-post="/api/scenario/mutate?op=add_ref" hx-include="#scenario-form" hx-target="#scenario-form-wrap" hx-swap="innerHTML">
+				@shell.Icon("file-text", false, "")
+				Add test (reference)
+			</button>
+			<button type="button" class="btn btn-sm btn-outline" hx-post="/api/scenario/mutate?op=add_hurl" hx-include="#scenario-form" hx-target="#scenario-form-wrap" hx-swap="innerHTML">
+				@shell.Icon("plus", false, "")
+				Add inline hurl
+			</button>
+		</div>
+	</form>
+}
+
+// stepCard is a step card: a label + a reference to a test OR inline hurl (a whole
+// file). .card-header is the DnD handle (scenario-dnd.js), data-entry/data-idx keep the order.
+templ stepCard(s StepView, refOptions []string) {
+	<fieldset class="card sc-step" data-entry data-idx={ strconv.Itoa(s.Index) }>
+		<div class="card-header dnd-handle" title="Drag to reorder">
+			<span class="sc-step-title">
+				@shell.Icon("grip-vertical", false, "text-muted")
+				<span class="card-title">#{ strconv.Itoa(s.Index + 1) }</span>
+				<span class="tag tag-gray">{ s.Kind }</span>
+			</span>
+			<button type="button" class="btn btn-xs btn-ghost btn-icon" title="Remove step" aria-label="Remove step" hx-post={ "/api/scenario/mutate?op=remove&i=" + strconv.Itoa(s.Index) } hx-include="#scenario-form" hx-target="#scenario-form-wrap" hx-swap="innerHTML">
+				@shell.Icon("trash-2", false, "")
+			</button>
+		</div>
+		<input type="hidden" name={ f(s.Index, "kind") } value={ s.Kind }/>
+		<div class="form-group">
+			<label class="form-label">Step label</label>
+			<input class="form-input" name={ f(s.Index, "name") } value={ s.Name } placeholder="e.g. seed / ownership check"/>
+		</div>
+		if s.Kind == "ref" {
+			<div class="form-group">
+				<label class="form-label">Test (.hurl)</label>
+				<select class="form-select code" name={ f(s.Index, "ref") }>
+					<option value="">— pick a test —</option>
+					for _, opt := range refOptions {
+						if opt == s.Ref {
+							<option value={ opt } selected>{ opt }</option>
+						} else {
+							<option value={ opt }>{ opt }</option>
+						}
+					}
+				</select>
+			</div>
+		} else {
+			<div class="form-group">
+				<label class="form-label">hurl (whole file)</label>
+				<textarea class="code-editor sc-hurl" name={ f(s.Index, "hurl") } spellcheck="false">{ s.Hurl }</textarea>
+			</div>
+		}
+	</fieldset>
+}
+
+// RunView is the SSE run of the compiled bundle (as in the Hurl Runner).
+templ RunView(eventsURL string) {
+	<div data-sse-url={ eventsURL }>
+		<pre class="code-block code-scroll" data-sse-log></pre>
+		<div class="mt-1" data-sse-done></div>
+	</div>
+}
+
+// Preview shows the compiled .hurl.
+templ Preview(hurl, diag string) {
+	if diag != "" {
+		<div class="alert alert-error mb-2"><pre class="code-block">{ diag }</pre></div>
+	}
+	<pre class="code-block code-scroll">{ hurl }</pre>
+}
+
+// Status is a result line (save etc.).
+templ Status(ok bool, msg string) {
+	if ok {
+		<div class="alert alert-success">{ msg }</div>
+	} else {
+		<div class="alert alert-error">{ msg }</div>
+	}
+}

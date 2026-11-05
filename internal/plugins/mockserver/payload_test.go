@@ -1,0 +1,145 @@
+package mockserver
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/assanoff/stend/internal/mock"
+)
+
+func post(body, contentType string) ([]*mock.Stub, error) {
+	r := httptest.NewRequest("POST", "/api/mockserver/api/mocks", strings.NewReader(body))
+	if contentType != "" {
+		r.Header.Set("Content-Type", contentType)
+	}
+	return readStubs(r)
+}
+
+func TestReadStubsFileFormat(t *testing.T) {
+	stubs, err := post(`[{"request":{"method":"GET","path":"/a","headers":{"X":"1"}},
+		"response":{"status":201}}]`, "application/json")
+	if err != nil || len(stubs) != 1 || stubs[0].Expect.Headers["X"][0] != mock.Equal("1") {
+		t.Fatalf("got %+v %v", stubs, err)
+	}
+	stubs, err = post("- request:\n    path: /y\n  response:\n    status: 200\n", "")
+	if err != nil || len(stubs) != 1 || stubs[0].Expect.Path.Arg != "/y" {
+		t.Fatalf("YAML without a content type: %+v %v", stubs, err)
+	}
+}
+
+// A single JSON object is not read as a mock: it falls to the short form,
+// which keeps only method, path, status, body and times.
+func TestReadStubsSingleObjectIsShortForm(t *testing.T) {
+	stubs, err := post(`{"request":{"method":"post","path":" /one ","headers":{"X":"y"}},
+		"response":{"status":201,"body":"b"},"context":{"times":2}}`, "application/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stubs[0]
+	if st.Expect.Method != mock.Equal("POST") || st.Expect.Path != mock.Equal("/one") ||
+		st.Expect.Headers != nil || st.Reply.Status != 201 || st.Reply.Body != "b" ||
+		st.Quota.Times != 2 {
+		t.Fatalf("got %+v %+v %+v", st.Expect, st.Reply, st.Quota)
+	}
+}
+
+func TestReadStubsShortForm(t *testing.T) {
+	stubs, err := post("request.path=/f&response.status=202&context.times=1",
+		"application/x-www-form-urlencoded")
+	if err != nil || stubs[0].Expect.Method != mock.Equal("GET") || stubs[0].Reply.Status != 202 {
+		t.Fatalf("got %+v %v", stubs, err)
+	}
+	for body, ct := range map[string]string{
+		`{"response":{"status":200}}`:              "application/json",
+		`{"request.path":"/x","context.times":-1}`: "application/json",
+		`[]`:              "application/json",
+		"- request: {}\n": "text/plain",
+		"   ":             "application/json",
+	} {
+		if _, err := post(body, ct); err == nil {
+			t.Errorf("%q (%s): want an error", body, ct)
+		}
+	}
+}
+
+func editorPost(t *testing.T, fields map[string]string) (*mock.Stub, error) {
+	t.Helper()
+	data, _ := json.Marshal(fields)
+	stubs, err := post(string(data), "application/json")
+	if err != nil {
+		return nil, err
+	}
+	return stubs[0], nil
+}
+
+func TestEditorFormStatic(t *testing.T) {
+	st, err := editorPost(t, map[string]string{
+		"form_version": "v2", "mode": "static",
+		"request.method.value": "", "request.path.matcher": "ShouldStartWith",
+		"request.path.value": " /orders ", "request.body.matcher": "ShouldContainSubstring",
+		"request.body.value":           "needle",
+		"request.query_params[0].name": "page", "request.query_params[0].value": "1",
+		"request.query_params[1].name": "", "request.query_params[1].value": "",
+		"request.headers[0].name": "X-Token", "request.headers[0].matcher": "ShouldMatch",
+		"request.headers[0].value": "^t",
+		"response.status":          "", "response.body": "  raw  ",
+		"response.headers[0].name": "Content-Type", "response.headers[0].value": "a, b,",
+		"response.delay.min": "10ms", "context.times": "-3", "state.locked": "on",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Expect.Method != mock.Equal("GET") ||
+		st.Expect.Path != (mock.Cond{Op: "ShouldStartWith", Arg: "/orders"}) ||
+		st.Expect.Body.Whole.Arg != "needle" || len(st.Expect.Query) != 1 ||
+		st.Expect.Headers["X-Token"][0].Op != "ShouldMatch" {
+		t.Fatalf("request: %+v", st.Expect)
+	}
+	if st.Reply.Status != 200 || st.Reply.Body != "  raw  " ||
+		strings.Join(st.Reply.Headers["Content-Type"], "|") != "a|b" ||
+		st.Reply.Delay != (mock.Delay{Min: 10 * time.Millisecond}) {
+		t.Fatalf("reply: %+v", st.Reply)
+	}
+	if st.Quota.Times != 0 || !st.Meta.Locked {
+		t.Fatalf("state: %+v %+v", st.Quota, st.Meta)
+	}
+}
+
+func TestEditorFormModes(t *testing.T) {
+	st, err := editorPost(t, map[string]string{
+		"form_version": "v2", "mode": "proxy", "request.path.value": "/p",
+		"proxy.host": " http://up ", "proxy.follow_redirect": "on", "proxy.keep_host": "yes",
+		"proxy.delay.min": "1ms", "proxy.delay.max": "2ms",
+		"proxy.headers[0].name": "Authorization", "proxy.headers[0].value": "Bearer t",
+	})
+	if err != nil || st.Forward.Host != "http://up" || !st.Forward.FollowRedirect ||
+		st.Forward.SkipVerifyTLS || !st.Forward.KeepHost || st.Reply != nil {
+		t.Fatalf("proxy: %+v %v", st, err)
+	}
+	st, err = editorPost(t, map[string]string{
+		"form_version": "v2", "mode": "Dynamic", "request.path.value": "/d",
+		"request.body.matcher": "Unknown", "request.body.value": "x",
+		"dynamic_response.engine": "lua", "dynamic_response.script": "  return {}  ",
+	})
+	if err != nil || st.Script.Source != "return {}" || st.Expect.Body.Fields["matcher"] != mock.Equal("Unknown") {
+		t.Fatalf("dynamic: %+v %v", st, err)
+	}
+	for name, fields := range map[string]map[string]string{
+		"no path":    {"form_version": "v2"},
+		"bad engine": {"form_version": "v2", "mode": "dynamic", "request.path.value": "/d", "dynamic_response.engine": "perl", "dynamic_response.script": "x"},
+		"no script":  {"form_version": "v2", "mode": "dynamic", "request.path.value": "/d", "dynamic_response.engine": "lua"},
+		"no host":    {"form_version": "v2", "mode": "proxy", "request.path.value": "/d"},
+		"bad delay":  {"form_version": "v2", "request.path.value": "/d", "response.delay.min": "5ms", "response.delay.max": "1ms"},
+	} {
+		if _, err := editorPost(t, fields); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if _, err := editorStub([]byte(`{"form_version":"v1"}`)); !errors.Is(err, errNotEditorForm) {
+		t.Fatalf("got %v", err)
+	}
+}

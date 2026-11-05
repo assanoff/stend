@@ -1,0 +1,227 @@
+package templates
+
+import "github.com/assanoff/stend/internal/ui/shell"
+
+// QuerierPage is the querier page: two forms (raw SQL / structured
+// operation), a preview panel for the resulting SQL and a results panel.
+// Both forms send an htmx POST to /api/querier/ui/{run,preview}; responses are
+// HTML fragments (RowsResult / ExecResult / SQLPreview / ErrorBox).
+// The wrapper is the shared shell.Layout (common navigation).
+templ QuerierPage() {
+	@shell.Layout("Querier", "querier") {
+		<div class="page-header">
+			<div>
+				<h1>SQL Querier</h1>
+				<p class="page-description">Run SQL against the service database, raw or built from a structured operation.</p>
+			</div>
+			<div class="tabs-list" role="tablist" aria-label="Query mode">
+				<button type="button" class="tabs-trigger active" id="tab-raw" role="tab" onclick="qMode('raw')">Raw SQL</button>
+				<button type="button" class="tabs-trigger" id="tab-structured" role="tab" onclick="qMode('structured')">Structured</button>
+			</div>
+		</div>
+		<div class="grid grid-2 gap-3">
+			<div>
+				<!-- ── RAW SQL ─────────────────────────────────────────── -->
+				<form
+					id="form-raw"
+					class="card"
+					hx-post="/api/querier/ui/run"
+					hx-target="#querier-results"
+					hx-swap="innerHTML"
+				>
+					<div class="card-header">
+						<span class="card-title">Raw SQL</span>
+					</div>
+					<div class="form-vertical">
+						<input type="hidden" name="mode" value="raw"/>
+						<div class="form-group">
+							<label class="form-label" for="q-method">Method</label>
+							<select id="q-method" name="method" class="form-select">
+								<option value="query">QUERY — read (rows)</option>
+								<option value="post">POST — mutation (rows_affected)</option>
+							</select>
+						</div>
+						<div class="form-group">
+							<label class="form-label" for="q-sql">SQL</label>
+							<textarea id="q-sql" name="sql" class="form-textarea code" rows="7" spellcheck="false" placeholder="SELECT id, status FROM orders LIMIT 100">SELECT id FROM orders LIMIT 100</textarea>
+						</div>
+						<div class="form-group">
+							<label class="form-label" for="q-args">Args <span class="text-muted">(JSON array, optional)</span></label>
+							<input id="q-args" type="text" name="args" class="form-input code" placeholder="[42, &#34;active&#34;]"/>
+						</div>
+						<label class="checkbox">
+							<input type="checkbox" name="use_base64" value="1"/> Base64-encode SQL on the client
+						</label>
+						<div class="btn-group">
+							<button type="submit" class="btn btn-primary">
+								@shell.Icon("play", false, "")
+								Run
+							</button>
+							<button type="button" class="btn btn-outline" hx-post="/api/querier/ui/preview" hx-target="#sql-preview" hx-swap="innerHTML">Preview</button>
+						</div>
+					</div>
+				</form>
+				<!-- ── STRUCTURED ──────────────────────────────────────── -->
+				<form
+					id="form-structured"
+					class="card hidden"
+					hx-post="/api/querier/ui/run"
+					hx-target="#querier-results"
+					hx-swap="innerHTML"
+				>
+					<div class="card-header">
+						<span class="card-title">Structured</span>
+					</div>
+					<div class="form-vertical">
+						<input type="hidden" name="mode" value="structured"/>
+						<div class="form-group">
+							<label class="form-label" for="q-op">Operation</label>
+							<select id="q-op" name="operation" class="form-select" onchange="qOp(this.value)">
+								<option value="select">select</option>
+								<option value="insert">insert</option>
+								<option value="update">update</option>
+								<option value="truncate">truncate</option>
+							</select>
+						</div>
+						<div class="form-group">
+							<label class="form-label" for="q-table">Table(s) <span class="text-muted">(csv for truncate)</span></label>
+							<input id="q-table" type="text" name="table" class="form-input code" placeholder="orders"/>
+						</div>
+						<div class="form-group q-f q-select">
+							<label class="form-label">Columns <span class="text-muted">(csv, empty = *)</span></label>
+							<input type="text" name="columns" class="form-input code" placeholder="id, code, status"/>
+						</div>
+						<div class="form-group q-f q-select q-update">
+							<label class="form-label">Where <span class="text-muted">(JSON array of predicates, optional)</span></label>
+							<textarea name="where" class="form-textarea code" rows="2" spellcheck="false" placeholder='[{&#34;column&#34;:&#34;status&#34;,&#34;op&#34;:&#34;eq&#34;,&#34;value&#34;:&#34;active&#34;}]'></textarea>
+						</div>
+						<div class="form-group q-f q-select">
+							<label class="form-label">Order by <span class="text-muted">(csv "col.asc|desc")</span></label>
+							<input type="text" name="order_by" class="form-input code" placeholder="id.desc"/>
+						</div>
+						<div class="form-group q-f q-select">
+							<label class="form-label">Limit</label>
+							<input type="number" name="limit" class="form-input code" placeholder="100" min="1" max="2000"/>
+						</div>
+						<div class="form-group q-f q-update">
+							<label class="form-label">Set <span class="text-muted">(JSON object)</span></label>
+							<textarea name="set" class="form-textarea code" rows="2" spellcheck="false" placeholder='{&#34;status&#34;:&#34;archived&#34;}'></textarea>
+						</div>
+						<div class="form-group q-f q-insert">
+							<label class="form-label">Rows <span class="text-muted">(JSON array of objects)</span></label>
+							<textarea name="rows" class="form-textarea code" rows="3" spellcheck="false" placeholder='[{&#34;id&#34;:1,&#34;code&#34;:&#34;A&#34;}]'></textarea>
+						</div>
+						<div class="form-group q-f q-insert">
+							<label class="form-label">On conflict</label>
+							<select name="on_conflict" class="form-select">
+								<option value="">(none)</option>
+								<option value="do_nothing">do_nothing</option>
+							</select>
+						</div>
+						<div class="btn-group">
+							<button type="submit" class="btn btn-primary">
+								@shell.Icon("play", false, "")
+								Run
+							</button>
+							<button type="button" class="btn btn-outline" hx-post="/api/querier/ui/preview" hx-target="#sql-preview" hx-swap="innerHTML">Preview</button>
+						</div>
+					</div>
+				</form>
+			</div>
+			<div>
+				<div class="card">
+					<div class="card-header"><span class="card-title">SQL preview</span></div>
+					<div id="sql-preview"><div class="empty-state"><div class="empty-state-text">Click “Preview”</div></div></div>
+				</div>
+				<div class="card">
+					<div class="card-header"><span class="card-title">Result</span></div>
+					<div id="querier-results"><div class="empty-state"><div class="empty-state-text">Click “Run”</div></div></div>
+				</div>
+			</div>
+		</div>
+		@querierScript()
+	}
+}
+
+// RowsResult is the table of rows for a read (QUERY/select).
+templ RowsResult(v RowsView) {
+	if v.Count == 0 {
+		<div class="empty-state"><div class="empty-state-text">0 rows</div></div>
+	} else {
+		<div class="mb-1"><span class="tag tag-success">{ itoa(v.Count) } rows</span></div>
+		<div class="table-scroll">
+			<table class="table table-compact">
+				<thead>
+					<tr>
+						for _, c := range v.Columns {
+							<th>{ c }</th>
+						}
+					</tr>
+				</thead>
+				<tbody>
+					for _, row := range v.Rows {
+						<tr>
+							for _, cell := range row {
+								<td class="code">{ cell }</td>
+							}
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+// ExecResult is a mutation result (rows_affected | truncated).
+templ ExecResult(v ExecView) {
+	<div class="alert alert-success">
+		<strong>{ v.Label }:</strong> <span class="code">{ v.Value }</span>
+	</div>
+}
+
+// SQLPreview is the resulting SQL built by the server (the Go builders are the source of truth).
+templ SQLPreview(sql string) {
+	<pre class="code-block">{ sql }</pre>
+}
+
+// ErrorBox is a query/build error.
+templ ErrorBox(msg string) {
+	<div class="alert alert-error"><span class="code">{ msg }</span></div>
+}
+
+// querierScript holds the client-side mode/operation toggles and base64-encodes
+// raw SQL on submit (the client encodes, the server accepts both formats). It
+// runs where it stands (after the forms), also when the page arrives through a
+// boosted navigation, where DOMContentLoaded does not fire. The encoder hangs
+// on #form-raw, so a repeated visit does not stack listeners.
+templ querierScript() {
+	<script>
+		function qMode(m) {
+			var isRaw = m === 'raw';
+			document.getElementById('form-raw').classList.toggle('hidden', !isRaw);
+			document.getElementById('form-structured').classList.toggle('hidden', isRaw);
+			document.getElementById('tab-raw').classList.toggle('active', isRaw);
+			document.getElementById('tab-structured').classList.toggle('active', !isRaw);
+			document.getElementById('tab-raw').setAttribute('aria-selected', String(isRaw));
+			document.getElementById('tab-structured').setAttribute('aria-selected', String(!isRaw));
+		}
+		function qOp(op) {
+			document.querySelectorAll('#form-structured .q-f').forEach(function(el){ el.classList.add('hidden'); });
+			document.querySelectorAll('#form-structured .q-' + op).forEach(function(el){ el.classList.remove('hidden'); });
+		}
+		// base64-encode raw SQL (as UTF-8) before an htmx request from the raw form.
+		// htmx 4: htmx:config:request, the body is the FormData in detail.ctx.request.
+		document.getElementById('form-raw').addEventListener('htmx:config:request', function(evt) {
+			var cb = this.querySelector('input[name=use_base64]');
+			var body = evt.detail.ctx.request.body;
+			var sql = body && body.get('sql');
+			if (!cb || !cb.checked || !sql) return;
+			var bytes = new TextEncoder().encode(sql), bin = '';
+			for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+			body.set('sql', btoa(bin));
+			body.set('encoding', 'base64');
+		});
+		qMode('raw');
+		qOp('select');
+	</script>
+}

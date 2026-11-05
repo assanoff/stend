@@ -1,0 +1,114 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+
+	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+templ VisualizePage(sessions []*mock.Session, currentSessionID string) {
+	@Layout("Visualize", "visualize", sessions, currentSessionID) {
+		<div class="page-header">
+			<div>
+				<h1>Request flow</h1>
+				<p class="page-description">Who called the mock server in this session, and where proxy stubs forwarded the calls.</p>
+			</div>
+		</div>
+		<div
+			id="visualization-container"
+			hx-get={ "/api/mockserver/fragments/visualization?session=" + url.QueryEscape(currentSessionID) }
+			hx-trigger="load"
+			hx-swap="innerHTML"
+		>
+			<div class="card loading">
+				<div class="spinner"></div>
+				<span>Loading the request flow…</span>
+			</div>
+		</div>
+		<script src="/assets/mermaid.min.js"></script>
+	}
+}
+
+templ Visualization(view VisualizationViewModel) {
+	<form
+		id="visualization-form"
+		class="card visualization-filters"
+		hx-get="/api/mockserver/fragments/visualization"
+		hx-target="#visualization-container"
+		hx-swap="innerHTML"
+	>
+		<input type="hidden" name="session" value={ view.SessionID }/>
+		<div class="visualization-filters-grid">
+			<div>
+				<label class="form-label" for="viz-src">Source header</label>
+				<input id="viz-src" class="form-input code" type="text" name="src" list="header-options" value={ view.SrcHeader }/>
+			</div>
+			<div>
+				<label class="form-label" for="viz-dest">Destination header</label>
+				<input id="viz-dest" class="form-input code" type="text" name="dest" list="header-options" value={ view.DestHeader }/>
+			</div>
+			<div class="visualization-filter-actions">
+				<button type="submit" class="btn btn-primary">Apply</button>
+			</div>
+		</div>
+		<datalist id="header-options">
+			for _, header := range view.AvailableHeaders {
+				<option value={ header }></option>
+			}
+		</datalist>
+	</form>
+	if view.HasData && view.Graph != "" {
+		<div class="visualization-body">
+			<div class="card visualization-graph">
+				<div class="mermaid">
+					{ view.Graph }
+				</div>
+			</div>
+			<aside class="card visualization-side">
+				<div class="visualization-stats">
+					<div>
+						<strong>{ fmt.Sprintf("%d", view.RequestCount) }</strong>
+						<span>Requests</span>
+					</div>
+					<div>
+						<strong>{ fmt.Sprintf("%d", view.ProxyCount) }</strong>
+						<span>Proxy hops</span>
+					</div>
+				</div>
+				if len(view.Nodes) > 0 {
+					<div class="section-label">Nodes</div>
+					<ul class="item-list nodes-list">
+						for _, node := range view.Nodes {
+							<li><span class="code">{ node }</span></li>
+						}
+					</ul>
+				}
+			</aside>
+		</div>
+		<script>
+			// mermaid.min.js may still be loading (a boosted visit inserts the
+			// page's script after this fragment is requested): wait for it. The
+			// graph theme follows the page theme.
+			(function draw(tries) {
+				if (!window.mermaid) {
+					if (tries > 0) {
+						setTimeout(function () {
+							draw(tries - 1);
+						}, 100);
+					}
+					return;
+				}
+				var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+				mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral' });
+				mermaid.init(undefined, document.querySelectorAll('#visualization-container .mermaid'));
+			})(100);
+		</script>
+	} else {
+		<div class="card empty-state">
+			@shell.Icon("workflow", false, "icon-lg")
+			<div class="empty-state-text">No request flow data yet</div>
+		</div>
+	}
+}

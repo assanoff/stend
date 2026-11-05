@@ -1,0 +1,66 @@
+// Package hurl is the Hurl Runner UI module: a tree of suites plus runs with live
+// SSE progress. Execution goes through the shared engine in internal/hurl. Needs a
+// mounted tests/ directory and the hurl binary in the image (see the stend Dockerfile).
+package hurl
+
+import (
+	"net/http"
+
+	"github.com/assanoff/stend/internal/core"
+)
+
+// Plugin is the hurl UI module (implements core.Plugin plus the Install seam).
+type Plugin struct {
+	module *Module
+}
+
+// New creates the Hurl Runner module. workspaceRoot is the workspace root (the
+// directory with the services' test bundles; empty means cwd). selfBase is the
+// base URL of this same stend (http://localhost:<port>): the UI resets the DB
+// between matrix variants through its own /api/querier.
+func New(workspaceRoot, selfBase string) *Plugin {
+	return &Plugin{module: newModule(workspaceRoot, selfBase)}
+}
+
+func (p *Plugin) Name() string        { return "hurl" }
+func (p *Plugin) DisplayName() string { return "Hurl Runner" }
+func (p *Plugin) Description() string { return "Browse and run hurl suites with live progress (SSE)" }
+func (p *Plugin) Icon() string        { return "🧪" }
+
+func (p *Plugin) Initialize(_ core.PluginConfig) error { return nil }
+
+// Install registers the routes through the transport seam.
+func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
+	handle("GET /api/hurl", http.HandlerFunc(p.module.treePage))
+	handle("GET /api/hurl/nav", http.HandlerFunc(p.module.navFragment))
+	handle("GET /api/hurl/tree", http.HandlerFunc(p.module.treeJSON))
+	handle("GET /api/hurl/file", http.HandlerFunc(p.module.fileView))
+	handle("POST /api/hurl/file", http.HandlerFunc(p.module.createFile))
+	handle("GET /api/hurl/run", http.HandlerFunc(p.module.runFragment))
+	handle("GET /api/hurl/events", http.HandlerFunc(p.module.events))
+	// editor: writes into the mounted tests/ directory (rw).
+	handle("POST /api/hurl/save", http.HandlerFunc(p.module.save))
+	handle("POST /api/hurl/step", http.HandlerFunc(p.module.stepSave))
+	handle("POST /api/hurl/check", http.HandlerFunc(p.module.check))
+	handle("POST /api/hurl/format", http.HandlerFunc(p.module.format))
+	handle("POST /api/hurl/suite", http.HandlerFunc(p.module.createSuite))
+	handle("GET /api/hurl/vars", http.HandlerFunc(p.module.getVars))
+	handle("POST /api/hurl/vars", http.HandlerFunc(p.module.saveVars))
+	// env management: service configs (.env* + tests/<suite>/vars.env) from the UI.
+	handle("GET /api/hurl/config", http.HandlerFunc(p.module.configList))
+	handle("POST /api/hurl/config/file", http.HandlerFunc(p.module.configFileSave))
+	// suite description (doc.md): markdown rendering (goldmark) + edit/create.
+	handle("GET /api/hurl/doc", http.HandlerFunc(p.module.docView))
+	handle("POST /api/hurl/doc", http.HandlerFunc(p.module.docSave))
+	// plain-text editor (a simpler UI): just the page; save/check/format treat
+	// .hurl as text, without a structured form.
+	handle("GET /api/hurl/edit", http.HandlerFunc(p.module.editPage))
+	// static files of the HTML report (index.html + store/…); relative links in
+	// index.html resolve under the same prefix.
+	handle("GET /api/hurl/report/", p.module.reportFiles())
+}
+
+func (p *Plugin) HasUI() bool        { return true }
+func (p *Plugin) UIPath() string     { return "/api/hurl" }
+func (p *Plugin) HealthCheck() error { return nil } // missing hurl is not fatal
+func (p *Plugin) Close() error       { return nil }

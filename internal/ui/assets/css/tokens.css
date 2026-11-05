@@ -1,0 +1,144 @@
+/* tokens.css — design tokens of the stend UI. Layer 1 of 4
+ * (tokens → base → components → pages); nothing here selects an element.
+ *
+ * Colors follow the shadcn/ui "neutral" theme: a background/foreground pair
+ * per surface (card, popover, primary, secondary, muted, accent, destructive)
+ * plus border, input and ring. Status colors (success, warning, info) are an
+ * addition of this UI: a text/icon color and a soft background each.
+ * theme.js sets <html data-theme="light|dark"> before the first paint. */
+
+:root {
+  color-scheme: light;
+
+  /* --- surfaces and text --- */
+  --background: #ffffff;
+  --foreground: #0a0a0a;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #ffffff;
+  --popover-foreground: #0a0a0a;
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --secondary: #f5f5f5;
+  --secondary-foreground: #171717;
+  --muted: #f5f5f5;
+  --muted-foreground: #737373;
+  --accent: #f5f5f5;
+  --accent-foreground: #171717;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e5e5e5;
+  --input: #e5e5e5;
+  --ring: #a3a3a3;
+  /* side panels (hurl navigation) sit a step off the page background */
+  --sidebar: #fafafa;
+  /* fields and code surfaces */
+  --input-background: transparent;
+  --code-background: #fafafa;
+  /* the <select> arrow (a chevron-down in --muted-foreground) */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+  /* --- status --- */
+  --success: #15803d;
+  --success-soft: #f0fdf4;
+  --warning: #b45309;
+  --warning-soft: #fffbeb;
+  --info: #1d4ed8;
+  --info-soft: #eff6ff;
+  --destructive-soft: #fef2f2;
+
+  /* --- typography: system stacks only, nothing to download --- */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji";
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco,
+    Consolas, "Liberation Mono", "Courier New", monospace;
+  --text-2xs: 0.6875rem; /* 11px: counters, timings */
+  --text-xs: 0.75rem;    /* 12px: badges, code blocks, captions */
+  --text-sm: 0.8125rem;  /* 13px: dense lists, tables, buttons */
+  --text-base: 0.875rem; /* 14px: body */
+  --text-lg: 1rem;
+  --text-xl: 1.125rem;
+  --text-2xl: 1.375rem;
+  --leading: 1.5;
+  --leading-tight: 1.25;
+  /* code runs on an 18px grid at 12px (one diff line per 18px) */
+  --leading-code: 1.5;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* --- spacing: a 4px grid --- */
+  --space-0-5: 0.125rem;
+  --space-1: 0.25rem;
+  --space-1-5: 0.375rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  /* --- shape --- */
+  --radius: 0.625rem;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* --- control heights --- */
+  --control-h: 2.25rem;
+  --control-h-sm: 2rem;
+  --control-h-xs: 1.625rem;
+  --navbar-h: 3.5rem;
+
+  /* --- elevation --- */
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.08), 0 1px 2px -1px rgb(0 0 0 / 0.08);
+  --shadow-lg: 0 10px 24px -6px rgb(0 0 0 / 0.16), 0 4px 8px -4px rgb(0 0 0 / 0.1);
+  --overlay: rgb(0 0 0 / 0.5);
+  /* the focus ring: a soft halo in the ring color */
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--ring) 45%, transparent);
+
+  --duration: 120ms;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --background: #0a0a0a;
+  --foreground: #fafafa;
+  --card: #171717;
+  --card-foreground: #fafafa;
+  --popover: #171717;
+  --popover-foreground: #fafafa;
+  --primary: #e5e5e5;
+  --primary-foreground: #171717;
+  --secondary: #262626;
+  --secondary-foreground: #fafafa;
+  --muted: #262626;
+  --muted-foreground: #a3a3a3;
+  --accent: #262626;
+  --accent-foreground: #fafafa;
+  --destructive: #f87171;
+  --destructive-foreground: #0a0a0a;
+  --border: rgb(255 255 255 / 0.1);
+  --input: rgb(255 255 255 / 0.15);
+  --ring: #737373;
+  --sidebar: #121212;
+  --input-background: rgb(255 255 255 / 0.04);
+  --code-background: #111111;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a3a3a3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+  --success: #4ade80;
+  --success-soft: rgb(74 222 128 / 0.12);
+  --warning: #fbbf24;
+  --warning-soft: rgb(251 191 36 / 0.12);
+  --info: #60a5fa;
+  --info-soft: rgb(96 165 250 / 0.12);
+  --destructive-soft: rgb(248 113 113 / 0.12);
+
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.5);
+  --shadow-lg: 0 12px 28px -6px rgb(0 0 0 / 0.6);
+  --overlay: rgb(0 0 0 / 0.65);
+}

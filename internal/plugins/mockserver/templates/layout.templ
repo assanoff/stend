@@ -1,0 +1,62 @@
+package templates
+
+import (
+	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+// Layout is a mock server page: the shared head assets and navbar
+// (MockServer active), the mock server's own bar (Subnav) and session strip,
+// the page and the single modal mount point. page is the active sub-page:
+// history, mocks or visualize.
+templ Layout(title, page string, sessions []*mock.Session, currentSessionID string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>{ title } - stend</title>
+			@shell.HeadAssets()
+		</head>
+		<body>
+			<div class="layout">
+				@shell.Navbar("mockserver")
+				@Subnav(page, currentSessionID)
+				@SessionsBar(sessions, currentSessionID)
+				<main class="content">
+					<div
+						id="initial-status-banner"
+						hx-get="/api/mockserver/fragments/initial-status"
+						hx-trigger="load"
+						hx-target="this"
+						hx-swap="outerHTML"
+					></div>
+					{ children... }
+				</main>
+			</div>
+			<div id="modal-container"></div>
+		</body>
+	</html>
+}
+
+// closeModal is the close button of a modal: it removes the overlay.
+templ closeModal() {
+	<button type="button" class="btn btn-ghost btn-sm btn-icon modal-close" aria-label="Close" onclick="this.closest('.modal-overlay').remove()">
+		@shell.Icon("x", false, "")
+	</button>
+}
+
+// ErrorModal reports a failed fragment request in the modal container.
+templ ErrorModal(title, message string) {
+	<div class="modal-overlay" role="dialog" aria-modal="true" onclick="if(event.target===this)this.remove()">
+		<div class="modal modal-md">
+			<div class="modal-header">
+				<h3 class="modal-title">{ title }</h3>
+				@closeModal()
+			</div>
+			<div class="modal-body">
+				<div class="alert alert-error">{ message }</div>
+			</div>
+		</div>
+	</div>
+}

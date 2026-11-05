@@ -1,0 +1,81 @@
+services:
+  # PostgreSQL for the querier module
+  postgres:
+    image: postgres:15-alpine
+    container_name: stend-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: testdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # RabbitMQ for the publisher and consumer modules
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: stend-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Centrifugo for the websocket module
+  centrifugo:
+    image: centrifugo/centrifugo:v5
+    container_name: stend-centrifugo
+    command: centrifugo --config=/centrifugo/config.json
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./centrifugo/config.json:/centrifugo/config.json:ro
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # stend with every module enabled. A module turns on when its config file
+  # exists; the *.example files are mounted as is, and the hosts in them
+  # (localhost) are overridden below with the compose service names.
+  stend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: stend
+    environment:
+      STEND_LOG_LEVEL: info
+      DB_HOST: postgres
+      EVENTSOURCE_HOST: rabbitmq
+      CENTRIFUGO_WS_URL: ws://centrifugo:9000/connection/websocket
+    ports:
+      - "8080:8080" # mock engine
+      - "8081:8081" # admin API and UI
+    volumes:
+      - ./postgres.env.example:/opt/stend/postgres.env:ro
+      - ./rabbitmq.env.example:/opt/stend/rabbitmq.env:ro
+      - ./centrifugo.env.example:/opt/stend/centrifugo.env:ro
+      - ./consumer-config.yml.example:/opt/stend/consumer-config.yml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      centrifugo:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

@@ -1,0 +1,49 @@
+package templates
+
+import "github.com/assanoff/stend/internal/ui/shell"
+
+// Subnav is the mock server's bar under the shared navbar: its pages on the
+// left (page marks the active one), the current session and the session
+// actions on the right. New session and Reset change the current session,
+// so once either succeeds the page reloads without its query (a ?session=
+// may name a session that is gone). htmx 4 runs hx-on code with the event
+// detail in scope: ctx.response.raw is the fetch Response.
+templ Subnav(page, currentSessionID string) {
+	<div class="subnav">
+		<nav class="subnav-tabs" aria-label="Mock server pages">
+			@subnavLink("History", "/api/mockserver/history", page == "history")
+			@subnavLink("Mocks", "/api/mockserver/mocks", page == "mocks")
+			@subnavLink("Visualize", "/api/mockserver/visualize", page == "visualize")
+		</nav>
+		<div class="subnav-actions">
+			if currentSessionID != "" {
+				<span class="session-indicator" title={ "Current session " + currentSessionID }>{ shortID(currentSessionID) }</span>
+			}
+			<button
+				type="button"
+				class="btn btn-sm btn-secondary"
+				hx-post="/api/mockserver/sessions"
+				hx-swap="none"
+				hx-on::after:request="if (ctx.response?.raw.ok) location.assign(location.pathname)"
+			>
+				@shell.Icon("plus", false, "")
+				New session
+			</button>
+			<button
+				type="button"
+				class="btn btn-sm btn-danger"
+				hx-post="/api/mockserver/reset"
+				hx-confirm="Reset all sessions? Locked mocks are kept."
+				hx-swap="none"
+				hx-on::after:request="if (ctx.response?.raw.ok) location.assign(location.pathname)"
+			>
+				@shell.Icon("rotate-ccw", false, "")
+				Reset
+			</button>
+		</div>
+	</div>
+}
+
+templ subnavLink(label, href string, active bool) {
+	<a href={ templ.SafeURL(href) } class={ "subnav-link", templ.KV("active", active) } hx-boost="true">{ label }</a>
+}

@@ -1,0 +1,348 @@
+// Package hurl is stend's single runner engine: the collection model, suite
+// discovery, running the `hurl` binary with a per-line callback (which drives
+// the SSE progress in the UI) and report parsing. Used by the CLI
+// (`stend suite`/`run`) and the UI hurl module. DB reset (remigrate/truncate)
+// is NOT part of it: that is stack orchestration (make) and lives in the
+// calling layer.
+package hurl
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Mode is the hurl output mode.
+type Mode int
+
+const (
+	ModeTest    Mode = iota // --test
+	ModeVerbose             // --test --verbose
+	ModeReport              // --test --report-html <dir> --report-json <dir>
+)
+
+// Options are the parameters for running a single file.
+type Options struct {
+	Mode Mode
+	// VarFiles are --variables-file paths, applied in order (a later file
+	// overrides an earlier one, as in hurl). Empty → the default <dir>/vars.env
+	// next to the file (if present). Missing files are skipped silently. The
+	// stack enables per-group/per-variant variable overlays (base + overlay).
+	VarFiles      []string
+	ReportDir     string   // HTML report directory for ModeReport; empty → "report"
+	ExtraVars     []string // extra "name=value" variables → --variable (override vars files)
+	IgnoreAsserts bool     // --no-assert: don't fail on asserts ("plain HTTP" mode)
+	VeryVerbose   bool     // --very-verbose: show request/response (bodies) in the log
+	ToEntry       int      // --to-entry N (1-based): run the file up to entry N; 0 runs it all
+}
+
+// Suite is one suite: files (sorted by name) plus reset strategies from suite.conf.
+type Suite struct {
+	Name    string
+	Before  string      // remigrate (default) | truncate:t1,t2 | none
+	Between string      // none (default) | remigrate | truncate:t1,t2
+	Matrix  []MatrixVar // [matrix] section: run the suite once per variant
+	AppEnv  []string    // matrix keys applied as application env
+	Files   []string
+}
+
+// MatrixVar is one matrix variable ([matrix] section of suite.conf): a name
+// and its values. Variable order is preserved (deterministic expansion).
+type MatrixVar struct {
+	Name   string
+	Values []string
+}
+
+// Collection is a project's suite tree (rooted at <root>/tests).
+type Collection struct {
+	Root   string
+	Suites []Suite
+}
+
+// FileExists reports whether the path exists and is a file.
+func FileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
+}
+
+// SortedHurlFiles returns the directory's *.hurl files sorted by name.
+func SortedHurlFiles(dir string) ([]string, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, "*.hurl"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(matches)
+	return matches, nil
+}
+
+// Run runs `hurl --test --jobs 1 <file>` (+verbose/report, +vars.env if
+// present). onLine != nil → stdout/stderr are streamed line by line to the
+// callback (for SSE); onLine == nil → they inherit os.Stdout/os.Stderr
+// (colored CLI output). Returns (passed, err): err is set only when hurl can't
+// be started (no hurl binary); failing tests → (false, nil).
+func Run(ctx context.Context, file string, opts Options, onLine func(string)) (bool, error) {
+	if opts.Mode == ModeReport {
+		// the report directory must exist before hurl starts.
+		_ = os.MkdirAll(reportDir(opts), 0o755)
+	}
+	cmd := exec.CommandContext(ctx, "hurl", buildArgs(file, opts)...)
+
+	if onLine == nil {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return runResult(cmd.Run())
+	}
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return false, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return false, err
+	}
+	if err := cmd.Start(); err != nil {
+		return false, err
+	}
+	done := make(chan struct{}, 2)
+	scan := func(r io.Reader) {
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			onLine(sc.Text())
+		}
+		done <- struct{}{}
+	}
+	go scan(stdout)
+	go scan(stderr)
+	<-done
+	<-done
+	return runResult(cmd.Wait())
+}
+
+// reportDir is the HTML/JSON report directory (ModeReport); empty → "report".
+func reportDir(opts Options) string {
+	if opts.ReportDir != "" {
+		return opts.ReportDir
+	}
+	return "report"
+}
+
+// buildArgs builds the hurl command line from Options. It is a pure function
+// (apart from FileExists for vars files), split out for testability.
+// Vars order: first the VarFiles stack (in order, a later file overrides an
+// earlier one, as hurl's --variables-file does), then ExtraVars via --variable
+// (these override the files). Empty VarFiles → the default <dir>/vars.env next
+// to the file. Missing vars files are skipped silently.
+func buildArgs(file string, opts Options) []string {
+	args := []string{"--test", "--jobs", "1"}
+	switch opts.Mode {
+	case ModeVerbose:
+		args = append(args, "--verbose")
+	case ModeReport:
+		// html for the UI iframe; json for the detailed summary (ParseReport).
+		// Both go to the same directory; hurl accumulates consecutive runs.
+		dir := reportDir(opts)
+		args = append(args, "--report-html", dir, "--report-json", dir)
+	}
+	if opts.IgnoreAsserts {
+		args = append(args, "--no-assert")
+	}
+	if opts.VeryVerbose {
+		args = append(args, "--very-verbose")
+	}
+	if opts.ToEntry > 0 {
+		args = append(args, "--to-entry", strconv.Itoa(opts.ToEntry))
+	}
+	args = append(args, file)
+
+	varFiles := opts.VarFiles
+	if len(varFiles) == 0 {
+		// default: vars.env next to the suite file.
+		varFiles = []string{filepath.Join(filepath.Dir(file), "vars.env")}
+	}
+	for _, vf := range varFiles {
+		if FileExists(vf) {
+			args = append(args, "--variables-file", vf)
+		}
+	}
+	for _, kv := range opts.ExtraVars {
+		args = append(args, "--variable", kv)
+	}
+	return args
+}
+
+// runResult interprets the exec error: failing tests (ExitError) → (false,nil);
+// a startup problem (no binary, etc.) → (false,err).
+func runResult(err error) (bool, error) {
+	if err == nil {
+		return true, nil
+	}
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
+		return false, nil
+	}
+	return false, err
+}
+
+// Discover finds the suites under <root>/tests and fills in their reset
+// strategies from suite.conf.
+func Discover(root string) (*Collection, error) {
+	names, err := discoverSuiteNames(root)
+	if err != nil {
+		return nil, err
+	}
+	c := &Collection{Root: root}
+	for _, name := range names {
+		files, _ := SortedHurlFiles(filepath.Join(root, "tests", name))
+		cf := readConf(root, name)
+		c.Suites = append(c.Suites, Suite{Name: name, Before: cf.Before, Between: cf.Between, Matrix: cf.Matrix, AppEnv: cf.AppEnv, Files: files})
+	}
+	return c, nil
+}
+
+// discoverSuiteNames: tests/suite.list (in its order) or tests/*/ with *.hurl
+// (sorted), minus tests/.suiteignore.
+func discoverSuiteNames(root string) ([]string, error) {
+	testsDir := filepath.Join(root, "tests")
+	if list := filepath.Join(testsDir, "suite.list"); FileExists(list) {
+		return readListLines(list)
+	}
+	ignore := loadSuiteignore(filepath.Join(testsDir, ".suiteignore"))
+	entries, err := os.ReadDir(testsDir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		files, _ := SortedHurlFiles(filepath.Join(testsDir, e.Name()))
+		if len(files) == 0 || ignore[e.Name()] {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func readListLines(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out, sc.Err()
+}
+
+func loadSuiteignore(path string) map[string]bool {
+	m := map[string]bool{}
+	if lines, err := readListLines(path); err == nil {
+		for _, l := range lines {
+			m[l] = true
+		}
+	}
+	return m
+}
+
+// suiteConf is a parsed suite.conf.
+type suiteConf struct {
+	Before  string
+	Between string
+	Matrix  []MatrixVar // [matrix] section
+	AppEnv  []string    // application env keys: `env = FLAG_X, …`
+}
+
+// readConf reads tests/<suite>/suite.conf (defaults: before=remigrate, between=none).
+func readConf(root, suite string) suiteConf {
+	return parseConf(filepath.Join(root, "tests", suite, "suite.conf"))
+}
+
+// LoadMatrix reads the [matrix] section from <suiteDir>/suite.conf.
+// Empty dir, missing file or missing section → nil. Used by the CLI `stend run`.
+func LoadMatrix(suiteDir string) []MatrixVar {
+	if suiteDir == "" {
+		return nil
+	}
+	return parseConf(filepath.Join(suiteDir, "suite.conf")).Matrix
+}
+
+// parseConf parses suite.conf: before/between and `env =` (outside sections)
+// plus the [matrix] section (lines `name = v1, v2, …`).
+func parseConf(path string) suiteConf {
+	c := suiteConf{Before: "remigrate", Between: "none"}
+	f, err := os.Open(path)
+	if err != nil {
+		return c
+	}
+	defer f.Close()
+	section := ""
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+
+		if section == "matrix" {
+			if values := splitTrim(val, ","); key != "" && len(values) > 0 {
+				c.Matrix = append(c.Matrix, MatrixVar{Name: key, Values: values})
+			}
+			continue
+		}
+
+		if key == "env" { // comma-separated application env keys
+			c.AppEnv = splitTrim(val, ",")
+			continue
+		}
+
+		val = strings.Join(strings.Fields(val), "")
+		if val == "" {
+			continue
+		}
+		switch key {
+		case "before":
+			c.Before = val
+		case "between":
+			c.Between = val
+		}
+	}
+	return c
+}
+
+// splitTrim splits s by sep, trims spaces and drops empty parts.
+func splitTrim(s, sep string) []string {
+	var out []string
+	for p := range strings.SplitSeq(s, sep) {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}

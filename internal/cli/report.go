@@ -1,0 +1,47 @@
+package cli
+
+import (
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+
+	"github.com/assanoff/stend/internal/hurl"
+)
+
+// reportCommand is `stend report`: works with the hurl HTML report (report/).
+type reportCommand struct {
+	Open reportOpenCmd `command:"open" description:"open report/index.html in a browser"`
+}
+
+// reportOpenCmd is `stend report open`.
+type reportOpenCmd struct{}
+
+func (reportOpenCmd) Execute(_ []string) error {
+	abs, err := filepath.Abs(filepath.Join("report", "index.html"))
+	if err != nil {
+		return err
+	}
+	if !hurl.FileExists(abs) {
+		return fmt.Errorf("report not found: %s (run `stend suite --report` first)", abs)
+	}
+	fmt.Printf("[REPORT] Opening file://%s\n", abs)
+	return openInBrowser(abs)
+}
+
+// openInBrowser opens the path with the OS default application (open/xdg-open).
+func openInBrowser(path string) error {
+	var opener string
+	switch runtime.GOOS {
+	case "darwin":
+		opener = "open"
+	case "windows":
+		opener = "explorer"
+	default:
+		opener = "xdg-open"
+	}
+	if _, err := exec.LookPath(opener); err != nil {
+		return fmt.Errorf("%q not found for opening the report; open it manually: file://%s", opener, path)
+	}
+	return exec.Command(opener, path).Start()
+}

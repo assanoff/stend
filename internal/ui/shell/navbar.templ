@@ -1,0 +1,41 @@
+package shell
+
+// Navbar is the shared top navbar: the logo mark + name, the module links from
+// DefaultNav (active marks the current module by Slug) and the theme toggle.
+templ Navbar(active string) {
+	<nav class="navbar">
+		<a class="navbar-brand" href="/" title="stend">
+			@Logo()
+			<span class="navbar-title">stend</span>
+		</a>
+		<div class="navbar-menu">
+			for _, it := range DefaultNav() {
+				<a href={ templ.SafeURL(it.Href) } class={ NavLinkClass(it.Slug == active) } { BoostAttrs(it)... }>{ it.Label }</a>
+			}
+		</div>
+		<div class="navbar-actions">
+			@ThemeToggle()
+		</div>
+	</nav>
+}
+
+// ThemeToggle is the light/dark switch (theme.js). It carries both icons; CSS
+// shows the one for the current data-theme, so it stays right after a boosted
+// navigation without any JS.
+templ ThemeToggle() {
+	<button type="button" class="btn btn-ghost btn-icon nav-theme" onclick="toggleTheme()" title="Light / dark theme" aria-label="Toggle theme">
+		@Icon("moon", false, "theme-icon-light")
+		@Icon("sun", false, "theme-icon-dark")
+	</button>
+}
+
+// Logo is the stend mark (a dot in square brackets: a test stand), the same
+// drawing as assets/favicon.svg but colored by the theme tokens, so it follows
+// the in-app theme toggle rather than the OS scheme.
+templ Logo() {
+	<svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true">
+		<rect class="logo-bg" width="32" height="32" rx="8"></rect>
+		<path class="logo-mark" d="M13 9H9.5v14H13M19 9h3.5v14H19" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+		<circle class="logo-dot" cx="16" cy="16" r="2.25"></circle>
+	</svg>
+}

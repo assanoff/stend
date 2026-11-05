@@ -1,0 +1,54 @@
+package templates
+
+import "github.com/assanoff/stend/internal/ui/shell"
+
+// EditPane is the .hurl text editor fragment (swapped into #hurl-main, like
+// view/run): a header with the name and actions + <textarea> + status + run box.
+// The <textarea> is the source of truth. The actions (hurlfmt --check/--format,
+// save, run) live in assets/hurl-editor.js (loaded by the Page).
+templ EditPane(v EditView) {
+	<div id="editor-cfg" data-path={ v.Path } data-service={ v.Service }></div>
+	<div class="entry-head">
+		<h2 class="entry-title code">{ v.Name }</h2>
+		<div class="entry-actions btn-group">
+			<button type="button" class="btn btn-sm btn-outline" onclick="hurlEditor.check()">
+				@shell.Icon("check", false, "")
+				Check
+			</button>
+			<button type="button" class="btn btn-sm btn-outline" onclick="hurlEditor.format()">
+				@shell.Icon("code", false, "")
+				Format
+			</button>
+			<button type="button" class="btn btn-sm btn-primary" onclick="hurlEditor.save()">
+				@shell.Icon("save", false, "")
+				Save
+			</button>
+			<button type="button" class="btn btn-sm btn-outline" onclick="hurlEditor.run()">
+				@shell.Icon("play", false, "")
+				Run
+			</button>
+		</div>
+	</div>
+	<div id="editor-status" class="editor-status"></div>
+	<textarea id="hurl-src" class="code-editor" spellcheck="false" autocomplete="off" autocapitalize="off">{ v.Content }</textarea>
+	<div id="editor-run" class="mt-2"></div>
+}
+
+// EditPage is the editor as a whole page (direct navigation to /api/hurl/edit
+// without htmx): shell + EditPane + script. "Edit" in the entry view opens it as
+// a fragment (HX-Request) in #hurl-main, without leaving the tree.
+templ EditPage(v EditView) {
+	@shell.Layout("Editor — "+v.Name, "hurl") {
+		<div class="hurl-panel">
+			@EditPane(v)
+		</div>
+		<script src="/assets/line-gutter.js"></script>
+		<script src="/assets/hurl-nav.js"></script>
+		<script src="/assets/hurl-editor.js"></script>
+	}
+}
+
+// EditError is the editor error fragment.
+templ EditError(msg string) {
+	<div class="alert alert-error">{ msg }</div>
+}

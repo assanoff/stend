@@ -1,0 +1,75 @@
+package templates
+
+import (
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/assanoff/stend/internal/mock"
+)
+
+// SessionsBar is the session strip under the mock server bar. The list is
+// #sessions-list: it refreshes itself on session-data-updated (an
+// HX-Trigger of the stub and import endpoints) with the
+// /fragments/sessions-list fragment.
+templ SessionsBar(sessions []*mock.Session, currentSessionID string) {
+	<div class="sessions-bar">
+		<span class="sessions-bar-label">Sessions</span>
+		<div
+			id="sessions-list"
+			class="sessions-list"
+			hx-get={ "/api/mockserver/fragments/sessions-list?session=" + url.QueryEscape(currentSessionID) }
+			hx-trigger="session-data-updated from:body"
+			hx-target="#sessions-list"
+			hx-swap="innerHTML"
+		>
+			@SessionsListItems(sessions, currentSessionID)
+		</div>
+	</div>
+}
+
+// SessionsListItems renders only the list items (without the container that
+// carries the trigger). The /fragments/sessions-list fragment renders exactly
+// this and is swapped into the innerHTML of #sessions-list.
+templ SessionsListItems(sessions []*mock.Session, currentSessionID string) {
+	for _, session := range sessions {
+		@SessionItem(*session, currentSessionID)
+	}
+}
+
+templ SessionItem(session mock.Session, currentSessionID string) {
+	<a
+		class={ "session-item", templ.KV("active", session.ID == currentSessionID) }
+		href={ "/api/mockserver/history?session=" + url.QueryEscape(session.ID) }
+		title={ session.ID }
+	>
+		<span class="session-name">
+			if session.Name != "" {
+				{ session.Name }
+			} else {
+				{ shortID(session.ID) }
+			}
+		</span>
+		<span class="session-meta">
+			<span class="session-date">{ formatDate(session.Date) }</span>
+			<span class="session-count">{ mockCount(len(session.Mocks)) }</span>
+		</span>
+	</a>
+}
+
+func formatDate(t time.Time) string {
+	return t.Format("2006-01-02 15:04")
+}
+
+// mockCount is "1 mock" / "N mocks".
+func mockCount(n int) string {
+	if n == 1 {
+		return "1 mock"
+	}
+	return strconv.Itoa(n) + " mocks"
+}
+
+// shortID cuts an ID to its first eight characters for display.
+func shortID(id string) string {
+	return id[:min(len(id), 8)]
+}

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- stend mark: a dot in square brackets (a test stand). Drawn in the primary
+       token color: a near-black tile on light tab bars, a near-white tile on
+       dark ones, so it reads on both. -->
+  <style>
+    .bg { fill: #171717; }
+    .fg { stroke: #fafafa; fill: none; }
+    .dot { fill: #fafafa; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #e5e5e5; }
+      .fg { stroke: #171717; }
+      .dot { fill: #171717; }
+    }
+  </style>
+  <rect class="bg" width="32" height="32" rx="8"/>
+  <path class="fg" d="M13 9H9.5v14H13M19 9h3.5v14H19" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle class="dot" cx="16" cy="16" r="2.25"/>
+</svg>

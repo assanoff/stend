@@ -1,0 +1,103 @@
+package apidocs
+
+import "github.com/assanoff/stend/internal/ui/shell"
+
+// Page is the /api/docs page, server-rendered from the module registry inside
+// the shared shell (navbar, theme, head assets), so it can be reached by a
+// boosted navigation like every other module. Each route is a two-column item:
+// method/path/description/parameters on the left, examples on the right.
+templ Page(groups []Group, version, addr string) {
+	@shell.Layout("API", "api") {
+		<div class="page-header">
+			<div>
+				<h1>API</h1>
+				<p class="page-description"><span class="code">{ version }</span> · <span class="code">{ addr }</span></p>
+			</div>
+		</div>
+		<section class="api-intro">
+			<p>
+				The HTTP surface of the <code>stend</code> service. Admin/Control API, UI and static assets live on
+				<code>:8081</code>; the mock engine catches <code>ANY /*</code> on <code>:8080</code>.
+				Responses are JSON (except UI and exports); an error is a JSON object with an <code>error</code> field.
+			</p>
+			<div class="alert alert-warning">
+				<strong>Local tool.</strong> stend has database access and raw SQL
+				(<code>operation: raw</code>) — <b>never</b> expose it to a public network. CORS is disabled.
+			</div>
+			<div class="section-label">Routes</div>
+			<nav class="api-toc">
+				for _, g := range groups {
+					for _, r := range g.Routes {
+						<a href={ templ.SafeURL("#" + r.Anchor) }><span class="api-toc-method">{ r.Method }</span> { r.Path }</a>
+					}
+				}
+			</nav>
+		</section>
+		if len(groups) == 0 {
+			<p class="text-muted">No modules with doc metadata.</p>
+		}
+		for _, g := range groups {
+			<h2 class="api-group-title">{ g.Title }</h2>
+			<ul class="api-list">
+				for _, r := range g.Routes {
+					@routeItem(r)
+				}
+			</ul>
+		}
+	}
+}
+
+templ routeItem(r Route) {
+	<li class="api-item" id={ r.Anchor }>
+		<div class="api-row">
+			<div class="api-col">
+				<div class="api-route">
+					<span class={ "tag", "api-method", methodClass(r.Method) }>{ r.Method }</span>
+					<span class="api-path">{ r.Path }</span>
+				</div>
+				<p class="api-desc">{ r.Desc }</p>
+				if len(r.Params) > 0 {
+					<div class="section-label">{ r.ParamsLabel }</div>
+					<table class="table table-compact api-params">
+						<thead>
+							<tr><th>{ r.ParamsHead }</th><th>Type</th><th>Description</th></tr>
+						</thead>
+						<tbody>
+							for _, p := range r.Params {
+								<tr>
+									<td>
+										{ p.Name }
+										if p.Required {
+											<span class="api-required" title="required">*</span>
+										}
+									</td>
+									<td>{ p.Type }</td>
+									<td>{ p.Desc }</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				}
+				if r.RespType != "" {
+					<div class="section-label api-resp-label">Response</div>
+					<div class="api-resp">
+						<span class="code">{ r.RespType }</span>
+						if r.RespDesc != "" {
+							— { r.RespDesc }
+						}
+					</div>
+				}
+			</div>
+			<div class="api-col">
+				if r.ReqExample != "" {
+					<div class="section-label">Example request</div>
+					<pre class="code-block api-example"><code>{ r.ReqExample }</code></pre>
+				}
+				if r.RespExample != "" {
+					<div class="section-label">Example response</div>
+					<pre class="code-block api-example"><code>{ r.RespExample }</code></pre>
+				}
+			</div>
+		</div>
+	</li>
+}

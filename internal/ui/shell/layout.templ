@@ -1,0 +1,45 @@
+package shell
+
+// HeadAssets renders the <head> assets every stend page shares: the favicon,
+// the stylesheet set (tokens → base → components → pages), the theme script
+// (first of the scripts, so the theme is set before paint), htmx 4 with its
+// extensions, the SSE run client and the mock editor rows helper. Every
+// layout includes it, so a boosted navigation (which swaps only <body>) never
+// lands on a page whose head assets are missing.
+templ HeadAssets() {
+	<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"/>
+	<link rel="stylesheet" href="/assets/css/tokens.css"/>
+	<link rel="stylesheet" href="/assets/css/base.css"/>
+	<link rel="stylesheet" href="/assets/css/components.css"/>
+	<link rel="stylesheet" href="/assets/css/pages.css"/>
+	<script src="/assets/theme.js"></script>
+	<script src="/assets/htmx.min.js"></script>
+	<script src="/assets/hx-prompt.js"></script>
+	<script src="/assets/htmx-json-enc.js"></script>
+	<script src="/assets/sse-run.js"></script>
+	<script src="/assets/mock-editor.js"></script>
+}
+
+// Layout is the shared page wrapper for UI modules (navbar + content). It is
+// simple (no sidebar/sessions — those are mockserver-specific, it has its own
+// layout). Assets come from embed (/assets). active is the Slug of the current
+// module, highlighted in the navbar.
+templ Layout(title, active string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>{ title } - stend</title>
+			@HeadAssets()
+		</head>
+		<body>
+			<div class="layout">
+				@Navbar(active)
+				<main class="content">
+					{ children... }
+				</main>
+			</div>
+		</body>
+	</html>
+}

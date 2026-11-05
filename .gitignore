@@ -1,0 +1,11 @@
+.DS_Store
+.vscode/
+/build/
+/coverage/
+/sessions/
+
+# Local module configs (copy from the *.example templates)
+/postgres.env
+/rabbitmq.env
+/centrifugo.env
+/consumer-config.yml

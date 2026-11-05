@@ -1,0 +1,268 @@
+package templates
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+templ HistoryPage(sessions []*mock.Session, currentSessionID string, history []*mock.Record, filters HistoryFilterState) {
+	@Layout("History", "history", sessions, currentSessionID) {
+		<div class="page-header">
+			<div>
+				<h1>Request history</h1>
+				<p class="page-description">Requests the mock engine received in this session and how they were answered.</p>
+			</div>
+			<button
+				type="button"
+				class="btn btn-sm btn-outline"
+				hx-get="/api/mockserver/fragments/history-list"
+				hx-include="#history-filters"
+				hx-target="#history-list"
+				hx-swap="innerHTML"
+			>
+				@shell.Icon("refresh-cw", false, "")
+				Refresh
+			</button>
+		</div>
+		<form
+			id="history-filters"
+			class="card history-filters"
+			hx-get="/api/mockserver/fragments/history-list"
+			hx-target="#history-list"
+			hx-swap="innerHTML"
+		>
+			<input type="hidden" name="session" value={ filters.SessionID }/>
+			<div class="history-filters-grid">
+				<div>
+					<label class="form-label" for="hf-path">Path regex</label>
+					<input id="hf-path" class="form-input code" type="text" name="path" placeholder="/api.*" value={ filters.PathPattern }/>
+				</div>
+				<div>
+					<label class="form-label" for="hf-method">Method</label>
+					<select id="hf-method" class="form-select" name="method">
+						<option value="">Any</option>
+						for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"} {
+							<option value={ method } selected?={ filters.Method == method }>{ method }</option>
+						}
+					</select>
+				</div>
+				<div>
+					<label class="form-label" for="hf-status">Status</label>
+					<input id="hf-status" class="form-input code" type="number" name="status" placeholder="200" value={ filters.Status }/>
+				</div>
+				<div>
+					<label class="form-label" for="hf-limit">Limit</label>
+					<input id="hf-limit" class="form-input code" type="number" min="1" max="1000" name="limit" value={ fmt.Sprintf("%d", filters.Limit) }/>
+				</div>
+			</div>
+			<div class="history-filter-actions">
+				<label class="checkbox">
+					<input type="checkbox" name="only_failed" value="true" checked?={ filters.OnlyFailed }/>
+					Only failed
+				</label>
+				<div class="btn-group">
+					<a class="btn btn-sm btn-outline" href={ templ.SafeURL(filters.ExportURL) } target="_blank" rel="noopener">
+						@shell.Icon("download", false, "")
+						Export
+					</a>
+					<button type="submit" class="btn btn-sm btn-primary">Apply</button>
+				</div>
+			</div>
+		</form>
+		<div id="history-list" class="card history-list">
+			@HistoryList(currentSessionID, history)
+		</div>
+	}
+}
+
+// HistoryList is the history table of a session (the #history-list
+// fragment). sessionID goes into the detail links, so a record of a session
+// other than the current one opens too.
+templ HistoryList(sessionID string, history []*mock.Record) {
+	if len(history) == 0 {
+		<div class="empty-state">
+			@shell.Icon("inbox", false, "icon-lg")
+			<div class="empty-state-text">No requests yet</div>
+		</div>
+	} else {
+		<div class="table-scroll">
+			<table class="table">
+				<thead>
+					<tr>
+						<th scope="col">Time</th>
+						<th scope="col">Method</th>
+						<th scope="col">Path</th>
+						<th scope="col">Status</th>
+						<th scope="col">Mock</th>
+						<th scope="col" aria-label="Actions"></th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, entry := range history {
+						@HistoryRow(sessionID, *entry)
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+templ HistoryRow(sessionID string, entry mock.Record) {
+	<tr>
+		<td class="code text-muted">{ formatTime(entry.Request.Date) }</td>
+		<td><span class={ "tag", getMethodClass(entry.Request.Method) }>{ entry.Request.Method }</span></td>
+		<td class="code history-path">{ entry.Request.Path }</td>
+		<td><span class={ "tag", getStatusClass(entry.Response.Status) }>{ fmt.Sprintf("%d", entry.Response.Status) }</span></td>
+		<td class="code">
+			if entry.Hit.MockID != "" {
+				<span title={ entry.Hit.MockID }>{ shortID(entry.Hit.MockID) }</span>
+			} else {
+				<span class="text-muted">—</span>
+			}
+		</td>
+		<td class="history-actions">
+			<button
+				type="button"
+				class="btn btn-xs btn-ghost"
+				hx-get={ detailURL(sessionID, entry) }
+				hx-target="#modal-container"
+				hx-swap="innerHTML"
+			>
+				Details
+			</button>
+		</td>
+	</tr>
+}
+
+templ HistoryDetail(entry mock.Record) {
+	<div class="modal-overlay" role="dialog" aria-modal="true" onclick="if(event.target===this)this.remove()">
+		<div class="modal">
+			<div class="modal-header">
+				<h3 class="modal-title">Request details</h3>
+				@closeModal()
+			</div>
+			<div class="modal-body detail-body">
+				<div class="detail-head">
+					<span class={ "tag", getMethodClass(entry.Request.Method) }>{ entry.Request.Method }</span>
+					<span class="code">{ entry.Request.Path }</span>
+					<span class={ "tag", getStatusClass(entry.Response.Status) }>{ fmt.Sprintf("%d", entry.Response.Status) }</span>
+					<span class="text-muted code">{ entry.Request.Date.Format("2006-01-02 15:04:05.000") }</span>
+				</div>
+				<div class="section-label">Request headers</div>
+				if len(entry.Request.Headers) > 0 {
+					<pre class="code-block">{ headerText(entry.Request.Headers) }</pre>
+				} else {
+					<p class="text-muted">None</p>
+				}
+				if entry.Request.BodyString != "" {
+					<div class="section-label">Request body</div>
+					<pre class="code-block code-scroll">{ decodeBody(entry.Request.BodyString) }</pre>
+				}
+				<div class="section-label">Response headers</div>
+				if len(entry.Response.Headers) > 0 {
+					<pre class="code-block">{ headerText(entry.Response.Headers) }</pre>
+				} else {
+					<p class="text-muted">None</p>
+				}
+				if entry.Response.Body != nil {
+					<div class="section-label">Response body</div>
+					<pre class="code-block code-scroll">{ formatBody(entry.Response.Body) }</pre>
+				}
+			</div>
+			<div class="modal-footer">
+				<button type="button" class="btn btn-outline" onclick="this.closest('.modal-overlay').remove()">Close</button>
+			</div>
+		</div>
+	</div>
+}
+
+func formatTime(t time.Time) string {
+	return t.Format("15:04:05")
+}
+
+// detailURL links the details of a record: its session and its request time
+// (RFC 3339 with nanoseconds), both query-escaped — a time zone offset
+// carries a '+', which would otherwise arrive as a space.
+func detailURL(sessionID string, entry mock.Record) string {
+	q := url.Values{}
+	q.Set("session", sessionID)
+	q.Set("id", entry.Request.Date.Format(time.RFC3339Nano))
+	return "/api/mockserver/fragments/history-detail?" + q.Encode()
+}
+
+func getMethodClass(method string) string {
+	switch method {
+	case "GET":
+		return "tag-info"
+	case "POST":
+		return "tag-success"
+	case "PUT", "PATCH":
+		return "tag-warning"
+	case "DELETE":
+		return "tag-error"
+	default:
+		return ""
+	}
+}
+
+func getStatusClass(status int) string {
+	if status >= 200 && status < 300 {
+		return "tag-success"
+	} else if status >= 400 && status < 500 {
+		return "tag-warning"
+	} else if status >= 500 {
+		return "tag-error"
+	}
+	return "tag-info"
+}
+
+// headerText prints headers one per line, sorted by name: "Name: v1, v2".
+func headerText(h map[string][]string) string {
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(h)) {
+		b.WriteString(name + ": " + strings.Join(h[name], ", ") + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// decodeBody removes percent-encoding from the request/response body so that
+// form-urlencoded data is human-readable in Request Details: QueryUnescape
+// expands both %XX and '+' as a space. If the string cannot be decoded, it is
+// shown as is.
+func decodeBody(body string) string {
+	decoded, err := url.QueryUnescape(body)
+	if err != nil {
+		return body
+	}
+	return decoded
+}
+
+// formatBody prints the response body: a map/struct as formatted JSON
+// (SetEscapeHTML(false), otherwise '&' in a form body turns into &),
+// a string as is. The result is decoded as well.
+func formatBody(body interface{}) string {
+	if body == nil {
+		return ""
+	}
+	if str, ok := body.(string); ok {
+		return decodeBody(str)
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(body); err != nil {
+		return decodeBody(fmt.Sprintf("%v", body))
+	}
+	return decodeBody(strings.TrimRight(buf.String(), "\n"))
+}

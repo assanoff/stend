@@ -1,0 +1,48 @@
+package templates
+
+import (
+	"strconv"
+
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+// ConfigPane is the service config management fragment (swapped into #hurl-main).
+// Each file is an accordion with a textarea + Save (htmx POST with a JSON body,
+// hx-encoding="application/json" → htmx-json-enc.js; the answer is an alert in
+// its own status block). Configs are edited without leaving the UI.
+templ ConfigPane(v ConfigView) {
+	<div class="entry-head">
+		<h2 class="entry-title">Configuration · <span class="code">{ v.Service }</span></h2>
+	</div>
+	if len(v.Files) == 0 {
+		<div class="empty-state"><div class="empty-state-text">No configs (.env, vars.env)</div></div>
+	}
+	for i, f := range v.Files {
+		@configFileForm(v.Service, i, f)
+	}
+}
+
+templ configFileForm(service string, i int, f ConfigFile) {
+	<details class="cfg-file" open?={ i == 0 }>
+		<summary class="cfg-summary">
+			@shell.Icon("chevron-right", false, "icon-sm cfg-caret")
+			<span class="cfg-name code">{ f.Name }</span>
+			<span class="tag tag-gray code">{ f.Mode }</span>
+			if f.Missing {
+				<span class="tag tag-warning">missing</span>
+			}
+		</summary>
+		<form class="cfg-form" hx-post="/api/hurl/config/file" hx-encoding="application/json" hx-target={ "#cfg-status-" + strconv.Itoa(i) } hx-swap="innerHTML">
+			<input type="hidden" name="service" value={ service }/>
+			<input type="hidden" name="name" value={ f.RelPath }/>
+			<textarea class="code-editor cfg-editor" name="content" spellcheck="false" autocomplete="off">{ f.Content }</textarea>
+			<div class="cfg-actions">
+				<button type="submit" class="btn btn-sm btn-primary">
+					@shell.Icon("save", false, "")
+					Save
+				</button>
+				<div id={ "cfg-status-" + strconv.Itoa(i) }></div>
+			</div>
+		</form>
+	</details>
+}

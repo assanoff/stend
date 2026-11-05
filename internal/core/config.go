@@ -1,0 +1,294 @@
+package core
+
+import (
+	"fmt"
+	"os"
+
+	"log/slog"
+
+	skitconfig "github.com/assanoff/skit/config"
+)
+
+// Options are stend's global settings: flags+env+dotenv through a single
+// go-flags tag (the skit idiom; internal/cli parses them with skit `config`).
+// Embedded into the CLI Opts as the serve surface. Plugin infrastructure
+// configuration is loaded separately from optional `*.env` files
+// (postgres.env/rabbitmq.env/centrifugo.env) — see loadPluginsConfig.
+type Options struct {
+	Port         int    `long:"port"          env:"STEND_PORT"          default:"8081" description:"HTTP server port (admin + API)"`
+	LogLevel     string `long:"log-level"     env:"STEND_LOG_LEVEL"     default:"info" description:"log level: debug|info|warn|error"`
+	MocksDir     string `long:"mocks-dir"     env:"STEND_MOCKS_DIR"     description:"mock persistence directory (default: sessions)"`
+	InitialMocks string `long:"initial-mocks" env:"STEND_INITIAL_MOCKS" description:"initial mocks file"`
+	Workspace    string `long:"workspace"     env:"STEND_WORKSPACE"     description:"workspace root: dir with per-service test bundles (default: cwd). Single dir with tests/ = one service."`
+}
+
+// Config holds the global application configuration
+type Config struct {
+	// Port is the HTTP server port (admin UI and API)
+	Port int
+
+	// LogLevel is the log level
+	LogLevel string
+
+	// Workspace is the workspace root: a directory with per-service test bundles
+	// (empty → cwd).
+	Workspace string
+
+	// Plugins is the plugin configuration
+	Plugins PluginsConfig
+}
+
+// PluginsConfig holds the configuration of all plugins
+type PluginsConfig struct {
+	MockServer MockServerConfig
+	Querier    QuerierConfig
+	Publisher  PublisherConfig
+	Consumer   ConsumerConfig
+	WebSocket  WebSocketConfig
+	Docker     DockerConfig
+}
+
+// MockServerConfig is the MockServer plugin configuration
+type MockServerConfig struct {
+	Enabled          bool
+	MockPort         int
+	HistoryRetention int
+	PersistenceDir   string
+	InitialMocksFile string
+}
+
+// QuerierConfig is the Querier plugin configuration
+type QuerierConfig struct {
+	Enabled bool
+	Host    string
+	Port    string
+	User    string
+	Pass    string
+	Name    string
+}
+
+// PublisherConfig is the Publisher plugin configuration
+type PublisherConfig struct {
+	Enabled  bool
+	Host     string
+	Port     string
+	User     string
+	Password string
+}
+
+// ConsumerConfig is the Consumer plugin configuration
+type ConsumerConfig struct {
+	Enabled    bool
+	Host       string
+	Port       string
+	User       string
+	Password   string
+	ConfigFile string
+}
+
+// WebSocketConfig is the WebSocket plugin configuration
+type WebSocketConfig struct {
+	Enabled            bool
+	WSURL              string
+	TokenSecret        string
+	SubscriptionSecret string
+}
+
+// DockerConfig is the Docker plugin configuration: commands in the containers
+// of stend's own compose project. Enabled when STEND_DOCKER_PROJECT is set and
+// the Docker socket is mounted (STEND_DOCKER_SOCKET, /var/run/docker.sock by
+// default).
+type DockerConfig struct {
+	Enabled bool
+	Socket  string
+	Project string
+}
+
+// LoadConfig builds the configuration from the global settings (opts come from
+// the CLI layer: go-flags + env + `.env`) and the optional plugin `*.env` files.
+// Flags and arguments are parsed by the CLI layer (internal/cli); this function
+// receives already resolved values.
+func LoadConfig(opts Options) (*Config, error) {
+	config := &Config{
+		Port:      opts.Port,
+		LogLevel:  opts.LogLevel,
+		Workspace: opts.Workspace,
+	}
+
+	// Load the plugin configuration
+	config.Plugins = loadPluginsConfig(opts)
+
+	return config, nil
+}
+
+func loadPluginsConfig(opts Options) PluginsConfig {
+	plugins := PluginsConfig{}
+
+	// MockServer is always enabled
+	persistenceDir := "sessions"
+	if opts.MocksDir != "" {
+		persistenceDir = opts.MocksDir
+	}
+	plugins.MockServer = MockServerConfig{
+		Enabled:          true,
+		MockPort:         8080,
+		HistoryRetention: 0,
+		PersistenceDir:   persistenceDir,
+		InitialMocksFile: opts.InitialMocks,
+	}
+
+	// Querier - loaded from postgres.env
+	if querierCfg := loadQuerierConfig(); querierCfg != nil {
+		plugins.Querier = *querierCfg
+	}
+
+	// Publisher and Consumer - loaded from rabbitmq.env
+	if rabbitCfg := loadRabbitMQConfig(); rabbitCfg != nil {
+		plugins.Publisher = PublisherConfig{
+			Enabled:  true,
+			Host:     rabbitCfg.Host,
+			Port:     rabbitCfg.Port,
+			User:     rabbitCfg.User,
+			Password: rabbitCfg.Password,
+		}
+		plugins.Consumer = ConsumerConfig{
+			Enabled:    true,
+			Host:       rabbitCfg.Host,
+			Port:       rabbitCfg.Port,
+			User:       rabbitCfg.User,
+			Password:   rabbitCfg.Password,
+			ConfigFile: "consumer-config.yml",
+		}
+	}
+
+	// WebSocket - loaded from centrifugo.env
+	if wsCfg := loadCentrifugoConfig(); wsCfg != nil {
+		plugins.WebSocket = *wsCfg
+	}
+
+	plugins.Docker = loadDockerConfig()
+
+	return plugins
+}
+
+// loadDockerConfig enables the Docker plugin only if the test environment gave
+// stend the name of its compose project and the Docker socket.
+func loadDockerConfig() DockerConfig {
+	project := os.Getenv("STEND_DOCKER_PROJECT")
+	if project == "" {
+		slog.Debug("STEND_DOCKER_PROJECT not set, docker plugin disabled")
+		return DockerConfig{}
+	}
+	socket := os.Getenv("STEND_DOCKER_SOCKET")
+	if socket == "" {
+		socket = "/var/run/docker.sock"
+	}
+	if _, err := os.Stat(socket); err != nil {
+		slog.Warn("Docker socket not mounted, docker plugin disabled", "socket", socket, "error", err)
+		return DockerConfig{}
+	}
+	slog.Info("Docker plugin configuration loaded", "project", project)
+	return DockerConfig{
+		Enabled: true,
+		Socket:  socket,
+		Project: project,
+	}
+}
+
+func loadQuerierConfig() *QuerierConfig {
+	envFile := "postgres.env"
+	if _, err := os.Stat(envFile); os.IsNotExist(err) {
+		slog.Debug("Querier config file not found, plugin disabled", "file", envFile)
+		return nil
+	}
+
+	if err := skitconfig.LoadDotenv(envFile); err != nil {
+		slog.Warn("Failed to load querier config", "file", envFile, "error", err)
+		return nil
+	}
+
+	cfg := &QuerierConfig{
+		Enabled: true,
+		Host:    os.Getenv("DB_HOST"),
+		Port:    os.Getenv("DB_PORT"),
+		User:    os.Getenv("DB_USER"),
+		Pass:    os.Getenv("DB_PASS"),
+		Name:    os.Getenv("DB_NAME"),
+	}
+
+	if cfg.Host == "" || cfg.Port == "" || cfg.User == "" || cfg.Pass == "" || cfg.Name == "" {
+		slog.Warn("Querier config incomplete, plugin disabled")
+		return nil
+	}
+
+	slog.Info("Querier plugin configuration loaded")
+	return cfg
+}
+
+type rabbitMQConfig struct {
+	Host     string
+	Port     string
+	User     string
+	Password string
+}
+
+func loadRabbitMQConfig() *rabbitMQConfig {
+	envFile := "rabbitmq.env"
+	if _, err := os.Stat(envFile); os.IsNotExist(err) {
+		slog.Debug("RabbitMQ config file not found, plugins disabled", "file", envFile)
+		return nil
+	}
+
+	if err := skitconfig.LoadDotenv(envFile); err != nil {
+		slog.Warn("Failed to load RabbitMQ config", "file", envFile, "error", err)
+		return nil
+	}
+
+	cfg := &rabbitMQConfig{
+		Host:     os.Getenv("EVENTSOURCE_HOST"),
+		Port:     os.Getenv("EVENTSOURCE_PORT"),
+		User:     os.Getenv("EVENTSOURCE_USER"),
+		Password: os.Getenv("EVENTSOURCE_PASSWORD"),
+	}
+
+	if cfg.Host == "" || cfg.Port == "" || cfg.User == "" || cfg.Password == "" {
+		slog.Warn("RabbitMQ config incomplete, plugins disabled")
+		return nil
+	}
+
+	slog.Info("RabbitMQ plugins configuration loaded")
+	return cfg
+}
+
+func loadCentrifugoConfig() *WebSocketConfig {
+	envFile := "centrifugo.env"
+	if _, err := os.Stat(envFile); os.IsNotExist(err) {
+		slog.Debug("Centrifugo config file not found, plugin disabled", "file", envFile)
+		return nil
+	}
+
+	if err := skitconfig.LoadDotenv(envFile); err != nil {
+		slog.Warn("Failed to load Centrifugo config", "file", envFile, "error", err)
+		return nil
+	}
+
+	cfg := &WebSocketConfig{
+		Enabled:            true,
+		WSURL:              os.Getenv("CENTRIFUGO_WS_URL"),
+		TokenSecret:        os.Getenv("CENTRIFUGO_TOKEN_SECRET"),
+		SubscriptionSecret: os.Getenv("CENTRIFUGO_SUBSCRIPTION_SECRET"),
+	}
+
+	if cfg.WSURL == "" || cfg.TokenSecret == "" || cfg.SubscriptionSecret == "" {
+		slog.Warn("Centrifugo config incomplete, plugin disabled")
+		return nil
+	}
+
+	slog.Info("WebSocket plugin configuration loaded")
+	return cfg
+}
+
+// DSN returns the PostgreSQL connection string
+func (c *QuerierConfig) DSN() string {
+	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable", c.User, c.Pass, c.Host, c.Port, c.Name)
+}

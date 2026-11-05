@@ -1,0 +1,16 @@
+# Consumer Configuration
+# Rename this file to consumer-config.yml to configure consumers
+# This file is required when rabbitmq.env is present
+
+consumers:
+  - name: notifications
+    exchange: notifications
+    routing_key: notification.created
+    queue: notification_queue
+    exchange_type: direct
+
+  - name: events
+    exchange: events
+    routing_key: event.#
+    queue: event_queue
+    exchange_type: topic

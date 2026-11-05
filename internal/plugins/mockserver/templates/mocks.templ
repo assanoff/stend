@@ -1,0 +1,540 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+
+	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+templ MocksPage(sessions []*mock.Session, currentSessionID string, stubs []*mock.Stub) {
+	@Layout("Mocks", "mocks", sessions, currentSessionID) {
+		<div class="page-header">
+			<div>
+				<h1>Mocks</h1>
+				<p class="page-description">Stubs of the current session; the newest matching stub answers.</p>
+			</div>
+			<div class="btn-group">
+				<button
+					type="button"
+					class="btn btn-sm btn-outline"
+					title="Re-read mocks.yml and replace the session mocks (discard runtime edits)"
+					hx-post="/api/mockserver/mocks/reload"
+					hx-target="#mocks-file-status"
+					hx-swap="innerHTML"
+				>
+					@shell.Icon("rotate-ccw", false, "")
+					Reload from file
+				</button>
+				<button
+					type="button"
+					class="btn btn-sm btn-outline"
+					hx-get="/api/mockserver/fragments/mocks-list"
+					hx-target="#mocks-list"
+					hx-swap="innerHTML"
+				>
+					@shell.Icon("refresh-cw", false, "")
+					Refresh
+				</button>
+				<button
+					type="button"
+					class="btn btn-sm btn-primary"
+					hx-get="/api/mockserver/fragments/mock-editor"
+					hx-target="#modal-container"
+					hx-swap="innerHTML"
+				>
+					@shell.Icon("plus", false, "")
+					Add mock
+				</button>
+			</div>
+		</div>
+		@SessionTools(currentSessionID)
+		<div id="mocks-file-status" class="mocks-file-status"></div>
+		<!-- tabs: cards / source mocks.yml (raw YAML), switched with CSS. -->
+		<div class="mocks-view">
+			<input class="mv-radio" type="radio" name="mocks-view" id="mv-cards" checked/>
+			<input class="mv-radio" type="radio" name="mocks-view" id="mv-yaml"/>
+			<div class="mv-labels">
+				<label for="mv-cards">Cards</label>
+				<label
+					for="mv-yaml"
+					hx-get="/api/mockserver/fragments/mocks-source"
+					hx-target="#mocks-source"
+					hx-swap="innerHTML"
+				>mocks.yml</label>
+			</div>
+			<div class="mv-panels">
+				<div
+					class="mv-panel"
+					id="mocks-list"
+					hx-get="/api/mockserver/fragments/mocks-list"
+					hx-trigger="session-data-updated from:body"
+					hx-swap="innerHTML"
+				>
+					@MocksList(stubs)
+				</div>
+				<div class="mv-panel" id="mocks-source">
+					<div class="text-muted">Loading mocks.yml…</div>
+				</div>
+			</div>
+		</div>
+		<!-- modals mount into the single #modal-container from Layout (at the end of body). -->
+	}
+}
+
+// MocksSource is the raw YAML tab: editing the git-versioned source file.
+// disabled=true when file-first is not configured (empty STEND_INITIAL_MOCKS).
+templ MocksSource(path string, raw string, disabled bool) {
+	if disabled {
+		<div class="alert alert-warning">
+			File-first is not configured: <code>STEND_INITIAL_MOCKS</code> is empty —
+			mock edits are not written to a file. Set the path to <code>mocks.yml</code> to enable versioning.
+		</div>
+	} else {
+		<form
+			class="card mocks-source"
+			hx-post="/api/mockserver/mocks/source"
+			hx-target="#mocks-file-status"
+			hx-swap="innerHTML"
+		>
+			<p class="text-muted mb-1">
+				File <code>{ path }</code> is saved as is (comments and formatting are kept), and its
+				mocks are reloaded into the current session.
+			</p>
+			<textarea class="code-editor mocks-source-editor" name="raw" spellcheck="false">{ raw }</textarea>
+			<div class="btn-group mt-1">
+				<button type="submit" class="btn btn-sm btn-primary">
+					@shell.Icon("save", false, "")
+					Save to mocks.yml
+				</button>
+			</div>
+		</form>
+	}
+}
+
+templ MocksList(stubs []*mock.Stub) {
+	if len(stubs) == 0 {
+		<div class="card empty-state">
+			@shell.Icon("drama", false, "icon-lg")
+			<div class="empty-state-text">No mocks configured</div>
+			<button
+				type="button"
+				class="btn btn-sm btn-primary"
+				hx-get="/api/mockserver/fragments/mock-editor"
+				hx-target="#modal-container"
+				hx-swap="innerHTML"
+			>
+				@shell.Icon("plus", false, "")
+				Create your first mock
+			</button>
+		</div>
+	} else {
+		<div class="mocks-grid">
+			for _, st := range stubs {
+				@MockCard(*st)
+			}
+		</div>
+	}
+}
+
+// MockCard is one stub: what it matches, how it answers, its hits, and the
+// edit/lock/delete actions. Lock and unlock answer with the new card.
+templ MockCard(st mock.Stub) {
+	<div class="card mock-card">
+		<div class="mock-card-head">
+			<span class={ "tag", "mock-method", getMethodClass(st.Expect.Method.Arg) }>{ condLabel(st.Expect.Method, "ANY") }</span>
+			<span class="mock-path code" title={ st.Expect.Path.Arg }>{ condLabel(st.Expect.Path, "any path") }</span>
+			if stubLocked(st) {
+				<span class="tag tag-warning" title="Locked: kept across a reset">
+					@shell.Icon("lock", false, "")
+					Locked
+				</span>
+			}
+		</div>
+		if condOp(st.Expect.Path) != "" {
+			<div class="mock-op text-muted">path { condOp(st.Expect.Path) }</div>
+		}
+		<dl class="mock-meta">
+			<div>
+				<dt>Answer</dt>
+				<dd>
+					switch st.Kind() {
+						case "dynamic":
+							<span class="tag tag-gray">dynamic</span>
+							<span class="code">{ string(scriptEngine(st)) }</span>
+						case "proxy":
+							<span class="tag tag-gray">proxy</span>
+							<span class="code mock-upstream" title={ forwardHost(st) }>{ forwardHost(st) }</span>
+						default:
+							<span class={ "tag", getStatusClass(replyStatus(st)) }>{ fmt.Sprintf("%d", replyStatus(st)) }</span>
+					}
+				</dd>
+			</div>
+			<div>
+				<dt>Hits</dt>
+				<dd class="code">
+					{ fmt.Sprintf("%d", stubHits(st)) }
+					if stubTimes(st) > 0 {
+						<span class="text-muted">/ { fmt.Sprintf("%d", stubTimes(st)) }</span>
+					}
+				</dd>
+			</div>
+		</dl>
+		<div class="card-footer mock-card-actions">
+			<button
+				type="button"
+				class="btn btn-sm btn-ghost"
+				hx-get={ "/api/mockserver/fragments/mock-editor?id=" + url.QueryEscape(stubID(st)) }
+				hx-target="#modal-container"
+				hx-swap="innerHTML"
+			>
+				@shell.Icon("pencil", false, "")
+				Edit
+			</button>
+			if stubLocked(st) {
+				<button
+					type="button"
+					class="btn btn-sm btn-ghost"
+					hx-post={ "/api/mockserver/fragments/mock/" + url.PathEscape(stubID(st)) + "/unlock" }
+					hx-target="closest .mock-card"
+					hx-swap="outerHTML"
+				>
+					@shell.Icon("lock-open", false, "")
+					Unlock
+				</button>
+			} else {
+				<button
+					type="button"
+					class="btn btn-sm btn-ghost"
+					hx-post={ "/api/mockserver/fragments/mock/" + url.PathEscape(stubID(st)) + "/lock" }
+					hx-target="closest .mock-card"
+					hx-swap="outerHTML"
+				>
+					@shell.Icon("lock", false, "")
+					Lock
+				</button>
+			}
+			<button
+				type="button"
+				class="btn btn-sm btn-ghost text-danger mock-delete"
+				hx-delete={ "/api/mockserver/mocks/" + url.PathEscape(stubID(st)) }
+				hx-confirm="Delete this mock?"
+				hx-swap="none"
+			>
+				@shell.Icon("trash-2", false, "")
+				Delete
+			</button>
+		</div>
+	</div>
+}
+
+templ MockEditor(st *mock.Stub) {
+	@MockEditorWithView(BuildMockEditorView(st))
+}
+
+// MockEditorWithView is the create/edit modal. The form posts its fields as
+// a flat JSON object (hx-encoding="application/json", htmx-json-enc.js) to
+// the editor routes: POST /fragments/mock creates, PUT /fragments/mock/{id}
+// updates. A rejected form answers 4xx with an alert, swapped into #me-error.
+// The modal closes on htmx:finally:request once a save succeeded: that runs
+// after the HX-Trigger of the answer has been dispatched from the (still
+// attached) form, so the mock list refreshes (htmx 4 runs hx-on code with
+// ctx in scope; ctx.response.raw is the fetch Response).
+templ MockEditorWithView(view MockEditorView) {
+	<div class="modal-overlay" role="dialog" aria-modal="true" onclick="if(event.target===this)this.remove()">
+		<div class="modal modal-xl">
+			<div class="modal-header">
+				<h3 class="modal-title">
+					if view.HasMock {
+						Edit mock
+					} else {
+						Create mock
+					}
+				</h3>
+				@closeModal()
+			</div>
+			<form
+				class="mock-editor"
+				if view.HasMock {
+					hx-put={ "/api/mockserver/fragments/mock/" + url.PathEscape(view.MockID) }
+				} else {
+					hx-post="/api/mockserver/fragments/mock"
+				}
+				hx-encoding="application/json"
+				hx-target="#me-error"
+				hx-swap="innerHTML"
+				hx-on::finally:request="if (ctx.response?.raw.ok) this.closest('.modal-overlay').remove()"
+			>
+				<input type="hidden" name="form_version" value="v2"/>
+				<!-- tabs: radios are hidden, panels/labels are switched with CSS -->
+				<input class="me-tab-radio" type="radio" name="me-tab" id="me-tab-req" checked/>
+				<input class="me-tab-radio" type="radio" name="me-tab" id="me-tab-res"/>
+				<input class="me-tab-radio" type="radio" name="me-tab" id="me-tab-state"/>
+				<div class="me-tab-labels">
+					<label for="me-tab-req">Request</label>
+					<label for="me-tab-res">Response</label>
+					<label for="me-tab-state">State</label>
+				</div>
+				<div class="modal-body me-panels">
+					<!-- ===== Request ===== -->
+					<section class="me-panel">
+						<p class="me-hint">Request matching conditions: each field is checked against its value with the selected matcher (ShouldEqual by default).</p>
+						<div class="me-field">
+							<label class="form-label">Method</label>
+							<div class="me-row-2">
+								<select class="form-select" name="request.method.matcher">
+									for _, matcher := range view.MatcherOptions {
+										<option value={ matcher } selected?={ (view.Request.Method.Op == "" && matcher == defaultMatcher) || matcher == string(view.Request.Method.Op) }>{ matcher }</option>
+									}
+								</select>
+								<input class="form-input code" type="text" name="request.method.value" placeholder="GET" value={ view.Request.Method.Arg }/>
+							</div>
+						</div>
+						<div class="me-field">
+							<label class="form-label">Path</label>
+							<div class="me-row-2">
+								<select class="form-select" name="request.path.matcher">
+									for _, matcher := range view.MatcherOptions {
+										<option value={ matcher } selected?={ (view.Request.Path.Op == "" && matcher == defaultMatcher) || matcher == string(view.Request.Path.Op) }>{ matcher }</option>
+									}
+								</select>
+								<input class="form-input code" type="text" name="request.path.value" placeholder="/api/endpoint" value={ view.Request.Path.Arg }/>
+							</div>
+						</div>
+						<div class="me-field">
+							<label class="form-label">Body matcher <span class="text-muted">(regex / JSON)</span></label>
+							<div class="me-row-2">
+								<input class="form-input code" type="text" name="request.body.matcher" placeholder="ShouldMatch" value={ view.BodyMatcher }/>
+								<input class="form-input code" type="text" name="request.body.value" placeholder="&#123;&quot;status&quot;:&quot;ok&quot;&#125;" value={ view.BodyValue }/>
+							</div>
+						</div>
+						<div class="me-field">
+							<label class="form-label">Query params</label>
+							@matcherRowsTable("request.query_params", view.QueryRows, view.MatcherOptions)
+						</div>
+						<div class="me-field">
+							<label class="form-label">Headers</label>
+							@matcherRowsTable("request.headers", view.RequestHeaderRows, view.MatcherOptions)
+						</div>
+					</section>
+					<!-- ===== Response ===== -->
+					<section class="me-panel">
+						<div class="resp-mode">
+							<input class="rm-radio" type="radio" name="mode" value="static" id="rm-static" checked?={ view.Mode == "static" }/>
+							<input class="rm-radio" type="radio" name="mode" value="dynamic" id="rm-dynamic" checked?={ view.Mode == "dynamic" }/>
+							<input class="rm-radio" type="radio" name="mode" value="proxy" id="rm-proxy" checked?={ view.Mode == "proxy" }/>
+							<div class="resp-mode-labels">
+								<label class="chip" for="rm-static">Static</label>
+								<label class="chip" for="rm-dynamic">Dynamic (templ/Lua)</label>
+								<label class="chip" for="rm-proxy">Proxy</label>
+							</div>
+							<div class="resp-panels">
+								<!-- static -->
+								<div class="rp rp-static">
+									<div class="me-grid-3">
+										<div>
+											<label class="form-label">Status</label>
+											<input class="form-input code" type="number" min="100" max="599" name="response.status" value={ fmt.Sprintf("%d", view.Response.Status) }/>
+										</div>
+										<div>
+											<label class="form-label">Delay min</label>
+											<input class="form-input code" type="text" name="response.delay.min" placeholder="0ms" value={ view.ResponseDelayMin }/>
+										</div>
+										<div>
+											<label class="form-label">Delay max</label>
+											<input class="form-input code" type="text" name="response.delay.max" placeholder="0ms" value={ view.ResponseDelayMax }/>
+										</div>
+									</div>
+									<div class="me-field mt-2">
+										<label class="form-label">Body</label>
+										<textarea class="code-editor me-editor" name="response.body" spellcheck="false" placeholder='&#123;&quot;message&quot;:&quot;ok&quot;&#125;'>{ view.Response.Body }</textarea>
+									</div>
+									<div class="me-field">
+										<label class="form-label">Response headers</label>
+										@headerRowsTable("response.headers", view.ResponseHeaderRows)
+									</div>
+								</div>
+								<!-- dynamic -->
+								<div class="rp rp-dynamic">
+									<div class="me-field me-narrow">
+										<label class="form-label">Engine</label>
+										<select class="form-select" name="dynamic_response.engine">
+											<option value="">--</option>
+											for _, engine := range view.TemplateEngines {
+												<option value={ string(engine) } selected?={ engine == view.Dynamic.Engine }>{ engine }</option>
+											}
+										</select>
+									</div>
+									<div class="me-field">
+										<label class="form-label">Script</label>
+										<textarea class="code-editor me-editor me-script" name="dynamic_response.script" spellcheck="false" placeholder="&#123;&#123; .Request.Body &#125;&#125;">{ view.Dynamic.Source }</textarea>
+									</div>
+								</div>
+								<!-- proxy -->
+								<div class="rp rp-proxy">
+									<div class="me-field">
+										<label class="form-label">Target host</label>
+										<input class="form-input code" type="text" name="proxy.host" placeholder="https://service" value={ view.Proxy.Host }/>
+									</div>
+									<div class="me-grid-2">
+										<div>
+											<label class="form-label">Delay min</label>
+											<input class="form-input code" type="text" name="proxy.delay.min" placeholder="0ms" value={ view.ProxyDelayMin }/>
+										</div>
+										<div>
+											<label class="form-label">Delay max</label>
+											<input class="form-input code" type="text" name="proxy.delay.max" placeholder="0ms" value={ view.ProxyDelayMax }/>
+										</div>
+									</div>
+									<div class="me-checks mt-2">
+										<label class="checkbox">
+											<input type="checkbox" name="proxy.follow_redirect" checked?={ view.Proxy.FollowRedirect }/>
+											Follow redirect
+										</label>
+										<label class="checkbox">
+											<input type="checkbox" name="proxy.skip_verify_tls" checked?={ view.Proxy.SkipVerifyTLS }/>
+											Skip TLS verify
+										</label>
+										<label class="checkbox">
+											<input type="checkbox" name="proxy.keep_host" checked?={ view.Proxy.KeepHost }/>
+											Keep host header
+										</label>
+									</div>
+									<div class="me-field mt-2">
+										<label class="form-label">Proxy headers</label>
+										@headerRowsTable("proxy.headers", view.ProxyHeaderRows)
+									</div>
+								</div>
+							</div>
+						</div>
+					</section>
+					<!-- ===== State ===== -->
+					<section class="me-panel">
+						<div class="me-field">
+							<label class="checkbox">
+								<input type="checkbox" name="state.locked" checked?={ view.Locked }/>
+								Lock mock across sessions (survives reset)
+							</label>
+						</div>
+						<div class="me-field me-narrow">
+							<label class="form-label">Context times <span class="text-muted">(0 = unlimited)</span></label>
+							<input class="form-input code" type="number" name="context.times" min="0" value={ fmt.Sprintf("%d", view.Context.Times) }/>
+							<p class="me-hint">How many times the mock may fire; 0 means unlimited.</p>
+						</div>
+					</section>
+				</div>
+				<div class="modal-footer">
+					<div id="me-error" class="me-error"></div>
+					<button type="button" class="btn btn-outline" onclick="this.closest('.modal-overlay').remove()">Cancel</button>
+					<button type="submit" class="btn btn-primary">
+						@shell.Icon("save", false, "")
+						if view.HasMock {
+							Update mock
+						} else {
+							Create mock
+						}
+					</button>
+				</div>
+			</form>
+		</div>
+	</div>
+}
+
+// rowDelete is the remove button of an editor table row.
+templ rowDelete() {
+	<button type="button" class="btn btn-xs btn-ghost btn-icon row-del" title="Remove row" aria-label="Remove row" onclick="mockEditor.removeRow(this)">
+		@shell.Icon("x", false, "")
+	</button>
+}
+
+// rowAdd is the add button under an editor table.
+templ rowAdd() {
+	<button type="button" class="btn btn-xs btn-outline row-add" onclick="mockEditor.addRow(this)">
+		@shell.Icon("plus", false, "")
+		Add row
+	</button>
+}
+
+// matcherRowsTable is a table of name/matcher/value rows (query params, request
+// headers) with an "Add row" button (JS clones the template, index = row count).
+// The server filters out empty rows, so extra rows are safe.
+templ matcherRowsTable(prefix string, rows []MatcherRow, options []string) {
+	<div class="me-rows" data-rows-prefix={ prefix }>
+		<table class="table table-compact">
+			<thead>
+				<tr><th scope="col">Name</th><th scope="col">Matcher</th><th scope="col">Value</th><th scope="col" aria-label="Remove"></th></tr>
+			</thead>
+			<tbody>
+				for idx, row := range rows {
+					<tr>
+						<td><input class="form-input code" type="text" name={ fmt.Sprintf("%s[%d].name", prefix, idx) } value={ row.Name }/></td>
+						<td>
+							<select class="form-select" name={ fmt.Sprintf("%s[%d].matcher", prefix, idx) }>
+								<option value="">--</option>
+								for _, matcher := range options {
+									<option value={ matcher } selected?={ (row.Matcher == "" && matcher == defaultMatcher) || matcher == row.Matcher }>{ matcher }</option>
+								}
+							</select>
+						</td>
+						<td><input class="form-input code" type="text" name={ fmt.Sprintf("%s[%d].value", prefix, idx) } value={ row.Value }/></td>
+						<td>
+							@rowDelete()
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+		<template>
+			<tr>
+				<td><input class="form-input code" type="text" name={ prefix + "[{i}].name" }/></td>
+				<td>
+					<select class="form-select" name={ prefix + "[{i}].matcher" }>
+						<option value="">--</option>
+						for _, matcher := range options {
+							<option value={ matcher }>{ matcher }</option>
+						}
+					</select>
+				</td>
+				<td><input class="form-input code" type="text" name={ prefix + "[{i}].value" }/></td>
+				<td>
+					@rowDelete()
+				</td>
+			</tr>
+		</template>
+		@rowAdd()
+	</div>
+}
+
+// headerRowsTable is a table of name/value pairs (response/proxy headers) with
+// an "Add row" button.
+templ headerRowsTable(prefix string, rows []HeaderRow) {
+	<div class="me-rows" data-rows-prefix={ prefix }>
+		<table class="table table-compact">
+			<thead>
+				<tr><th scope="col">Name</th><th scope="col">Values (comma-separated)</th><th scope="col" aria-label="Remove"></th></tr>
+			</thead>
+			<tbody>
+				for idx, row := range rows {
+					<tr>
+						<td><input class="form-input code" type="text" name={ fmt.Sprintf("%s[%d].name", prefix, idx) } value={ row.Name }/></td>
+						<td><input class="form-input code" type="text" name={ fmt.Sprintf("%s[%d].value", prefix, idx) } value={ row.Value }/></td>
+						<td>
+							@rowDelete()
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+		<template>
+			<tr>
+				<td><input class="form-input code" type="text" name={ prefix + "[{i}].name" }/></td>
+				<td><input class="form-input code" type="text" name={ prefix + "[{i}].value" }/></td>
+				<td>
+					@rowDelete()
+				</td>
+			</tr>
+		</template>
+		@rowAdd()
+	</div>
+}

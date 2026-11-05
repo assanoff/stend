@@ -1,0 +1,313 @@
+package templates
+
+import (
+	"strconv"
+
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+// Page is the Hurl Runner: a narrow navigation on the left (services → suites →
+// files, ~1/3 of the width), the view/run panel on the right (#hurl-main). Picking a
+// file loads the entry view via htmx GET; RUN loads RunView with a live SSE log
+// (sse-run.js). The shell is the shared shell.Layout. The two <template>s hold
+// the pass/fail icons hurl-nav.js puts next to files after a run.
+templ Page(v PageView) {
+	@shell.Layout("Hurl Runner", "hurl") {
+		<div class="hurl-layout" id="hurl-layout">
+			@NavAside(v)
+			<div class="hurl-resizer" role="separator" aria-orientation="vertical" title="Drag to resize" aria-label="Resize navigation"></div>
+			<section class="hurl-main-wrap">
+				<div id="hurl-main" class="hurl-panel">
+					<div class="empty-state">
+						@shell.Icon("file-text", false, "icon-lg")
+						<div class="empty-state-text">Pick a test on the left</div>
+					</div>
+				</div>
+			</section>
+		</div>
+		<template id="hurl-icon-pass">
+			@shell.Icon("circle-check", true, "text-success")
+		</template>
+		<template id="hurl-icon-fail">
+			@shell.Icon("circle-x", true, "text-danger")
+		</template>
+		<script src="/assets/line-gutter.js"></script>
+		<script src="/assets/hurl-nav.js"></script>
+		<script src="/assets/hurl-editor.js"></script>
+		<script src="/assets/hurl-steps.js"></script>
+	}
+}
+
+// NavAside is the left navigation. It listens for hurl-refresh-nav (sent as
+// HX-Trigger when a suite/file is created) and swaps itself with the /api/hurl/nav
+// fragment, so new suites/files appear without a page reload.
+templ NavAside(v PageView) {
+	<aside
+		id="hurl-nav"
+		class="hurl-nav"
+		hx-get="/api/hurl/nav"
+		hx-trigger="hurl-refresh-nav from:body"
+		hx-target="#hurl-nav"
+		hx-swap="outerHTML"
+	>
+		<div class="hurl-nav-head">
+			<span class="section-label">Services</span>
+			<span class="nav-head-actions">
+				<button type="button" class="btn btn-xs btn-ghost btn-icon" title="Collapse all suites" aria-label="Collapse all suites" onclick="hurlNav.collapseAll()">
+					@shell.Icon("chevrons-down-up", false, "")
+				</button>
+				<button type="button" class="btn btn-xs btn-ghost btn-icon" title="Expand all suites" aria-label="Expand all suites" onclick="hurlNav.expandAll()">
+					@shell.Icon("chevrons-up-down", false, "")
+				</button>
+			</span>
+		</div>
+		if !v.HasTest {
+			<div class="empty-state"><div class="empty-state-text">No services with tests under <span class="code">{ v.Root }</span></div></div>
+		}
+		for _, s := range v.Services {
+			@serviceNode(s)
+		}
+	</aside>
+}
+
+// serviceNode is one service's accordion: <summary> = flask icon + name +
+// counter + caret; inside are the service actions, the suites and the files.
+templ serviceNode(s ServiceView) {
+	<details class="svc" open?={ s.Open }>
+		<summary class="svc-summary">
+			@shell.Icon("flask-conical", false, "text-muted")
+			<span class="svc-name">{ s.Name }</span>
+			<span class="tag tag-gray">{ strconv.Itoa(s.FileCount) }</span>
+			@shell.Icon("chevron-right", false, "svc-caret")
+		</summary>
+		<div class="svc-body">
+			<button class="btn btn-xs btn-ghost svc-envproject" hx-get={ templ.SafeURL(s.EnvProjectURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+				@shell.Icon("settings", false, "")
+				Test config · <span class="code">.env.project</span>
+			</button>
+			<div class="svc-actions">
+				if s.FileCount > 0 {
+					<button class="btn btn-xs btn-outline" hx-get={ templ.SafeURL(s.RunAllURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+						@shell.Icon("play", false, "")
+						Run all
+					</button>
+				}
+				<button class="btn btn-xs btn-outline" hx-get={ templ.SafeURL(s.ConfigURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+					@shell.Icon("settings", false, "")
+					Configs
+				</button>
+				<button
+					class="btn btn-xs btn-outline"
+					title="Create a suite (tests/NN.name directory)"
+					hx-post={ templ.SafeURL(s.NewSuiteURL) }
+					hx-prompt="New suite name (e.g. 10.my-suite)"
+					hx-target="#hurl-main"
+					hx-swap="innerHTML"
+				>
+					@shell.Icon("plus", false, "")
+					Suite
+				</button>
+			</div>
+			for _, su := range s.Suites {
+				<details class="suite" open?={ su.Open }>
+					<summary class="suite-head">
+						@shell.Icon("chevron-right", false, "icon-sm suite-caret")
+						<span class="suite-name">{ su.Name }</span>
+						<span class="tag suite-reset">{ su.Reset }</span>
+						if su.Matrix != "" {
+							<span class="tag tag-info suite-matrix" title="Run the suite over matrix variants">{ su.Matrix }</span>
+						}
+						<span class="suite-actions">
+							<button class="btn btn-xs btn-ghost btn-icon" title="Suite description (doc.md)" aria-label="Suite description" onclick="event.preventDefault();event.stopPropagation()" hx-get={ templ.SafeURL(su.DocURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+								@shell.Icon("book-open", false, "")
+							</button>
+							<button class="btn btn-xs btn-ghost btn-icon" title="Run suite" aria-label="Run suite" onclick="event.preventDefault();event.stopPropagation()" hx-get={ templ.SafeURL(su.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+								@shell.Icon("play", false, "")
+							</button>
+							<button class="btn btn-xs btn-ghost btn-icon" title="Suite config (vars.env)" aria-label="Suite config" onclick="event.preventDefault();event.stopPropagation()" hx-get={ templ.SafeURL(su.ConfigURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+								@shell.Icon("settings", false, "")
+							</button>
+							<button class="btn btn-xs btn-ghost btn-icon" title="New test file (.hurl)" aria-label="New test file" onclick="event.preventDefault();event.stopPropagation()" hx-post={ templ.SafeURL(su.NewFileURL) } hx-prompt="Test file name (e.g. 01.my-test.hurl)" hx-target="#hurl-main" hx-swap="innerHTML">
+								@shell.Icon("plus", false, "")
+							</button>
+						</span>
+					</summary>
+					<ul class="file-list">
+						for _, f := range su.Files {
+							<li class="file-item" data-file={ f.Path }>
+								<a href="#" class="file-link" hx-get={ templ.SafeURL(f.FileURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+									@shell.Icon("file-text", false, "icon-sm text-muted")
+									<span class="file-name">{ f.Name }</span>
+								</a>
+								<span class="file-result" data-file-result></span>
+								<button class="btn btn-xs btn-ghost btn-icon file-run" title="Run" aria-label="Run" hx-get={ templ.SafeURL(f.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+									@shell.Icon("play", false, "")
+								</button>
+							</li>
+						}
+					</ul>
+				</details>
+			}
+		</div>
+	</details>
+}
+
+// RunView is the run fragment: it connects to the hurl SSE event stream. Log
+// lines (event: line) are appended to <pre>; the final event (event: done) carries
+// the summary, and the connection closes.
+templ RunView(title, eventsURL string) {
+	<div data-sse-url={ eventsURL }>
+		<div class="entry-head">
+			<h2 class="entry-title">{ title }</h2>
+			<span class="run-summary" data-sse-summary></span>
+			<span class="run-report" data-sse-report></span>
+		</div>
+		<pre class="code-block code-scroll" data-sse-log></pre>
+		<div class="mt-1" data-sse-done></div>
+	</div>
+}
+
+// RunTabs shows the result of running one step in tabs: Response
+// (the main one, open first) / Request / Details. Pure-CSS radio tabs (no JS, they
+// survive an innerHTML insert); name/id are made unique via Seed.
+templ RunTabs(v TabsView) {
+	<div class="run-tabs">
+		<input type="radio" class="tab-radio" name={ "rt-" + v.Seed } id={ "rt-resp-" + v.Seed } checked?={ true }/>
+		<input type="radio" class="tab-radio" name={ "rt-" + v.Seed } id={ "rt-req-" + v.Seed }/>
+		<input type="radio" class="tab-radio" name={ "rt-" + v.Seed } id={ "rt-det-" + v.Seed }/>
+		<div class="tab-labels tabs-list">
+			<label class="tabs-trigger" for={ "rt-resp-" + v.Seed }>
+				Response
+				if v.Meta != "" {
+					<span class="tab-meta">{ v.Meta }</span>
+				}
+			</label>
+			<label class="tabs-trigger" for={ "rt-req-" + v.Seed }>Request</label>
+			<label class="tabs-trigger" for={ "rt-det-" + v.Seed }>Details</label>
+		</div>
+		<div class="tab-panels">
+			<div class="tab-panel">
+				if v.RespHeadText != "" {
+					<pre class="code-block">{ v.RespHeadText }</pre>
+				}
+				if v.RespBody != "" {
+					<div class="tab-sub">Response body</div>
+					<pre class="code-block">{ v.RespBody }</pre>
+				}
+				if v.RespHeadText == "" && v.RespBody == "" {
+					<div class="empty-state"><div class="empty-state-text">Response not recognised — see the Details tab</div></div>
+				}
+			</div>
+			<div class="tab-panel">
+				if v.ReqCurl != "" {
+					<div class="tab-sub">curl</div>
+					<pre class="code-block">{ v.ReqCurl }</pre>
+				}
+				if v.ReqHeadText != "" {
+					<div class="tab-sub">Request headers</div>
+					<pre class="code-block">{ v.ReqHeadText }</pre>
+				}
+				if v.ReqBody != "" {
+					<div class="tab-sub">Request body</div>
+					<pre class="code-block">{ v.ReqBody }</pre>
+				}
+			</div>
+			<div class="tab-panel">
+				<pre class="code-block code-scroll">{ v.Raw }</pre>
+			</div>
+		</div>
+	</div>
+}
+
+// EntryView is the file view: the description (header comment) + a list of named
+// steps. Each step is a title + a short request summary; a click expands the
+// step's editable text (line numbers, saving a single step). Parsing uses
+// ParseSteps (no hurlfmt), so a syntax error doesn't break the list.
+templ EntryView(v EntryViewData) {
+	<div id="entry-cfg" data-path={ v.Path } data-service={ v.Service }></div>
+	<div class="entry-head">
+		<h2 class="entry-title code" title={ v.Name }>{ v.Name }</h2>
+		if v.RunURL != "" {
+			<div class="entry-actions btn-group">
+				<button class="btn btn-sm btn-primary" hx-get={ templ.SafeURL(v.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+					@shell.Icon("play", false, "")
+					Run
+				</button>
+				if v.EditURL != "" {
+					<button class="btn btn-sm btn-outline" hx-get={ templ.SafeURL(v.EditURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+						@shell.Icon("pencil", false, "")
+						Edit
+					</button>
+				}
+				if v.ImportURL != "" {
+					<a class="btn btn-sm btn-outline" href={ templ.SafeURL(v.ImportURL) }>
+						@shell.Icon("list-plus", false, "")
+						To scenario
+					</a>
+				}
+			</div>
+		}
+	</div>
+	if v.Error != "" {
+		<div class="alert alert-error">{ v.Error }</div>
+	}
+	if v.Header != "" {
+		<div class="file-desc">{ v.Header }</div>
+	}
+	if len(v.Steps) > 0 {
+		<ul class="step-list">
+			for _, s := range v.Steps {
+				@stepRow(s)
+			}
+		</ul>
+	} else if v.Source != "" {
+		<div class="empty-state"><div class="empty-state-text">No requests recognised — open the source below</div></div>
+		<details class="source-details mt-2" open>
+			<summary class="section-label">Source</summary>
+			<pre class="code-block code-scroll">{ v.Source }</pre>
+		</details>
+	}
+}
+
+// stepRow is a step row: a clickable header (title + summary) and a hidden body
+// with an editor for this step's text. The body expands on click (hurl-steps.js).
+templ stepRow(s StepView) {
+	<li class="step" data-step={ strconv.Itoa(s.Index) }>
+		<div class="step-head" role="button" tabindex="0" onclick="hurlSteps.toggle(this)">
+			<span class="file-result step-result" data-step-result></span>
+			<div class="step-main">
+				<div class="step-title">{ s.Title }</div>
+				<div class="step-sub">
+					if s.Method != "" {
+						<span class="tag tag-info">{ s.Method }</span>
+					}
+					<span class="step-url code">{ s.URL }</span>
+					if s.Status > 0 {
+						<span class="step-meta">HTTP { strconv.Itoa(s.Status) }</span>
+					}
+					<span class="step-meta">{ strconv.Itoa(s.Asserts) } asserts</span>
+				</div>
+			</div>
+			@shell.Icon("chevron-down", false, "step-chevron")
+		</div>
+		<div class="step-body" hidden>
+			if s.Desc != "" {
+				<div class="step-desc">{ s.Desc }</div>
+			}
+			<textarea class="code-editor step-src" wrap="off" spellcheck="false" autocomplete="off">{ s.Raw }</textarea>
+			<div class="mt-1 btn-group">
+				<button type="button" class="btn btn-sm btn-primary btn-icon" title="Save step" aria-label="Save step" onclick="hurlSteps.save(this)">
+					@shell.Icon("save", false, "")
+				</button>
+				<button type="button" class="btn btn-sm btn-outline btn-icon" title="Run just this request (with asserts)" aria-label="Run" onclick="hurlSteps.run(this,'')">
+					@shell.Icon("play", false, "")
+				</button>
+				<button type="button" class="btn btn-sm btn-outline btn-icon" title="Run as plain HTTP (no asserts): verbose, split into tabs" aria-label="HTTP" onclick="hurlSteps.run(this,'http')">
+					@shell.Icon("globe", false, "")
+				</button>
+			</div>
+			<div class="step-status mt-1"></div>
+			<div class="step-run mt-1"></div>
+		</div>
+	</li>
+}

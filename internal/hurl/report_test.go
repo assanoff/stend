@@ -1,0 +1,62 @@
+package hurl
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+// the fixture has the shape of a real report.json (hurl 8.0.1 --report-json):
+// an array of files, each with entries[] holding asserts[]; a failed assert
+// carries a message.
+const reportFixture = `[
+  {"filename":"01.a.hurl","success":true,"time":365,"entries":[
+    {"index":1,"line":1,"time":363,"asserts":[
+      {"line":2,"success":true},
+      {"line":4,"success":true}
+    ]}
+  ]},
+  {"filename":"02.b.hurl","success":false,"time":120,"entries":[
+    {"index":1,"line":1,"time":118,"asserts":[
+      {"line":2,"success":true},
+      {"line":4,"success":false,"message":"Assert failure\n  expected: 200"}
+    ]}
+  ]}
+]`
+
+func TestParseReport_AndSummarize(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "report.json"), reportFixture)
+
+	rep, err := ParseReport(dir)
+	if err != nil {
+		t.Fatalf("ParseReport: %v", err)
+	}
+	if len(rep) != 2 {
+		t.Fatalf("want 2 files, got %d", len(rep))
+	}
+
+	s := rep.Summarize()
+	if s.Files != 2 || s.FilesPassed != 1 {
+		t.Errorf("files: %+v", s)
+	}
+	if s.Entries != 2 || s.Asserts != 4 || s.AssertsFailed != 1 {
+		t.Errorf("counts: %+v", s)
+	}
+	if s.TimeMS != 485 {
+		t.Errorf("time: want 485, got %d", s.TimeMS)
+	}
+
+	// per-file helpers
+	if got := rep[0].AssertCount(); got != 2 {
+		t.Errorf("AssertCount[0]: %d", got)
+	}
+	if fa := rep[1].FailedAsserts(); len(fa) != 1 || fa[0].Message == "" {
+		t.Errorf("FailedAsserts[1]: %+v", fa)
+	}
+}
+
+func TestParseReport_Missing(t *testing.T) {
+	if _, err := ParseReport(t.TempDir()); err == nil {
+		t.Fatal("want an error when report.json is missing")
+	}
+}

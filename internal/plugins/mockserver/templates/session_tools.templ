@@ -1,0 +1,218 @@
+package templates
+
+import (
+	"fmt"
+	"net/url"
+
+	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+// SessionTools is the session toolbar of the mocks page (verify, import,
+// export) and its two panels: the verification report and the sessions
+// summary.
+templ SessionTools(sessionID string) {
+	<section class="session-tools">
+		<div class="session-actions">
+			<form
+				class="inline-form"
+				hx-post={ "/api/mockserver/fragments/session-verify?session=" + url.QueryEscape(sessionID) }
+				hx-target="#verify-summary"
+				hx-swap="innerHTML"
+			>
+				<button type="submit" class="btn btn-sm btn-success">
+					@shell.Icon("circle-check", false, "")
+					Verify session
+				</button>
+			</form>
+			<button
+				type="button"
+				class="btn btn-sm btn-outline"
+				hx-get="/api/mockserver/fragments/import-modal"
+				hx-target="#modal-container"
+				hx-swap="innerHTML"
+			>
+				@shell.Icon("upload", false, "")
+				Import sessions
+			</button>
+			<a
+				class="btn btn-sm btn-outline"
+				href={ templ.SafeURL("/api/mockserver/sessions/export?session=" + url.QueryEscape(sessionID)) }
+				target="_blank"
+				rel="noopener"
+			>
+				@shell.Icon("download", false, "")
+				Export current
+			</a>
+		</div>
+		<div class="session-panels">
+			@VerifySummary(nil)
+			@SessionSummaryPanel(nil)
+		</div>
+	</section>
+}
+
+// VerifySummary is the verification report container. It is updated ONLY when
+// the "Verify session" form is submitted (POST → innerHTML of #verify-summary).
+// No hx-trigger="load"/"session-verified" on the container: a self-replace via
+// outerHTML would re-arm load and loop the request (verify would run forever).
+templ VerifySummary(result *mock.Report) {
+	<div id="verify-summary" class="session-panel">
+		@VerifySummaryInner(result)
+	</div>
+}
+
+templ VerifySummaryInner(result *mock.Report) {
+	<h4 class="panel-title">Verification</h4>
+	if result == nil {
+		<p class="text-muted">Run verify to see the report.</p>
+	} else {
+		<div class="status-grid">
+			<span class={ "chip", templ.KV("chip-success", result.Mocks.Verified), templ.KV("chip-error", !result.Mocks.Verified) }>
+				@verifyIcon(result.Mocks.Verified)
+				{ result.Mocks.Message }
+			</span>
+			<span class={ "chip", templ.KV("chip-success", result.History.Verified), templ.KV("chip-error", !result.History.Verified) }>
+				@verifyIcon(result.History.Verified)
+				{ result.History.Message }
+			</span>
+		</div>
+		if len(result.Mocks.Failures) > 0 {
+			<details class="mt-1" open>
+				<summary>Not matched ({ fmt.Sprint(len(result.Mocks.Failures)) })</summary>
+				<ul>
+					for _, st := range result.Mocks.Failures {
+						<li><code>{ st.Expect.Method.Arg } { st.Expect.Path.Arg }</code></li>
+					}
+				</ul>
+			</details>
+		}
+		if len(result.Mocks.Unused) > 0 {
+			<details class="mt-1" open>
+				<summary>Unused ({ fmt.Sprint(len(result.Mocks.Unused)) })</summary>
+				<ul>
+					for _, st := range result.Mocks.Unused {
+						<li><code>{ st.Expect.Method.Arg } { st.Expect.Path.Arg }</code></li>
+					}
+				</ul>
+			</details>
+		}
+		if len(result.History.Failures) > 0 {
+			<details class="mt-1" open>
+				<summary>History errors ({ fmt.Sprint(len(result.History.Failures)) })</summary>
+				<ul>
+					for _, entry := range result.History.Failures {
+						<li><code>{ entry.Request.Method } { entry.Request.Path }</code> → { fmt.Sprint(entry.Response.Status) }</li>
+					}
+				</ul>
+			</details>
+		}
+	}
+}
+
+templ verifyIcon(ok bool) {
+	if ok {
+		@shell.Icon("circle-check", true, "")
+	} else {
+		@shell.Icon("circle-x", true, "")
+	}
+}
+
+// SessionSummaryPanel is the summary container. It swaps innerHTML into itself
+// on session-data-updated, and the fragment returns only SessionSummaryInner,
+// so the trigger stays on the container.
+templ SessionSummaryPanel(summaries []mock.Summary) {
+	<div
+		id="session-summary"
+		class="session-panel"
+		hx-get="/api/mockserver/fragments/session-summary"
+		hx-trigger="load, session-data-updated from:body"
+		hx-target="#session-summary"
+		hx-swap="innerHTML"
+	>
+		@SessionSummaryInner(summaries)
+	</div>
+}
+
+templ SessionSummaryInner(summaries []mock.Summary) {
+	<h4 class="panel-title">Sessions</h4>
+	if len(summaries) == 0 {
+		<p class="text-muted">No saved sessions yet.</p>
+	} else {
+		<div class="summary-grid">
+			<div>
+				<span class="summary-value">{ fmt.Sprintf("%d", len(summaries)) }</span>
+				<span class="summary-label">Total</span>
+			</div>
+			<div>
+				<span class="summary-value">{ summaries[len(summaries)-1].Name }</span>
+				<span class="summary-label">Last session</span>
+			</div>
+		</div>
+		<div class="table-scroll session-summary-table">
+			<table class="table table-compact">
+				<thead>
+					<tr>
+						<th scope="col">ID</th>
+						<th scope="col">Name</th>
+						<th scope="col">Date</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, session := range summaries {
+						<tr>
+							<td class="code" title={ session.ID }>{ shortID(session.ID) }</td>
+							<td>{ session.Name }</td>
+							<td class="code">{ session.Date.Format("2006-01-02 15:04") }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+templ ImportSessionsModal() {
+	<div class="modal-overlay" role="dialog" aria-modal="true" onclick="if(event.target===this)this.remove()">
+		<div class="modal modal-md">
+			<div class="modal-header">
+				<h3 class="modal-title">Import sessions</h3>
+				@closeModal()
+			</div>
+			<div class="modal-body">
+				<form
+					id="import-form"
+					class="form-vertical"
+					hx-post="/api/mockserver/fragments/import"
+					hx-encoding="multipart/form-data"
+					hx-target="#import-feedback"
+					hx-swap="innerHTML"
+				>
+					<div class="form-group">
+						<label class="form-label" for="import-file">Upload a file <span class="text-muted">(.json / .yaml)</span></label>
+						<input id="import-file" class="form-input" type="file" name="file" accept=".json,.yaml,.yml"/>
+					</div>
+					<div class="form-group">
+						<label class="form-label" for="import-payload">Or paste the export</label>
+						<textarea id="import-payload" class="code-editor import-payload" name="payload" spellcheck="false" placeholder="[ {&quot;id&quot;:..., &quot;mocks&quot;: [...] } ]"></textarea>
+						<p class="me-hint">The file takes precedence if both are filled in. Importing replaces all sessions.</p>
+					</div>
+					<div id="import-feedback"></div>
+				</form>
+			</div>
+			<div class="modal-footer">
+				<button type="button" class="btn btn-outline" onclick="this.closest('.modal-overlay').remove()">Cancel</button>
+				<button type="submit" class="btn btn-primary" form="import-form">
+					@shell.Icon("upload", false, "")
+					Import
+				</button>
+			</div>
+		</div>
+	</div>
+}
+
+templ ImportResult(message string, success bool) {
+	<div class={ "alert", templ.KV("alert-success", success), templ.KV("alert-error", !success) }>
+		{ message }
+	</div>
+}

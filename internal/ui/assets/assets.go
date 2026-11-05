@@ -1,0 +1,32 @@
+// Package assets embeds all UI static assets (vendored JS, CSS, favicon) so
+// the stend ships as a single self-contained binary with no dependency on the
+// filesystem layout or any CDN. Served under /assets (see core.Server). Fonts
+// come from the system stacks and icons are inline SVG (shell.Icon), so there
+// are no font files.
+//
+// This package lives under internal/ui/ next to the shared UI shell;
+// mockserver and every other UI module share these assets.
+package assets
+
+import (
+	"embed"
+	"io/fs"
+	"net/http"
+)
+
+//go:embed htmx.min.js hx-prompt.js htmx-json-enc.js
+//go:embed sse-run.js theme.js line-gutter.js
+//go:embed hurl-editor.js hurl-nav.js hurl-steps.js
+//go:embed mock-editor.js mermaid.min.js sortable.min.js scenario-dnd.js
+//go:embed favicon.svg css/*.css
+var embedded embed.FS
+
+// FS is the embedded asset filesystem, rooted at the assets directory.
+var FS fs.FS = embedded
+
+// Handler returns an http.Handler that serves the embedded assets. Mount it so
+// that requests are stripped of their route prefix before reaching it
+// (e.g. behind http.StripPrefix("/assets/", Handler())).
+func Handler() http.Handler {
+	return http.FileServer(http.FS(FS))
+}

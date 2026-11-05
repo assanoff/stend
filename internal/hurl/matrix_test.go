@@ -1,0 +1,139 @@
+package hurl
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestExpandMatrix_Cartesian(t *testing.T) {
+	m := []MatrixVar{
+		{Name: "locale", Values: []string{"en", "de"}},
+		{Name: "channel", Values: []string{"push", "sms"}},
+	}
+	variants, dropped := ExpandMatrix(m)
+	if dropped != 0 {
+		t.Fatalf("dropped=%d, want 0", dropped)
+	}
+	if len(variants) != 4 {
+		t.Fatalf("want 4 variants, got %d: %+v", len(variants), variants)
+	}
+	// deterministic order: the first variable changes slowest
+	wantLabels := []string{
+		"locale=en, channel=push",
+		"locale=en, channel=sms",
+		"locale=de, channel=push",
+		"locale=de, channel=sms",
+	}
+	for i, w := range wantLabels {
+		if variants[i].Label != w {
+			t.Errorf("variant %d: label %q, want %q", i, variants[i].Label, w)
+		}
+	}
+	// Vars are usable as ExtraVars (name=value)
+	if got := variants[0].Vars; len(got) != 2 || got[0] != "locale=en" || got[1] != "channel=push" {
+		t.Errorf("wrong Vars[0]: %v", variants[0].Vars)
+	}
+}
+
+func TestExpandMatrix_Empty(t *testing.T) {
+	if v, d := ExpandMatrix(nil); v != nil || d != 0 {
+		t.Fatalf("empty matrix → (nil,0), got (%v,%d)", v, d)
+	}
+	// a variable without values is ignored
+	if v, _ := ExpandMatrix([]MatrixVar{{Name: "x"}}); v != nil {
+		t.Fatalf("a variable without values must be ignored: %v", v)
+	}
+}
+
+func TestExpandMatrix_Cap(t *testing.T) {
+	// 10 × 10 = 100 > MaxMatrixVariants(64) → truncation + dropped
+	vals := make([]string, 10)
+	for i := range vals {
+		vals[i] = string(rune('a' + i))
+	}
+	m := []MatrixVar{{Name: "a", Values: vals}, {Name: "b", Values: vals}}
+	variants, dropped := ExpandMatrix(m)
+	if len(variants) != MaxMatrixVariants {
+		t.Fatalf("want truncation to %d, got %d", MaxMatrixVariants, len(variants))
+	}
+	if dropped != 100-MaxMatrixVariants {
+		t.Fatalf("dropped=%d, want %d", dropped, 100-MaxMatrixVariants)
+	}
+}
+
+func TestMatrixSummary(t *testing.T) {
+	m := []MatrixVar{{Name: "locale", Values: []string{"en", "de"}}, {Name: "channel", Values: []string{"push"}}}
+	got := MatrixSummary(m)
+	if !strings.Contains(got, "locale ∈ {en, de}") || !strings.Contains(got, "channel ∈ {push}") {
+		t.Fatalf("wrong summary: %q", got)
+	}
+}
+
+func TestFilterMatrix_AppEnv(t *testing.T) {
+	m := []MatrixVar{
+		{Name: "locale", Values: []string{"en", "de"}},
+		{Name: "FLAG_X", Values: []string{"on", "off"}},
+	}
+	hurlVars, appEnv := FilterMatrix(m, []string{"FLAG_X"})
+	if len(hurlVars) != 1 || hurlVars[0].Name != "locale" {
+		t.Fatalf("wrong hurlVars: %+v", hurlVars)
+	}
+	if len(appEnv) != 1 || appEnv[0].Name != "FLAG_X" {
+		t.Fatalf("wrong appEnv: %+v", appEnv)
+	}
+}
+
+// TestReadConf_AppEnv: the `env =` key is parsed into Suite.AppEnv.
+func TestReadConf_AppEnv(t *testing.T) {
+	root := t.TempDir()
+	conf := "before = none\nenv = FLAG_X, LOCALE\n[matrix]\nFLAG_X = on, off\n"
+	writeFile(t, filepath.Join(root, "tests", "01.foo", "01.a.hurl"), "")
+	writeFile(t, filepath.Join(root, "tests", "01.foo", "suite.conf"), conf)
+	col, err := Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := col.Suites[0]
+	if len(s.AppEnv) != 2 || s.AppEnv[0] != "FLAG_X" || s.AppEnv[1] != "LOCALE" {
+		t.Fatalf("AppEnv not parsed: %+v", s.AppEnv)
+	}
+}
+
+// TestReadConf_Matrix: the [matrix] section of suite.conf is parsed into
+// Suite.Matrix, and before/between are still read.
+func TestReadConf_Matrix(t *testing.T) {
+	root := t.TempDir()
+	conf := `before = truncate-restart:orders
+between = none
+
+# vary the locale and the channel
+[matrix]
+locale = de, fr, en
+channel = push, sms
+`
+	writeFile(t, filepath.Join(root, "tests", "01.foo", "01.a.hurl"), "")
+	writeFile(t, filepath.Join(root, "tests", "01.foo", "suite.conf"), conf)
+
+	col, err := Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := col.Suites[0]
+	if s.Before != "truncate-restart:orders" || s.Between != "none" {
+		t.Errorf("wrong before/between: %+v", s)
+	}
+	if len(s.Matrix) != 2 {
+		t.Fatalf("want 2 matrix variables, got %d: %+v", len(s.Matrix), s.Matrix)
+	}
+	if s.Matrix[0].Name != "locale" || len(s.Matrix[0].Values) != 3 || s.Matrix[0].Values[2] != "en" {
+		t.Errorf("wrong matrix[0]: %+v", s.Matrix[0])
+	}
+	if s.Matrix[1].Name != "channel" || len(s.Matrix[1].Values) != 2 {
+		t.Errorf("wrong matrix[1]: %+v", s.Matrix[1])
+	}
+	// expansion yields 3×2 = 6 variants
+	if v, _ := ExpandMatrix(s.Matrix); len(v) != 6 {
+		t.Errorf("want 6 variants, got %d", len(v))
+	}
+}

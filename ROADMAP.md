@@ -1,0 +1,106 @@
+# Roadmap
+
+A living plan. It describes where stend is heading, not a schedule.
+
+## Vision
+
+stend is an extensible engine for end-to-end testing of API services, shipped as one binary that
+is both a browser UI and a CLI with the same operations.
+
+Principles:
+
+- **One execution engine.** Tests are Hurl files and every higher-level format (scenarios, future
+  `.http` files) compiles to `.hurl` and runs through the same runner. No second engine.
+- **File-first.** Tests, mocks, scenarios, suite configs and variables are text files in the
+  project's repository. The UI edits those files; there is no hidden state.
+- **Single offline binary.** Server-rendered UI (templ + htmx), all assets embedded, no frontend
+  build and no CDN.
+- **Composable.** Each capability (mocks, database, broker, websocket, runner) is a module that
+  contributes API routes and UI pages; new kinds of testing are added as modules without changes
+  to the core.
+
+## What exists today
+
+- HTTP mock server: static, dynamic (Go templates with Sprig and fake-data helpers, Lua) and proxy
+  responses, rich matchers, call limits, sessions, request history, verification, flow
+  visualization, mocks file edited from the UI.
+- Querier: SQL over HTTP with a structured model or raw SQL (`QUERY` for reads, `POST` for
+  writes), plus a query builder page.
+- RabbitMQ publisher (verbatim payloads, publisher confirms) and consumer (message capture).
+- Centrifugo websocket client; Docker exec into compose services.
+- Hurl runner in the browser: workspace with several services, live progress over SSE, HTML
+  report, step-by-step runs, HTTP mode without asserts, structured and plain-text editors,
+  editors for `vars.env` and service `.env` files, suite descriptions.
+- Suite orchestration: discovery, reset strategies, matrix runs, service environment variants.
+- Scenario builder: bundles of referenced and inline Hurl steps compiled into one `.hurl`.
+- CLI: `serve`, `run`, `suite`, `mocks`, `db`, `publish`, `scenario`, `report`, `coverage`,
+  `version`.
+- Code coverage reports for the service under test from `go build -cover` binaries.
+- API reference page built from the module route metadata.
+
+## Directions
+
+### Typed scenario steps
+
+Today a scenario step is a reference to a `.hurl` file or inline Hurl. Next is a palette of typed
+steps, each with its own form in the UI and compiled to Hurl: `http`, database query and assert,
+`truncate`, `insert`/`update`/`exec`, `publish`, consumer assert, websocket connect and assert,
+`wait`, mock history assert. Import of `.hurl` into a scenario should recognise calls to stend
+endpoints and turn them into typed steps, keeping unknown entries as raw HTTP steps, so that import
+and export round-trip.
+
+### Variable overlays and matrices
+
+Hurl variables already resolve as a stack (`vars.env`, extra variable files, matrix values,
+`HURL_VAR_*`). Planned:
+
+- per-variant overlays: `tests/<suite>/vars.<variant>.env` or a `[vars]` block in `suite.conf`;
+- one-off overrides from the CLI (`stend run <suite> --var K=V`);
+- in the UI: editing `[matrix]` in the config editor, a variant selector, and results grouped by
+  variant, then by file.
+
+### gRPC mocks
+
+A gRPC counterpart of the HTTP mock server for services with gRPC upstreams, in the style of
+[groxy](https://github.com/semior001/groxy): no `.proto` files, responses described with only the
+fields that matter, YAML rules matching method, metadata and body, runtime protobuf compilation,
+reflection merged from the real upstream. Unary calls first. Open choice: run such a tool as a
+sidecar managed by stend, embed it as a library, or build a minimal reflection-based mock.
+
+### Load testing with scenarios
+
+Run an existing scenario as many parallel sessions (virtual users times iterations or duration)
+to load a service with realistic flows:
+
+- datasets bound per session (for example a pool of users), isolated captures and variables;
+- guidelines for load-safe steps: server-generated unique keys, lookups by name rather than by
+  index, idempotent preparation;
+- aggregated results (RPS, p95/p99 latency, error rate) streamed live to the UI, and Prometheus
+  metrics;
+- CLI: `stend load <scenario> --vus N --duration D [--dataset FILE]`.
+
+This requires `Run`, `Runner` and `Results` to be first-class objects that support parallel runs
+and datasets, not just a single sequential pass.
+
+### API client for `.http` files
+
+Open and run the `.http` request collections many projects already keep (REST Client dialect:
+`###` separators, `@var` file variables, named requests and request chaining, system variables
+such as `{{$guid}}`, environments). In the UI: a tree of files and requests, Send for one request
+with the full response, Run for a file, editing in place. Execution natively for interactive
+sends, or by converting to `.hurl` to get asserts and reports; the same converter feeds scenario
+import. Configurable directory (`--http-dir`, default `./.http`) and `stend http run <file>[#req]`.
+
+### Engine extensibility
+
+Formalise the module interface so that a component contributes scenario actions, API routes, UI
+pages and, optionally, a run mode. Run modes beyond functional runs: load, chaos (latency and
+error injection in mocks), contract and regression checks (recorded snapshots). A request
+recorder is a candidate component.
+
+### Smaller items and open questions
+
+- A machine-readable OpenAPI document next to `/api/docs`.
+- Run history: keep only the latest report in `report/`, or store runs with metadata.
+- Optional migrations and seed data in `stend db`.
+- A switch for `truncate` without `CASCADE`, if a suite needs it.
