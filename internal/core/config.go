@@ -1,7 +1,6 @@
 package core
 
 import (
-	"fmt"
 	"os"
 
 	"log/slog"
@@ -286,9 +285,4 @@ func loadCentrifugoConfig() *WebSocketConfig {
 
 	slog.Info("WebSocket plugin configuration loaded")
 	return cfg
-}
-
-// DSN returns the PostgreSQL connection string
-func (c *QuerierConfig) DSN() string {
-	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable", c.User, c.Pass, c.Host, c.Port, c.Name)
 }

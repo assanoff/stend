@@ -235,11 +235,6 @@ func (s *Server) Run(ctx context.Context) error {
 	}, srv)
 }
 
-// Registry returns the plugin registry.
-func (s *Server) Registry() *Registry {
-	return s.registry
-}
-
 // noCacheAssets forces the browser to revalidate static files (embedded files
 // without Last-Modified/ETag are otherwise cached heuristically → stale JS/CSS
 // after a stend rebuild).

@@ -77,10 +77,9 @@ func renderJSON(src string, req *mock.Incoming) (*mock.Reply, error) {
 	return replyFromDoc(doc), nil
 }
 
-// replyFromDoc fills a reply from a decoded JSON object the way the
-// lenient (v1-compatible) decoder always did: members are read in name
-// order and matched to the reply fields ignoring case; a member that does
-// not decode is skipped and the reading goes on.
+// replyFromDoc fills a reply from a decoded JSON object leniently: members
+// are read in name order and matched to the reply fields ignoring case; a
+// member that does not decode is skipped and the reading goes on.
 func replyFromDoc(doc map[string]any) *mock.Reply {
 	r := &mock.Reply{}
 	for _, name := range slices.Sorted(maps.Keys(doc)) {

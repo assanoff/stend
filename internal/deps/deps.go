@@ -93,9 +93,9 @@ func initBroker(d *Deps) (dim.CleanupFunc, error) {
 }
 
 // initStore wires the shared Postgres pool (skit dbx/pg: pgx, timezone=utc) from
-// the querier config block. Local stend → no TLS (DisableTLS), matching
-// QuerierConfig.DSN (`sslmode=disable`). The querier runs raw SQL through the
-// sqlx pool that dbx.DB embeds and truncates through dbx.WithinTran.
+// the querier config block. Local stend → no TLS (DisableTLS). The querier
+// runs raw SQL through the sqlx pool that dbx.DB embeds and truncates through
+// dbx.WithinTran.
 func initStore(d *Deps) (dim.CleanupFunc, error) {
 	q := d.Opts.Plugins.Querier
 	var cleanup dim.CleanupFunc

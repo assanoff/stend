@@ -35,15 +35,6 @@ func (r *Registry) Register(plugin Plugin) error {
 	return nil
 }
 
-// Get returns a plugin by name
-func (r *Registry) Get(name string) (Plugin, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	plugin, ok := r.plugins[name]
-	return plugin, ok
-}
-
 // List returns the metadata of all registered plugins
 func (r *Registry) List() []PluginMetadata {
 	r.mu.RLock()
