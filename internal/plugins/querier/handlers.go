@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/assanoff/skit/dbx"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/jmoiron/sqlx"
 )
 
 const (
@@ -21,7 +21,7 @@ var identifierRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // (QUERY/POST /api/querier, see unified.go). Identifier validation/quoting below
 // is reused by the SQL builders in model.go.
 type Module struct {
-	db *sqlx.DB
+	db *dbx.DB
 }
 
 func isValidIdentifier(identifier string) bool {

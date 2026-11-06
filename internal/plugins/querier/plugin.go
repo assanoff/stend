@@ -6,19 +6,19 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/jmoiron/sqlx"
+	"github.com/assanoff/skit/dbx"
 
 	"github.com/assanoff/stend/internal/core"
 )
 
 // Plugin implements the PostgreSQL plugin.
 type Plugin struct {
-	db *sqlx.DB
+	db *dbx.DB
 }
 
 // New creates a Querier plugin on top of the shared Postgres pool
 // (skit dbx/sqlx over pgx) obtained from deps.
-func New(db *sqlx.DB) *Plugin {
+func New(db *dbx.DB) *Plugin {
 	return &Plugin{db: db}
 }
 

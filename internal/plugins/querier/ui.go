@@ -259,17 +259,8 @@ func (m *Module) execTruncate(ctx context.Context, tables []string, restartIdent
 	}
 	ctx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, buildTruncateSQL(trimmed, restartIdentity)); err != nil {
-		_ = tx.Rollback()
+	if err := m.truncate(ctx, trimmed, restartIdentity); err != nil {
 		return fmt.Errorf("failed to truncate: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 	return nil
 }

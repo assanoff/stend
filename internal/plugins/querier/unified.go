@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/assanoff/skit/dbx"
 	"github.com/assanoff/skit/rest"
 )
 
@@ -191,22 +192,9 @@ func (m *Module) runTruncate(w http.ResponseWriter, r *http.Request, tables []st
 	ctx, cancel := context.WithTimeout(r.Context(), execTimeout)
 	defer cancel()
 
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		slog.Error("Failed to begin transaction", "error", err)
-		unifiedError(w, r, http.StatusInternalServerError, "failed to begin transaction")
-		return
-	}
-	if _, err := tx.ExecContext(ctx, buildTruncateSQL(trimmed, restartIdentity)); err != nil {
-		_ = tx.Rollback()
+	if err := m.truncate(ctx, trimmed, restartIdentity); err != nil {
 		slog.Error("Failed to truncate tables", "error", err, "tables", trimmed)
 		unifiedError(w, r, http.StatusInternalServerError, "failed to truncate: "+err.Error())
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		_ = tx.Rollback()
-		slog.Error("Failed to commit transaction", "error", err)
-		unifiedError(w, r, http.StatusInternalServerError, "failed to commit transaction")
 		return
 	}
 
@@ -215,6 +203,17 @@ func (m *Module) runTruncate(w http.ResponseWriter, r *http.Request, tables []st
 		"truncated":        trimmed,
 		"restart_identity": restartIdentity,
 	}))
+}
+
+// truncate runs the TRUNCATE of validated tables in its own transaction.
+// TRUNCATE locks every table it empties, CASCADE included, so it can deadlock
+// with the service under test; dbx.WithinTran runs it again when Postgres
+// picks it as the deadlock victim (40P01).
+func (m *Module) truncate(ctx context.Context, tables []string, restartIdentity bool) error {
+	return dbx.WithinTran(ctx, slog.Default(), m.db, func(tx *dbx.Tx) error {
+		_, err := tx.ExecContext(ctx, buildTruncateSQL(tables, restartIdentity))
+		return err
+	})
 }
 
 // scanRows reads the result into a []map[string]any: []byte→string, nil→null.

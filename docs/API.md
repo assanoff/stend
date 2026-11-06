@@ -158,6 +158,8 @@ Timeouts: 5 s for reads, 15 s for writes.
 - `insert`, `update`, write `raw`: `{"status": "ok", "rows_affected": 3}`.
 - `truncate`: `TRUNCATE TABLE ... [RESTART IDENTITY] CASCADE` in one statement:
   `{"status": "ok", "truncated": ["orders", "order_items"], "restart_identity": true}`.
+  `TRUNCATE` locks every table it empties, so it can deadlock with the service under test; when
+  Postgres aborts it as the deadlock victim, stend runs it again a few times before it fails.
 - Errors: **400** for an invalid request, **500** for a database error, both as `{"error": "..."}`.
 
 ### Examples
