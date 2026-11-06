@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +22,12 @@ import (
 // empty test environment takes seconds.
 const execTimeout = 2 * time.Minute
 
-// Plugin runs commands in the test environment's containers.
+// controlTimeout is how long to wait for a log or for a stop or start: a stop
+// waits for the service to shut down, 10 s by default.
+const controlTimeout = time.Minute
+
+// Plugin runs commands in, reads the logs of, stops and starts the test
+// environment's containers.
 type Plugin struct {
 	socket  string
 	project string
@@ -48,7 +55,7 @@ func (p *Plugin) DisplayName() string {
 
 // Description returns the plugin description
 func (p *Plugin) Description() string {
-	return "Run commands in the containers of the compose project"
+	return "Commands, logs, stop and start for the containers of the compose project"
 }
 
 // Icon returns the plugin icon
@@ -69,6 +76,9 @@ func (p *Plugin) Initialize(_ core.PluginConfig) error {
 // Install registers the routes.
 func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	handle("POST /api/docker/exec", http.HandlerFunc(p.execHandler))
+	handle("GET /api/docker/logs", http.HandlerFunc(p.logsHandler))
+	handle("POST /api/docker/stop", http.HandlerFunc(p.stopHandler))
+	handle("POST /api/docker/start", http.HandlerFunc(p.startHandler))
 }
 
 // HasUI returns true if the plugin has a UI
@@ -100,7 +110,8 @@ type execRequest struct {
 }
 
 // execHandler runs a command in the service's container. 200 means the command
-// ran (with any exit code), 404 means the project has no such service.
+// ran (with any exit code), 404 means the project has no such service and 409
+// that it is not running.
 func (p *Plugin) execHandler(w http.ResponseWriter, r *http.Request) {
 	var req execRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -115,19 +126,143 @@ func (p *Plugin) execHandler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), execTimeout)
 	defer cancel()
 	res, err := p.client.Exec(ctx, req.Service, req.Cmd)
-	if errors.Is(err, ErrNoService) {
-		respondError(w, r, http.StatusNotFound, err.Error())
-		return
-	}
 	if err != nil {
-		slog.Error("Docker exec failed", "service", req.Service, "error", err)
-		respondError(w, r, http.StatusInternalServerError, err.Error())
+		respondClientError(w, r, "Docker exec failed", req.Service, err)
 		return
 	}
 	slog.Info("Docker exec", "service", req.Service, "cmd", req.Cmd, "exit_code", res.ExitCode)
 	_ = rest.Respond(r.Context(), w, rest.JSON(res))
 }
 
+// logsHandler returns the log of the service's container as plain text.
+func (p *Plugin) logsHandler(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	service := strings.TrimSpace(query.Get("service"))
+	if service == "" {
+		respondError(w, r, http.StatusBadRequest, "service must be provided")
+		return
+	}
+	since, err := parseSince(query.Get("since"), time.Now())
+	if err != nil {
+		respondError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	tail, err := parseTail(query.Get("tail"))
+	if err != nil {
+		respondError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), controlTimeout)
+	defer cancel()
+	log, err := p.client.Logs(ctx, service, LogsOptions{Since: since, Tail: tail})
+	if err != nil {
+		respondClientError(w, r, "Docker logs failed", service, err)
+		return
+	}
+	_ = rest.Respond(r.Context(), w, text(log))
+}
+
+// stopHandler stops the service from the request body.
+func (p *Plugin) stopHandler(w http.ResponseWriter, r *http.Request) {
+	p.control(w, r, "stop", p.client.Stop)
+}
+
+// startHandler starts the service from the request body.
+func (p *Plugin) startHandler(w http.ResponseWriter, r *http.Request) {
+	p.control(w, r, "start", p.client.Start)
+}
+
+type controlRequest struct {
+	Service string `json:"service"`
+}
+
+type controlResponse struct {
+	Status     string `json:"status"`
+	Containers int    `json:"containers"`
+}
+
+// control applies action, the client's Stop or Start, to the service from the
+// request body and responds with the number of its containers.
+func (p *Plugin) control(w http.ResponseWriter, r *http.Request, name string,
+	action func(context.Context, string) (int, error)) {
+	var req controlRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, r, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Service) == "" {
+		respondError(w, r, http.StatusBadRequest, "service must be provided")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), controlTimeout)
+	defer cancel()
+	n, err := action(ctx, req.Service)
+	if err != nil {
+		respondClientError(w, r, "Docker "+name+" failed", req.Service, err)
+		return
+	}
+	slog.Info("Docker "+name, "service", req.Service, "containers", n)
+	_ = rest.Respond(r.Context(), w, rest.JSON(controlResponse{Status: "ok", Containers: n}))
+}
+
+// parseSince reads the since parameter of the logs the way `docker logs --since`
+// does: an RFC 3339 time, a Unix time in seconds, or a duration back from now.
+// Empty means the whole log.
+func parseSince(s string, now time.Time) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	// 1e11 s is past the year 5000: a bigger number, NaN or Inf is a mistake.
+	if sec, err := strconv.ParseFloat(s, 64); err == nil && sec >= 0 && sec < 1e11 {
+		whole, frac := math.Modf(sec)
+		return time.Unix(int64(whole), int64(math.Round(frac*1e9))), nil
+	}
+	if d, err := time.ParseDuration(s); err == nil && d >= 0 {
+		return now.Add(-d), nil
+	}
+	return time.Time{}, fmt.Errorf("since %q is not an RFC 3339 time, a Unix time or a duration", s)
+}
+
+// parseTail reads the tail parameter of the logs: a positive number of lines.
+// Empty means the whole log.
+func parseTail(s string) (int, error) {
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("tail %q is not a positive number of lines", s)
+	}
+	return n, nil
+}
+
+// respondClientError responds with the client's error: 404 when the project has
+// no such service, 409 when the service is not running, 500 otherwise.
+func respondClientError(w http.ResponseWriter, r *http.Request, msg, service string, err error) {
+	switch {
+	case errors.Is(err, ErrNoService):
+		respondError(w, r, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrNotRunning):
+		respondError(w, r, http.StatusConflict, err.Error())
+	default:
+		slog.Error(msg, "service", service, "error", err)
+		respondError(w, r, http.StatusInternalServerError, err.Error())
+	}
+}
+
 func respondError(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": msg}, status))
+}
+
+// text is a plain-text response body.
+type text string
+
+// Encode implements rest.ResponseEncoder.
+func (t text) Encode() (body []byte, contentType string, err error) {
+	return []byte(t), "text/plain; charset=utf-8", nil
 }

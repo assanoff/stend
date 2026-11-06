@@ -10,8 +10,8 @@ control and observe everything around the service:
   assert state.
 - **RabbitMQ** publisher (inject events) and consumer (capture events the service emits).
 - **Centrifugo** websocket client (subscribe as a user and capture what is pushed).
-- **Docker exec**: run a command in a container of the stack, such as a cron task that has no
-  HTTP endpoint.
+- **Docker**: run a command in a container of the stack, such as a cron task that has no HTTP
+  endpoint; read a service's log; stop and start a service to test how the rest copes without it.
 - **Hurl runner and editor** in the browser, a **scenario builder**, and HTML reports.
 - A **CLI** for the same operations from a terminal or CI, plus **code coverage** reports for
   the service under test.

@@ -27,7 +27,7 @@ Principles:
 - Querier: SQL over HTTP with a structured model or raw SQL (`QUERY` for reads, `POST` for
   writes), plus a query builder page.
 - RabbitMQ publisher (verbatim payloads, publisher confirms) and consumer (message capture).
-- Centrifugo websocket client; Docker exec into compose services.
+- Centrifugo websocket client; Docker exec, logs, stop and start for compose services.
 - Hurl runner in the browser: workspace with several services, live progress over SSE, HTML
   report, step-by-step runs, HTTP mode without asserts, structured and plain-text editors,
   editors for `vars.env` and service `.env` files, suite descriptions.
@@ -39,6 +39,16 @@ Principles:
 - API reference page built from the module route metadata.
 
 ## Directions
+
+### First public release
+
+- Choose the final name: `stend` is a working one.
+- Make the repository public with a clean history and tag `v0.1.0`.
+- The tag runs the release workflow for the first time: check that `ghcr.io/assanoff/stend` is
+  built for amd64 and arm64 and contains `hurl`, and that
+  `go install github.com/assanoff/stend/cmd/stend@v0.1.0` works.
+- Test environments then pin a release, the image tag and the `go install` version, instead of
+  building stend from a checkout.
 
 ### Typed scenario steps
 
@@ -95,8 +105,26 @@ import. Configurable directory (`--http-dir`, default `./.http`) and `stend http
 
 Formalise the module interface so that a component contributes scenario actions, API routes, UI
 pages and, optionally, a run mode. Run modes beyond functional runs: load, chaos (latency and
-error injection in mocks), contract and regression checks (recorded snapshots). A request
-recorder is a candidate component.
+error injection in mocks), contract and regression checks (recorded snapshots).
+
+### Mock traffic for load and regression runs
+
+Mock history already lists and counts the calls to a path, a call limit (`times`) makes the next
+N requests fail, and `delay` adds latency. Missing for load runs and regression checks:
+
+- a per-path call count that a load tool reads cheaply, without the bodies;
+- latency and error injection on an existing mock at runtime, for a number of calls or for a
+  time, without replacing the mock;
+- snapshots of the history and a diff of a run against a saved one (added, removed and changed
+  calls).
+
+### HTTP QUERY across the stack
+
+- Metrics and trace span names label `QUERY` requests `_OTHER`: skit's HTTP middleware
+  (`middleware.Method`) has to know the method; so do skit's default CORS methods and the request
+  body in its curl log.
+- With Go 1.28: replace the `"QUERY"` literals with `http.MethodQuery`; Go 1.28 also follows
+  redirects and retries `QUERY` as it does other safe methods.
 
 ### Smaller items and open questions
 

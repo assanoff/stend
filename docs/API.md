@@ -585,18 +585,54 @@ and is signed with `CENTRIFUGO_TOKEN_SECRET`; subscription tokens are signed wit
 
 ## 8. Docker: `/api/docker`
 
+The routes work with the containers of the compose project `STEND_DOCKER_PROJECT` only, and
+leave out the one-off containers of `docker compose run`. Errors for all of them: **400** invalid
+request; **404** the project has no container of the service; **500** Docker API error.
+
 ### `POST /api/docker/exec`
 
-Runs a command, without a shell, in the running container of a compose service of the project
-`STEND_DOCKER_PROJECT`, and waits for it (up to 2 minutes).
+Runs a command, without a shell, in the running container of a compose service, and waits for
+it (up to 2 minutes).
 
 ```json
 {"service": "orders-api", "cmd": ["/usr/bin/orders-api", "cleanup"]}
 ```
 
 - **200** `{"exit_code": 0, "stdout": "...", "stderr": "..."}` for any exit code.
-- **400** invalid body, empty `service` or `cmd`; **404** the project has no running container
-  of the service; **500** Docker API error.
+- **400** empty `service` or `cmd`; **409** the service is not running.
+
+### `GET /api/docker/logs`
+
+The log of the service's container as `text/plain`: stdout and stderr merged in the order they
+were written. The container need not be running; for a scaled service the log is of one of its
+containers.
+
+| Parameter | Meaning |
+|---|---|
+| `service` | compose service, required |
+| `since` | only lines written at or after it: an RFC 3339 time (`2026-01-02T15:04:05Z`; write `+` in an offset as `%2B`), a Unix time in seconds, or a duration back from now (`5m`) |
+| `tail` | only the last N lines |
+
+```hurl
+GET http://{{stend_host}}/api/docker/logs?service=app&since={{started_at}}
+HTTP 200
+[Asserts]
+body not contains "4111111111111111"
+```
+
+### `POST /api/docker/stop`, `POST /api/docker/start`
+
+Stop or start every container of the service, to see how the rest of the environment copes
+without it. Stop sends SIGTERM and kills the process after the container's stop timeout (10 s
+unless compose sets `stop_grace_period`). A container already in the requested state stays as
+it is. Start does not wait for the service to be ready: poll its health endpoint with `retry`.
+Stopping the service stend itself runs in stops stend.
+
+```json
+{"service": "orders-api"}
+```
+
+- **200** `{"status": "ok", "containers": 1}`.
 
 ## 9. UI modules
 
@@ -646,7 +682,8 @@ API port (8081)
   POST   /api/consumer/clear
   POST   /api/websocket/connect               GET  /api/websocket/messages
   DELETE /api/websocket/disconnect            GET  /api/websocket/status
-  POST   /api/docker/exec
+  POST   /api/docker/exec                     GET  /api/docker/logs
+  POST   /api/docker/stop                     POST /api/docker/start
 
   mock server, JSON namespace /api/mockserver/api
   GET|POST /mocks   PUT|DELETE /mocks/{id}   POST /mocks/lock   POST /mocks/unlock

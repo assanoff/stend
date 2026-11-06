@@ -1,7 +1,8 @@
-// Package docker is a stend plugin for running commands in the test
-// environment's containers: hurl suites run a command that has no HTTP endpoint
-// (e.g. a CronJob task) in a service of their own compose project, and check
-// its exit code and output.
+// Package docker is a stend plugin for the test environment's containers: hurl
+// suites run a command that has no HTTP endpoint (e.g. a CronJob task) in a
+// service of their own compose project and check its exit code and output,
+// read a service's log, and stop and start a service to see how the rest of the
+// environment copes without it.
 //
 // It talks to the Docker Engine API over a unix socket, with no docker CLI in
 // the image. It sees only the containers of its own compose project (the
@@ -20,12 +21,17 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// ErrNoService means the compose project has no running container of the service.
-var ErrNoService = errors.New("no running container of the service")
+var (
+	// ErrNoService means the compose project has no container of the service.
+	ErrNoService = errors.New("no container of the service")
+	// ErrNotRunning means the service has containers, but none of them runs.
+	ErrNotRunning = errors.New("the service is not running")
+)
 
 // baseURL is the host in Docker API request URLs: the connection goes to the
 // socket anyway. No API version is set, so Docker answers with its current one.
@@ -42,10 +48,24 @@ type Result struct {
 	Stderr   string `json:"stderr"`
 }
 
+// LogsOptions selects the part of a container's log.
+type LogsOptions struct {
+	// Since keeps the lines written at or after it; zero keeps all of them.
+	Since time.Time
+	// Tail keeps only the last Tail lines; 0 keeps all of them.
+	Tail int
+}
+
 // Client is a Docker Engine API client for the containers of one compose project.
 type Client struct {
 	http    *http.Client
 	project string
+}
+
+// container is a container of a compose service.
+type container struct {
+	ID    string `json:"Id"`
+	State string `json:"State"`
 }
 
 // NewClient creates a Docker API client that uses the socket at socket for the
@@ -63,10 +83,10 @@ func NewClient(socket, project string) *Client {
 	}
 }
 
-// Exec runs cmd in the container of the service service and waits for it to
-// finish. A non-zero exit code is not an error: it is in Result.
+// Exec runs cmd in a running container of the service service and waits for it
+// to finish. A non-zero exit code is not an error: it is in Result.
 func (c *Client) Exec(ctx context.Context, service string, cmd []string) (Result, error) {
-	id, err := c.container(ctx, service)
+	id, err := c.running(ctx, service)
 	if err != nil {
 		return Result{}, err
 	}
@@ -82,7 +102,7 @@ func (c *Client) Exec(ctx context.Context, service string, cmd []string) (Result
 		return Result{}, fmt.Errorf("create exec: %w", err)
 	}
 	var stdout, stderr bytes.Buffer
-	if err = c.start(ctx, created.ID, &stdout, &stderr); err != nil {
+	if err = c.startExec(ctx, created.ID, &stdout, &stderr); err != nil {
 		return Result{}, fmt.Errorf("start exec: %w", err)
 	}
 	code, err := c.exitCode(ctx, created.ID)
@@ -93,59 +113,132 @@ func (c *Client) Exec(ctx context.Context, service string, cmd []string) (Result
 	// bytes become U+FFFD.
 	return Result{
 		ExitCode: code,
-		Stdout:   strings.ToValidUTF8(stdout.String(), "\uFFFD"),
-		Stderr:   strings.ToValidUTF8(stderr.String(), "\uFFFD"),
+		Stdout:   strings.ToValidUTF8(stdout.String(), "�"),
+		Stderr:   strings.ToValidUTF8(stderr.String(), "�"),
 	}, nil
 }
 
-// container returns the id of the service's running container in its own project.
-func (c *Client) container(ctx context.Context, service string) (string, error) {
+// Logs returns the log of the service's container, stdout and stderr merged in
+// the order they were written. The container need not be running; when the
+// service is scaled, the log is of one of its containers.
+func (c *Client) Logs(ctx context.Context, service string, opts LogsOptions) (string, error) {
+	list, err := c.containers(ctx, service)
+	if err != nil {
+		return "", err
+	}
+	id := list[0].ID
+	var inspect struct {
+		Config struct {
+			Tty bool `json:"Tty"`
+		} `json:"Config"`
+	}
+	if err = c.call(ctx, http.MethodGet, "/containers/"+id+"/json", nil, &inspect); err != nil {
+		return "", fmt.Errorf("inspect container: %w", err)
+	}
+	query := url.Values{"stdout": {"1"}, "stderr": {"1"}}
+	if !opts.Since.IsZero() {
+		query.Set("since", fmt.Sprintf("%d.%09d", opts.Since.Unix(), opts.Since.Nanosecond()))
+	}
+	if opts.Tail > 0 {
+		query.Set("tail", strconv.Itoa(opts.Tail))
+	}
+	resp, err := c.send(ctx, http.MethodGet, "/containers/"+id+"/logs?"+query.Encode(), nil)
+	if err != nil {
+		return "", fmt.Errorf("read logs: %w", err)
+	}
+	defer resp.Body.Close()
+	var log bytes.Buffer
+	if inspect.Config.Tty {
+		// With a TTY the log is a single raw stream.
+		_, err = io.Copy(&log, resp.Body)
+	} else {
+		err = demux(resp.Body, &log, &log)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read logs: %w", err)
+	}
+	return strings.ToValidUTF8(log.String(), "�"), nil
+}
+
+// Stop stops every container of the service and returns how many there are; a
+// stopped one stays as it is. Docker sends SIGTERM and kills the process after
+// the container's stop timeout (10 s unless compose sets stop_grace_period).
+func (c *Client) Stop(ctx context.Context, service string) (int, error) {
+	return c.each(ctx, service, "stop")
+}
+
+// Start starts every container of the service and returns how many there are; a
+// running one stays as it is.
+func (c *Client) Start(ctx context.Context, service string) (int, error) {
+	return c.each(ctx, service, "start")
+}
+
+// each applies action (stop or start) to every container of the service.
+func (c *Client) each(ctx context.Context, service, action string) (int, error) {
+	list, err := c.containers(ctx, service)
+	if err != nil {
+		return 0, err
+	}
+	for _, ct := range list {
+		resp, err := c.send(ctx, http.MethodPost, "/containers/"+ct.ID+"/"+action, nil)
+		if err != nil {
+			return 0, fmt.Errorf("%s container: %w", action, err)
+		}
+		_ = resp.Body.Close()
+	}
+	return len(list), nil
+}
+
+// running returns the id of a running container of the service.
+func (c *Client) running(ctx context.Context, service string) (string, error) {
+	list, err := c.containers(ctx, service)
+	if err != nil {
+		return "", err
+	}
+	for _, ct := range list {
+		if ct.State == "running" {
+			return ct.ID, nil
+		}
+	}
+	return "", fmt.Errorf("%s/%s: %w", c.project, service, ErrNotRunning)
+}
+
+// containers returns the containers of the service in its own project, running
+// or not. The one-off containers of `docker compose run` are not the service's.
+func (c *Client) containers(ctx context.Context, service string) ([]container, error) {
 	filters, err := json.Marshal(map[string][]string{
 		"label": {
 			"com.docker.compose.project=" + c.project,
 			"com.docker.compose.service=" + service,
+			"com.docker.compose.oneoff=False",
 		},
 	})
 	if err != nil {
-		return "", fmt.Errorf("encode filters: %w", err)
+		return nil, fmt.Errorf("encode filters: %w", err)
 	}
-	var containers []struct {
-		ID string `json:"Id"`
+	var list []container
+	path := "/containers/json?all=1&filters=" + url.QueryEscape(string(filters))
+	if err = c.call(ctx, http.MethodGet, path, nil, &list); err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
 	}
-	path := "/containers/json?filters=" + url.QueryEscape(string(filters))
-	if err = c.call(ctx, http.MethodGet, path, nil, &containers); err != nil {
-		return "", fmt.Errorf("list containers: %w", err)
+	if len(list) == 0 {
+		return nil, fmt.Errorf("%s/%s: %w", c.project, service, ErrNoService)
 	}
-	if len(containers) == 0 {
-		return "", fmt.Errorf("%s/%s: %w", c.project, service, ErrNoService)
-	}
-	return containers[0].ID, nil
+	return list, nil
 }
 
-// start starts the exec and reads its output to the end: without a TTY Docker
-// multiplexes stdout and stderr into a single stream of frames.
-func (c *Client) start(ctx context.Context, execID string, stdout, stderr io.Writer) error {
-	body, err := json.Marshal(map[string]bool{
+// startExec starts the exec and reads its output to the end: without a TTY
+// Docker multiplexes stdout and stderr into a single stream of frames.
+func (c *Client) startExec(ctx context.Context, execID string, stdout, stderr io.Writer) error {
+	start := map[string]bool{
 		"Detach": false,
 		"Tty":    false,
-	})
-	if err != nil {
-		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/exec/"+execID+"/start",
-		bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
+	resp, err := c.send(ctx, http.MethodPost, "/exec/"+execID+"/start", start)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return statusError(resp)
-	}
 	return demux(resp.Body, stdout, stderr)
 }
 
@@ -175,30 +268,43 @@ func (c *Client) exitCode(ctx context.Context, execID string) (int, error) {
 // call sends a request to the Docker API with in as the JSON body and decodes
 // the response into out.
 func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
+	resp, err := c.send(ctx, method, path, in)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// send sends a request to the Docker API with in as the JSON body (nil for
+// none) and returns the response for the caller to read and close. A status
+// other than 2xx is an error, except 304: stop and start answer it when the
+// container is already in that state.
+func (c *Client) send(ctx context.Context, method, path string, in any) (*http.Response, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return statusError(resp)
+	if (resp.StatusCode < 200 || resp.StatusCode > 299) && resp.StatusCode != http.StatusNotModified {
+		defer resp.Body.Close()
+		return nil, statusError(resp)
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return resp, nil
 }
 
 // statusError turns a Docker API error response into an error: the status and
