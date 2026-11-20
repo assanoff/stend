@@ -1,5 +1,30 @@
 package templates
 
+import (
+	"hash/fnv"
+	"strconv"
+)
+
+// ResultID is the DOM id of the result slot of a file in the navigation (file is
+// its absolute path): the live progress swaps it out of band.
+func ResultID(file string) string { return "fr-" + domHash(file) }
+
+// LiveID is the DOM id of the run status of a service in the navigation: the
+// live progress swaps it out of band.
+func LiveID(service string) string { return "live-" + domHash(service) }
+
+// SuiteLiveID is the DOM id of the run status of a suite in the navigation (dir is
+// the absolute suite directory, the directory of its files): the live progress
+// swaps it out of band.
+func SuiteLiveID(dir string) string { return "sl-" + domHash(dir) }
+
+// domHash is a short hash of key that is safe in a DOM id.
+func domHash(key string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
 // PageView is the Hurl Runner page model: services → suites → files navigation
 // on the left, the view/run panel on the right.
 type PageView struct {
@@ -17,6 +42,7 @@ type ServiceView struct {
 	ConfigURL     string // /api/hurl/config?service=<name>: all configs
 	EnvProjectURL string // /api/hurl/config?service=<name>&file=.env.project: test config
 	NewSuiteURL   string // /api/hurl/suite?service=<name>: create a suite (hx-prompt)
+	LiveID        string // DOM id of the run status (LiveID)
 	Suites        []SuiteView
 }
 
@@ -37,23 +63,27 @@ type ConfigFile struct {
 
 // SuiteView is a suite in the navigation (collapsible; collapsed by default).
 type SuiteView struct {
-	Name       string
-	Reset      string // short label of the reset strategy (before/between)
-	Matrix     string // short label of the variable matrix (empty → none)
-	Open       bool   // expanded (false by default: on first open only directories are visible)
-	RunURL     string // /api/hurl/run?service=&suite=<name>: run the whole suite
-	ConfigURL  string // /api/hurl/config?service=&suite=<name>: the suite's vars.env
-	DocURL     string // /api/hurl/doc?service=&suite=<name>: suite description (doc.md)
-	NewFileURL string // /api/hurl/file?service=&suite=<name>: create a test file (hx-prompt)
-	Files      []FileView
+	Name        string
+	Reset       string // short label of the reset strategy (before/between)
+	ResetTitle  string // the whole reset strategy, with its tables
+	Matrix      string // short label of the variable matrix (empty → none)
+	MatrixTitle string // the matrix with its variables
+	LiveID      string // DOM id of the run status of the suite (SuiteLiveID)
+	Open        bool   // expanded (false by default: on first open only directories are visible)
+	RunURL      string // /api/hurl/run?service=&suite=<name>: run the whole suite
+	ConfigURL   string // /api/hurl/config?service=&suite=<name>: the suite's vars.env
+	DocURL      string // /api/hurl/doc?service=&suite=<name>: suite description (doc.md)
+	NewFileURL  string // /api/hurl/file?service=&suite=<name>: create a test file (hx-prompt)
+	Files       []FileView
 }
 
 // FileView is a file in the navigation + its view/run URLs.
 type FileView struct {
-	Name    string // basename
-	Path    string // absolute path (the key to match it with a run result row)
-	RunURL  string // /api/hurl/run?service=&file=<escaped>
-	FileURL string // /api/hurl/file?service=&path=<escaped> (entry-view)
+	Name     string // basename
+	Path     string // absolute path
+	ResultID string // DOM id of the result slot (ResultID of Path)
+	RunURL   string // /api/hurl/run?service=&file=<escaped>
+	FileURL  string // /api/hurl/file?service=&path=<escaped> (entry-view)
 }
 
 // EntryViewData is a file's entry view: the description (header comment) + a list

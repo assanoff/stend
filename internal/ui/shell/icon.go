@@ -76,6 +76,14 @@ var icons = map[string]string{
 		`<path d="m7 4 5 5 5-5"/>`,
 	"chevrons-up-down": `<path d="m7 15 5 5 5-5"/>` +
 		`<path d="m7 9 5-5 5 5"/>`,
+	"circle-dashed": `<path d="M10.1 2.182a10 10 0 0 1 3.8 0"/>` +
+		`<path d="M13.9 21.818a10 10 0 0 1-3.8 0"/>` +
+		`<path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"/>` +
+		`<path d="M2.182 13.9a10 10 0 0 1 0-3.8"/>` +
+		`<path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"/>` +
+		`<path d="M21.818 10.1a10 10 0 0 1 0 3.8"/>` +
+		`<path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"/>` +
+		`<path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"/>`,
 	"circle-check": `<circle cx="12" cy="12" r="10"/>` +
 		`<path d="m16 9-5.5 5.5L8 12"/>`,
 	"circle-x": `<circle cx="12" cy="12" r="10"/>` +
@@ -108,6 +116,7 @@ var icons = map[string]string{
 		`16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>`,
 	"list-plus": `<path d="M16 5H3"/><path d="M11 12H3"/><path d="M16 19H3"/>` +
 		`<path d="M18 9v6"/><path d="M21 12h-6"/>`,
+	"loader-circle": `<path d="M21 12a9 9 0 1 1-6.219-8.56"/>`,
 	"lock": `<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>` +
 		`<path d="M7 11V7a5 5 0 0 1 10 0v4"/>`,
 	"lock-open": `<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>` +

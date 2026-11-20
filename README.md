@@ -354,15 +354,15 @@ steps:
 
 ## CLI
 
-Client commands (`mocks`, `db`, `publish`, and `suite` for its truncate resets) talk to a running
-stend at `--url`, `STEND_URL` or the default `http://localhost:8081`. Every command exits non-zero
-on failure.
+Client commands (`mocks`, `db`, `publish`, and `suite` for its truncate resets and its live
+progress) talk to a running stend at `--url`, `STEND_URL` or the default `http://localhost:8081`.
+Every command exits non-zero on failure.
 
 | Command | What it does |
 |---|---|
 | `stend serve` | start the server (see above) |
 | `stend run <suite\|dir\|file.hurl>` | run one suite or file on the current state, no resets; expands the suite matrix. `-v` verbose, `-r` report in `report/`, `--vars FILE` (repeatable, later wins; replaces the default `vars.env`) |
-| `stend suite` | run every suite of the project in the current directory with resets, matrix and app env; prints `SUITE: passed=N failed=M`. `-v`, `-r`, `--url` |
+| `stend suite` | run every suite of the project in the current directory with resets, matrix and app env; prints `SUITE: passed=N failed=M`; the Hurl page of the stend shows the run live. Ctrl-C stops the run. `-v`, `-r`, `--url` |
 | `stend mocks list` | print the current session's mocks |
 | `stend mocks load [--reset] <file>` | add mocks from a YAML or JSON (`.json`) file |
 | `stend mocks reset [--force]` | reset sessions; `--force` also drops locked mocks |
@@ -402,6 +402,27 @@ stend suite --report && stend report open
 | Hurl runner and editor: suites, live run log, step-by-step runs, configs, reports | `/api/hurl` |
 | Scenario builder | `/api/scenario` |
 | API reference | `/api/docs` |
+| Report and coverage of the latest run, from the UI or on the host (the navbar links Report and Coverage) | `/api/hurl/report/`, `/api/hurl/report/coverage/` |
+
+The report pages serve the latest run: the UI writes its report to `report/` in the
+container, and a run on the host (`stend suite --report`) is seen when the project mounts its
+`report/` read-only at `host-report/` (the newer `index.html` wins).
+
+The left navigation of the Hurl page shows every run live, whether it is started in the UI or by
+`stend suite` on the host: the files of the run are queued, the running one spins, a finished one
+shows its time and asserts (`65/65`), a suite shows its files (`2/5` while they run, then
+`5/5` passed), so a collapsed suite tells the run too, and the service shows the run status
+(`12/40`, then `39/40 · 1m23s`). A file that starts running opens its suite. A suite header
+keeps its reset strategy and matrix short (`truncate-restart ×7 · each file`, `matrix ×6`; the
+whole of them in the tooltip), so its name and buttons stay in sight. A test run started in the
+UI goes on to its end when you open another file or close the page, as `stend suite` does; a
+run as plain HTTP stops with its page. The log of a run streams with htmx (`hx-get` of the run
+view, `hx-sse.js`). `stend suite` posts each step to
+`POST /api/hurl/progress` (paths relative to the project; the stend takes the service of that
+name or its only service); a stend that is down or older only gets one warning, and the run goes
+on. The page follows `GET /api/hurl/live` (htmx `hx-sse:connect`), which sends the state of every
+file first and then each change as out-of-band swaps; it reconnects on its own after a restart of
+the stend. `stend run` does not report its runs.
 
 The UI is server-rendered and all assets are embedded in the binary; it works offline.
 

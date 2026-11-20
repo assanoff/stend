@@ -3,7 +3,8 @@ package shell
 // HeadAssets renders the <head> assets every stend page shares: the favicon,
 // the stylesheet set (tokens → base → components → pages), the theme script
 // (first of the scripts, so the theme is set before paint), htmx 4 with its
-// extensions, the SSE run client and the mock editor rows helper. Every
+// extensions (hx-sse: the run logs and the live progress of the Hurl
+// navigation) and the mock editor rows helper. Every
 // layout includes it, so a boosted navigation (which swaps only <body>) never
 // lands on a page whose head assets are missing.
 templ HeadAssets() {
@@ -15,8 +16,8 @@ templ HeadAssets() {
 	<script src="/assets/theme.js"></script>
 	<script src="/assets/htmx.min.js"></script>
 	<script src="/assets/hx-prompt.js"></script>
+	<script src="/assets/hx-sse.js"></script>
 	<script src="/assets/htmx-json-enc.js"></script>
-	<script src="/assets/sse-run.js"></script>
 	<script src="/assets/mock-editor.js"></script>
 }
 

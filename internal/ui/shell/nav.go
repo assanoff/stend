@@ -28,6 +28,10 @@ func DefaultNav() []NavItem {
 		{Label: "Hurl", Href: "/api/hurl", Slug: "hurl"},
 		{Label: "Scenario", Href: "/api/scenario", Slug: "scenario"},
 		{Label: "API", Href: "/api/docs", Slug: "api"},
+		// The report and the coverage of the latest run, from the UI or on the host:
+		// pages with a head of their own, so no boost.
+		{Label: "Report", Href: "/api/hurl/report/", Slug: "report", NoBoost: true},
+		{Label: "Coverage", Href: "/api/hurl/report/coverage/", Slug: "coverage", NoBoost: true},
 	}
 }
 

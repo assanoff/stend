@@ -12,32 +12,17 @@
     if (item) item.classList.add("is-selected");
   });
 
-  // hurlApplyResults(results) — after a run (SSE done) renders a badge next to the
-  // file in the navigation: pass/fail icon, time, asserts (passed/total). The key
-  // is the absolute path (data-file == report.filename). No captions — the values
-  // speak for themselves. Called from sse-run.js.
-  window.hurlApplyResults = function (results) {
-    if (!Array.isArray(results)) return;
-    results.forEach(function (r) {
-      if (!r || !r.file) return;
-      var item = document.querySelector('.file-item[data-file="' + r.file.replace(/"/g, '\\"') + '"]');
-      if (!item) return;
-      var suite = item.closest("details.suite"); // expand the suite so the status is visible
-      if (suite) suite.open = true;
-      var slot = item.querySelector("[data-file-result]");
-      if (!slot) return;
-      // the pass/fail icons are rendered by the server (shell.Icon) into
-      // <template id="hurl-icon-pass|fail"> on the Hurl page.
-      var tpl = document.getElementById(r.ok ? "hurl-icon-pass" : "hurl-icon-fail");
-      var icon = tpl ? tpl.innerHTML : "";
-      slot.className = "file-result " + (r.ok ? "is-ok" : "is-fail");
-      slot.innerHTML =
-        icon +
-        '<span class="fr-time">' + r.timeMS + 'ms</span>' +
-        '<span class="fr-asserts">' + r.assertsOk + '/' + r.assertsTotal + '</span>';
-      slot.title = "asserts " + r.assertsOk + "/" + r.assertsTotal + " · requests " + r.requests + " · " + r.timeMS + "ms";
-    });
-  };
+  // The live progress (hx-sse:connect in the navigation) swaps the result slot of
+  // a file as its run goes; a file that starts running opens its suite and
+  // service, so the run is in sight. htmx.onLoad gets every element a swap
+  // inserts, out-of-band ones too (htmx 4 processes each of them).
+  htmx.onLoad(function (elt) {
+    if (!elt.matches || !elt.matches(".hurl-nav .file-result.is-running")) return;
+    var suite = elt.closest("details.suite");
+    if (suite) suite.open = true;
+    var svc = elt.closest("details.svc");
+    if (svc) svc.open = true;
+  });
 
   // dismissTransient — auto-hides .alert-transient (save/check success): after a
   // pause it fades the alert out and removes it. Shared by the editor and configs.

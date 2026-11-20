@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/assanoff/stend/internal/hurl"
 )
@@ -39,6 +42,25 @@ func (c *suiteCommand) Execute(_ []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "[INFO] Suites: %v\n", names)
 
+	// Ctrl-C or SIGTERM stops the run between files and kills the hurl in flight;
+	// the run then ends aborted on the stend page.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// The stend page shows the run live (best effort: a stend that is down or old
+	// only gets a warning). A run that returns early, on an error, ends aborted.
+	rep := newReporter(c.base(), root, os.Stderr)
+	var files []string
+	total := 0
+	for _, s := range col.Suites {
+		variants, _ := hurl.ExpandMatrix(s.Matrix)
+		files = append(files, s.Files...)
+		total += len(s.Files) * max(1, len(variants))
+	}
+	rep.start(files, total)
+	finished := false
+	defer func() { rep.end(!finished) }()
+
 	opts := hurl.Options{Mode: hurl.ModeTest}
 	if c.Verbose {
 		opts.Mode = hurl.ModeVerbose
@@ -63,10 +85,16 @@ func (c *suiteCommand) Execute(_ []string) error {
 				}
 			}
 			fmt.Fprintf(os.Stderr, "[INFO] Running %s\n", f)
-			ok, err := hurl.Run(context.Background(), f, o, nil)
+			rep.running(f)
+			began := time.Now()
+			ok, err := hurl.Run(ctx, f, o, nil)
 			if err != nil {
 				return err
 			}
+			if ctx.Err() != nil {
+				return fmt.Errorf("interrupted at %s", f)
+			}
+			rep.done(f, hurl.RunOutcome(f, o, ok, time.Since(began)))
 			if ok {
 				passed++
 			} else {
@@ -123,6 +151,7 @@ func (c *suiteCommand) Execute(_ []string) error {
 		}
 	}
 
+	finished = true
 	if c.Report {
 		printReportLink()
 	}

@@ -166,9 +166,16 @@ templ stepCard(s StepView, refOptions []string) {
 	</fieldset>
 }
 
-// RunView is the SSE run of the compiled bundle (as in the Hurl Runner).
+// RunView is the SSE run of the compiled bundle (as in the Hurl Runner): once in
+// the page it loads the event stream with htmx; the lines go to the log, the
+// result into data-sse-done (internal/ui/sse).
 templ RunView(eventsURL string) {
-	<div data-sse-url={ eventsURL }>
+	<div
+		hx-get={ eventsURL }
+		hx-trigger="load"
+		hx-target="find [data-sse-log]"
+		hx-swap="beforeend scroll:bottom settle:0"
+	>
 		<pre class="code-block code-scroll" data-sse-log></pre>
 		<div class="mt-1" data-sse-done></div>
 	</div>

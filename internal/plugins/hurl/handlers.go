@@ -2,6 +2,7 @@ package hurl
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -12,10 +13,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	hurlcore "github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/plugins/hurl/templates"
 	"github.com/assanoff/stend/internal/ui/shell"
+	"github.com/assanoff/stend/internal/ui/sse"
 )
 
 // Module is the Hurl Runner UI. workspaceRoot is the workspace root: the directory
@@ -30,6 +33,8 @@ type Module struct {
 	// calls its own /api/querier to reset the DB between matrix variants
 	// (truncate strategies; remigrate needs docker and is unavailable in the UI).
 	selfBase string
+	// live is the live progress of the runs the navigation shows (GET /api/hurl/live).
+	live *live
 }
 
 func newModule(workspaceRoot, selfBase string) *Module {
@@ -40,7 +45,7 @@ func newModule(workspaceRoot, selfBase string) *Module {
 			workspaceRoot = "."
 		}
 	}
-	return &Module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars(), selfBase: selfBase}
+	return &Module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars(), selfBase: selfBase, live: newLive()}
 }
 
 // collectHurlVars collects HURL_VAR_<name>=<value> from the environment → ["<name>=<value>"].
@@ -152,6 +157,7 @@ func (m *Module) buildPageView() templates.PageView {
 			ConfigURL:     "/api/hurl/config?service=" + esc,
 			EnvProjectURL: "/api/hurl/config?service=" + esc + "&file=.env.project",
 			NewSuiteURL:   "/api/hurl/suite?service=" + esc,
+			LiveID:        templates.LiveID(s.Name),
 		}
 		known := map[string]bool{}
 		if s.Collection != nil {
@@ -159,20 +165,24 @@ func (m *Module) buildPageView() templates.PageView {
 				known[suite.Name] = true
 				suiteEsc := url.QueryEscape(suite.Name)
 				suv := templates.SuiteView{
-					Name:       suite.Name,
-					Reset:      resetLabel(suite),
-					Matrix:     matrixLabel(suite),
-					RunURL:     "/api/hurl/run?service=" + esc + "&suite=" + suiteEsc,
-					ConfigURL:  "/api/hurl/config?service=" + esc + "&suite=" + suiteEsc,
-					DocURL:     "/api/hurl/doc?service=" + esc + "&suite=" + suiteEsc,
-					NewFileURL: "/api/hurl/file?service=" + esc + "&suite=" + suiteEsc,
+					Name:        suite.Name,
+					Reset:       resetLabel(suite),
+					ResetTitle:  resetTitle(suite),
+					Matrix:      matrixLabel(suite),
+					MatrixTitle: matrixTitle(suite),
+					LiveID:      templates.SuiteLiveID(filepath.Join(s.Dir, "tests", suite.Name)),
+					RunURL:      "/api/hurl/run?service=" + esc + "&suite=" + suiteEsc,
+					ConfigURL:   "/api/hurl/config?service=" + esc + "&suite=" + suiteEsc,
+					DocURL:      "/api/hurl/doc?service=" + esc + "&suite=" + suiteEsc,
+					NewFileURL:  "/api/hurl/file?service=" + esc + "&suite=" + suiteEsc,
 				}
 				for _, f := range suite.Files {
 					suv.Files = append(suv.Files, templates.FileView{
-						Name:    filepath.Base(f),
-						Path:    f,
-						RunURL:  "/api/hurl/run?service=" + esc + "&file=" + url.QueryEscape(f),
-						FileURL: "/api/hurl/file?service=" + esc + "&path=" + url.QueryEscape(f),
+						Name:     filepath.Base(f),
+						Path:     f,
+						ResultID: templates.ResultID(f),
+						RunURL:   "/api/hurl/run?service=" + esc + "&file=" + url.QueryEscape(f),
+						FileURL:  "/api/hurl/file?service=" + esc + "&path=" + url.QueryEscape(f),
 					})
 					view.HasTest = true
 					sv.FileCount++
@@ -188,7 +198,9 @@ func (m *Module) buildPageView() templates.PageView {
 			suiteEsc := url.QueryEscape(name)
 			sv.Suites = append(sv.Suites, templates.SuiteView{
 				Name:       name,
-				Reset:      "none",
+				Reset:      "no reset",
+				ResetTitle: "before the suite: none",
+				LiveID:     templates.SuiteLiveID(filepath.Join(s.Dir, "tests", name)),
 				Open:       true,
 				RunURL:     "/api/hurl/run?service=" + esc + "&suite=" + suiteEsc,
 				ConfigURL:  "/api/hurl/config?service=" + esc + "&suite=" + suiteEsc,
@@ -225,27 +237,6 @@ func statusIcon(ok bool) string {
 		shell.IconHTML("circle-x", true, "text-danger") + `</span>`
 }
 
-func resetLabel(s hurlcore.Suite) string {
-	if s.Between != "" && s.Between != "none" {
-		return "before:" + s.Before + " between:" + s.Between
-	}
-	return "before:" + s.Before
-}
-
-// matrixLabel is a compact matrix label for the navigation: "matrix: N var. (locale,
-// channel)". Empty if there is no matrix.
-func matrixLabel(s hurlcore.Suite) string {
-	variants, _ := hurlcore.ExpandMatrix(s.Matrix)
-	if len(variants) == 0 {
-		return ""
-	}
-	names := make([]string, 0, len(s.Matrix))
-	for _, mv := range s.Matrix {
-		names = append(names, mv.Name)
-	}
-	return fmt.Sprintf("matrix: %d var. (%s)", len(variants), strings.Join(names, ", "))
-}
-
 // runFragment serves the run fragment, which connects to the SSE stream (GET
 // /api/hurl/run). mode=http runs "as plain HTTP" (no asserts, responses shown).
 func (m *Module) runFragment(w http.ResponseWriter, r *http.Request) {
@@ -279,16 +270,18 @@ func (m *Module) runFragment(w http.ResponseWriter, r *http.Request) {
 	_ = templates.RunView(title, events).Render(r.Context(), w)
 }
 
-// events executes a run and streams hurl output line by line as SSE (GET /api/hurl/events).
-// The run uses ModeReport, so HTML+JSON reports land in reportDir; afterwards the done
-// event carries a detailed summary (from report.json) + a link to the HTML report.
+// events executes a run and streams hurl output line by line as SSE (GET /api/hurl/events)
+// to the run view (internal/ui/sse: lines to its log, parts out of band). The run uses
+// ModeReport, so HTML+JSON reports land in reportDir; afterwards the done part carries a
+// detailed summary (from report.json) and the report part the link to the HTML report.
 // Flushing goes through http.ResponseController: it gets past the middleware wrapper
 // (statusRecorder implements Unwrap) even if that doesn't proxy Flush directly.
+//
+// A test run goes on to its end when its page goes (the run view is swapped out,
+// the page is closed), like a run of `stend suite`: the navigation shows its
+// progress, and the report has it. A run as plain HTTP is only a view and stops.
 func (m *Module) events(w http.ResponseWriter, r *http.Request) {
-	rc := http.NewResponseController(w)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
+	rc := sse.Start(w)
 
 	// a single step (?index=): run just one request from the file.
 	if r.URL.Query().Get("index") != "" {
@@ -298,8 +291,8 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 
 	files, err := m.resolveFiles(r)
 	if err != nil {
-		sseEvent(w, rc, "line", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
-		sseEvent(w, rc, "done", `<div class="alert alert-error">run did not start</div>`)
+		sse.Message(w, rc, `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		sse.Part(w, rc, "done", `<div class="alert alert-error">run did not start</div>`)
 		return
 	}
 
@@ -317,7 +310,11 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 		cleanReportDir(dir)
 	}
 
-	emit := func(line string) { sseEvent(w, rc, "line", `<div>`+html.EscapeString(line)+`</div>`) }
+	emit := func(line string) { sse.Line(w, rc, line) }
+	runCtx := r.Context()
+	if !httpMode {
+		runCtx = context.WithoutCancel(runCtx)
+	}
 
 	// If the suite defines a matrix, run the files once per combination, injecting
 	// its values as --variable (on top of vars.env). The UI can't expand app-env
@@ -337,11 +334,22 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 		emit("⚠ the app-env matrix (" + strings.Join(names, ", ") + ") needs a container restart — run it via `stend suite` (CLI), not in the UI")
 	}
 
+	// A test run goes to the live progress of the navigation, file by file; a run
+	// as plain HTTP is no test run and leaves it alone (track is nil).
+	var track *liveTrack
+	if !httpMode {
+		track = m.trackRun(r, files, len(files)*max(1, len(variants)))
+		defer track.end()
+	}
+
 	// runFiles runs the whole file list with the variant's extra variables (nil for
 	// a regular run) and returns the passed/failed counters.
 	runFiles := func(extra []string) (int, int) {
 		var p, f int
 		for _, file := range files {
+			if runCtx.Err() != nil {
+				break // the page of a run as plain HTTP has gone: no file to run for it
+			}
 			vars := m.extraVars
 			if len(extra) > 0 {
 				vars = append(append([]string{}, m.extraVars...), extra...)
@@ -358,7 +366,10 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 				emit("$ hurl --test " + filepath.Base(file))
 				opts = hurlcore.Options{Mode: hurlcore.ModeReport, ReportDir: dir, ExtraVars: vars}
 			}
-			ok, err := hurlcore.Run(r.Context(), file, opts, emit)
+			track.running(file)
+			began := time.Now()
+			ok, err := hurlcore.Run(runCtx, file, opts, emit)
+			track.done(file, opts, ok && err == nil, time.Since(began))
 			if err != nil {
 				emit("error: " + err.Error())
 				f++
@@ -388,7 +399,7 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 			// docker → we warn about it. We don't reset before the first variant —
 			// we preserve existing semantics (in-file truncate of the first file).
 			if i > 0 && suite != nil {
-				handled, rerr := hurlcore.ResetViaQuerier(r.Context(), m.selfBase, suite.Before)
+				handled, rerr := hurlcore.ResetViaQuerier(runCtx, m.selfBase, suite.Before)
 				switch {
 				case rerr != nil:
 					emit("⚠ reset before=" + suite.Before + " between variants: " + rerr.Error())
@@ -407,12 +418,12 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	// the passed/failed summary and the HTML report link go to the run header (next
 	// to the title) as separate events; the details (failed asserts, totals) go to
 	// done below the log. HTTP mode has no report (ModeTest without report).
-	sseEvent(w, rc, "summary", renderSummary(passed, failed))
+	sse.Part(w, rc, "summary", renderSummary(passed, failed))
 	if httpMode {
-		sseEvent(w, rc, "done", `<p class="text-muted mt-2">HTTP mode: asserts ignored, responses shown</p>`)
+		sse.Part(w, rc, "done", `<p class="text-muted mt-2">HTTP mode: asserts ignored, responses shown</p>`)
 	} else {
-		sseEvent(w, rc, "report", m.reportLink())
-		sseEvent(w, rc, "done", m.renderDone(dir))
+		sse.Part(w, rc, "report", m.reportLink())
+		sse.Part(w, rc, "done", m.renderDone(dir))
 	}
 }
 
@@ -459,9 +470,8 @@ func (m *Module) reportLink() string {
 // mode=http → no asserts (in all steps), responses shown.
 func (m *Module) eventsStep(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) {
 	fail := func(msg string) {
-		sseEvent(w, rc, "line", `<div class="alert alert-error">`+html.EscapeString(msg)+`</div>`)
-		sseEvent(w, rc, "summary", renderSummary(0, 1))
-		sseEvent(w, rc, "done", "")
+		sse.Message(w, rc, `<div class="alert alert-error">`+html.EscapeString(msg)+`</div>`)
+		sse.Part(w, rc, "summary", renderSummary(0, 1))
 	}
 	svc, err := m.resolveService(r)
 	if err != nil {
@@ -517,13 +527,13 @@ func (m *Module) eventsStep(w http.ResponseWriter, r *http.Request, rc *http.Res
 	if !ok && last > 0 && last < toEntry {
 		msg := fmt.Sprintf("stopped at step %d (%s): an earlier step failed, its result is shown below",
 			last-1, pf.Steps[last-1].Title)
-		sseEvent(w, rc, "line", `<div class="alert alert-error">`+html.EscapeString(msg)+`</div>`)
+		sse.Message(w, rc, `<div class="alert alert-error">`+html.EscapeString(msg)+`</div>`)
 	}
 	passed, failed := 1, 0
 	if !ok {
 		passed, failed = 0, 1
 	}
-	sseEvent(w, rc, "summary", renderSummary(passed, failed))
+	sse.Part(w, rc, "summary", renderSummary(passed, failed))
 
 	v := hurlcore.ParseVerbose(section)
 	tv := templates.TabsView{
@@ -540,7 +550,7 @@ func (m *Module) eventsStep(w http.ResponseWriter, r *http.Request, rc *http.Res
 	}
 	var tb bytes.Buffer
 	_ = templates.RunTabs(tv).Render(r.Context(), &tb)
-	sseEvent(w, rc, "done", tb.String())
+	sse.Part(w, rc, "done", tb.String())
 }
 
 // renderSummary returns a compact run result badge (icon + passed/failed) for the
@@ -554,10 +564,11 @@ func renderSummary(passed, failed int) string {
 		cls, statusIcon(failed == 0), passed, failed)
 }
 
-// renderDone builds the done event fragment (below the log): per-file results as
-// JSON for the navigation, failed assert details and the totals line. The
-// passed/failed badge (renderSummary) and the HTML report link (reportLink) go to
-// the run header as separate events. Empty if report.json can't be read.
+// renderDone builds the done event fragment (below the log): failed assert
+// details and the totals line. The passed/failed badge (renderSummary) and the
+// HTML report link (reportLink) go to the run header as separate events; the
+// per-file results go to the navigation through the live progress (trackRun).
+// Empty if report.json can't be read.
 func (m *Module) renderDone(dir string) string {
 	var b strings.Builder
 	rep, err := hurlcore.ParseReport(dir)
@@ -565,29 +576,6 @@ func (m *Module) renderDone(dir string) string {
 		return b.String()
 	}
 	s := rep.Summarize()
-
-	// per-file statuses (icon/time/asserts) go to the left navigation: they are
-	// sent as JSON and hurl-nav.js draws a badge next to each file.
-	type fileRes struct {
-		File         string `json:"file"`
-		OK           bool   `json:"ok"`
-		TimeMS       int    `json:"timeMS"`
-		AssertsOK    int    `json:"assertsOk"`
-		AssertsTotal int    `json:"assertsTotal"`
-		Requests     int    `json:"requests"`
-	}
-	results := make([]fileRes, 0, len(rep))
-	for _, f := range rep {
-		total := f.AssertCount()
-		results = append(results, fileRes{
-			File: f.Filename, OK: f.Success, TimeMS: f.TimeMS,
-			AssertsOK: total - len(f.FailedAsserts()), AssertsTotal: total,
-			Requests: len(f.Entries),
-		})
-	}
-	if js, err := json.Marshal(results); err == nil {
-		fmt.Fprintf(&b, `<script type="application/json" data-file-results>%s</script>`, js)
-	}
 
 	// the right panel shows only failed assert details (passes are visible on the left).
 	for _, f := range rep {
@@ -663,9 +651,36 @@ func (m *Module) entryData(svc *hurlcore.Service, clean string) templates.EntryV
 // docker mode workspaceRoot is the project directory → /opt/stend/report (rw layer).
 func (m *Module) reportDir() string { return filepath.Join(m.workspaceRoot, "report") }
 
-// reportFiles serves the HTML report's static files from reportDir under /api/hurl/report/.
+// hostReportDir is the report of the runs made on the host (`make suite`): the
+// project's report/ mounted read-only, so a run from the UI, done as root in the
+// container, never writes into it and leaves the host nothing it cannot remove.
+func (m *Module) hostReportDir() string {
+	return filepath.Join(m.workspaceRoot, "host-report")
+}
+
+// latestReportDir is the report directory of the latest run: the host's when its
+// index.html is newer than the UI's, the UI's otherwise (also when the host report
+// is not mounted). Both have coverage/: the same host directory is mounted there.
+func (m *Module) latestReportDir() string {
+	modified := func(dir string) time.Time {
+		fi, err := os.Stat(filepath.Join(dir, "index.html"))
+		if err != nil {
+			return time.Time{}
+		}
+		return fi.ModTime()
+	}
+	if host := m.hostReportDir(); modified(host).After(modified(m.reportDir())) {
+		return host
+	}
+	return m.reportDir()
+}
+
+// reportFiles serves the report of the latest run under /api/hurl/report/: the hurl
+// HTML report and coverage/, whether the run was made from the UI or on the host.
 func (m *Module) reportFiles() http.Handler {
-	return http.StripPrefix("/api/hurl/report/", http.FileServer(http.Dir(m.reportDir())))
+	return http.StripPrefix("/api/hurl/report/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.FileServer(http.Dir(m.latestReportDir())).ServeHTTP(w, r)
+	}))
 }
 
 // resolveSuite returns the suite named by ?suite=<name>. Only for a single named
@@ -754,16 +769,4 @@ func (m *Module) validateFile(serviceDir, file string) (string, error) {
 		return "", fmt.Errorf("file not found: %s", file)
 	}
 	return clean, nil
-}
-
-// sseEvent writes one SSE event (event + data) and flushes via ResponseController.
-// data is split on \n into separate data: lines, otherwise multi-line HTML
-// (the summary table) would break SSE framing. EventSource joins them into e.data.
-func sseEvent(w http.ResponseWriter, rc *http.ResponseController, event, data string) {
-	fmt.Fprintf(w, "event: %s\n", event)
-	for line := range strings.SplitSeq(data, "\n") {
-		fmt.Fprintf(w, "data: %s\n", line)
-	}
-	fmt.Fprint(w, "\n")
-	_ = rc.Flush()
 }

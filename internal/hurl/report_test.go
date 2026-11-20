@@ -60,3 +60,40 @@ func TestParseReport_Missing(t *testing.T) {
 		t.Fatal("want an error when report.json is missing")
 	}
 }
+
+// A passed file whose entry 1 passed on its third attempt ([Options] retry):
+// hurl reports every attempt as an entry of the same index, the failed ones with
+// their failed asserts.
+const retriedFixture = `[
+  {"filename":"01.poll.hurl","success":true,"time":900,"entries":[
+    {"index":1,"time":100,"asserts":[{"success":true},{"success":false,"message":"not yet"}]},
+    {"index":1,"time":100,"asserts":[{"success":true},{"success":false,"message":"not yet"}]},
+    {"index":1,"time":100,"asserts":[{"success":true},{"success":true}]},
+    {"index":2,"time":50,"asserts":[{"success":true}]}
+  ]}
+]`
+
+// TestReportRetries: an entry counts once, by its last attempt, so a passed file
+// has every assert passed; its requests are every attempt sent.
+func TestReportRetries(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "report.json"), retriedFixture)
+	rep, err := ParseReport(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := rep[0].AssertCount(); got != 3 {
+		t.Errorf("AssertCount = %d, want 3 (the last attempt of entry 1 and entry 2)", got)
+	}
+	if fa := rep[0].FailedAsserts(); len(fa) != 0 {
+		t.Errorf("FailedAsserts = %+v, want none: the retries passed", fa)
+	}
+	want := Outcome{OK: true, TimeMS: 900, AssertsOK: 3, AssertsTotal: 3, Requests: 4, Counted: true}
+	if got := rep[0].Outcome(); got != want {
+		t.Errorf("Outcome = %+v, want %+v", got, want)
+	}
+	if s := rep.Summarize(); s.Entries != 2 || s.Asserts != 3 || s.AssertsFailed != 0 {
+		t.Errorf("Summarize = %+v, want 2 entries, 3 asserts, none failed", s)
+	}
+}

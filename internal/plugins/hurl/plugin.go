@@ -38,6 +38,10 @@ func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	handle("POST /api/hurl/file", http.HandlerFunc(p.module.createFile))
 	handle("GET /api/hurl/run", http.HandlerFunc(p.module.runFragment))
 	handle("GET /api/hurl/events", http.HandlerFunc(p.module.events))
+	// live progress of every run, from the UI or `stend suite` on the host: the
+	// runner posts its steps, the navigation follows them (hx-sse:connect).
+	handle("POST /api/hurl/progress", http.HandlerFunc(p.module.progress))
+	handle("GET /api/hurl/live", http.HandlerFunc(p.module.liveStream))
 	// editor: writes into the mounted tests/ directory (rw).
 	handle("POST /api/hurl/save", http.HandlerFunc(p.module.save))
 	handle("POST /api/hurl/step", http.HandlerFunc(p.module.stepSave))
@@ -64,3 +68,7 @@ func (p *Plugin) HasUI() bool        { return true }
 func (p *Plugin) UIPath() string     { return "/api/hurl" }
 func (p *Plugin) HealthCheck() error { return nil } // missing hurl is not fatal
 func (p *Plugin) Close() error       { return nil }
+
+// CloseStreams ends the live streams of the pages (core.StreamCloser), so a
+// stopping server does not wait on them.
+func (p *Plugin) CloseStreams() { p.module.live.close() }

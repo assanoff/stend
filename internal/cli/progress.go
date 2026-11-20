@@ -1,0 +1,105 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"time"
+
+	"github.com/assanoff/stend/internal/hurl"
+)
+
+// reporter posts the progress of a run to the stend (POST /api/hurl/progress),
+// so its Hurl page shows a run made on the host as it goes. Best effort: the
+// run never depends on it. The first post that fails (the stend is down or too
+// old to take the progress) turns the reporter off with one warning.
+type reporter struct {
+	url     string
+	root    string
+	run     string
+	service string
+	client  *http.Client
+	warn    io.Writer
+	off     bool
+}
+
+// newReporter reports a run of the project at root to the stend at base;
+// warnings go to warn.
+func newReporter(base, root string, warn io.Writer) *reporter {
+	return &reporter{
+		url:     base + "/api/hurl/progress",
+		root:    root,
+		run:     hurl.NewRunID(),
+		service: filepath.Base(root),
+		// a post waits on the stend at most this long: the run goes on.
+		client: &http.Client{Timeout: 2 * time.Second},
+		warn:   warn,
+	}
+}
+
+// start reports the start of the run over files, total file runs (files ×
+// matrix variants).
+func (r *reporter) start(files []string, total int) {
+	rel := make([]string, len(files))
+	for i, f := range files {
+		rel[i] = r.rel(f)
+	}
+	r.send(hurl.Progress{Type: hurl.ProgressStart, Files: rel, Total: total})
+}
+
+// running reports that file runs.
+func (r *reporter) running(file string) {
+	r.send(hurl.Progress{Type: hurl.ProgressRunning, File: r.rel(file)})
+}
+
+// done reports how file went.
+func (r *reporter) done(file string, o hurl.Outcome) {
+	r.send(hurl.Progress{Type: hurl.ProgressDone, File: r.rel(file), Result: &o})
+}
+
+// end reports the end of the run; aborted: before its last file.
+func (r *reporter) end(aborted bool) {
+	r.send(hurl.Progress{Type: hurl.ProgressEnd, Aborted: aborted})
+}
+
+// rel is file relative to the project, with slashes, as the stend takes it.
+func (r *reporter) rel(file string) string {
+	rel, err := filepath.Rel(r.root, file)
+	if err != nil {
+		return filepath.ToSlash(file)
+	}
+	return filepath.ToSlash(rel)
+}
+
+// send posts p, unless the reporter is off.
+func (r *reporter) send(p hurl.Progress) {
+	if r.off {
+		return
+	}
+	p.Run, p.Service = r.run, r.service
+	if err := r.post(p); err != nil {
+		r.off = true
+		fmt.Fprintf(r.warn, "[WARN] the stend UI will not show this run live: %v\n", err)
+	}
+}
+
+// post posts p to the stend.
+func (r *reporter) post(p hurl.Progress) error {
+	body, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	resp, err := r.client.Post(r.url, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("POST %s: %s %s", r.url, resp.Status, bytes.TrimSpace(msg))
+	}
+	return nil
+}

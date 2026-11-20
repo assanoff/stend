@@ -14,8 +14,8 @@ import (
 	"net/http"
 )
 
-//go:embed htmx.min.js hx-prompt.js htmx-json-enc.js
-//go:embed sse-run.js theme.js line-gutter.js
+//go:embed htmx.min.js hx-prompt.js hx-sse.js htmx-json-enc.js
+//go:embed theme.js line-gutter.js
 //go:embed hurl-editor.js hurl-nav.js hurl-steps.js
 //go:embed mock-editor.js mermaid.min.js sortable.min.js scenario-dnd.js
 //go:embed favicon.svg css/*.css

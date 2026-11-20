@@ -47,19 +47,38 @@ func ParseReport(dir string) (Report, error) {
 	return r, nil
 }
 
-// AssertCount returns the number of asserts in the file (across all entries).
+// Final returns the last attempt of every entry, in order: hurl reports every
+// attempt of a retried entry ([Options] retry) as an entry of the same index,
+// and only the last one tells how the entry went.
+func (f FileResult) Final() []EntryResult {
+	last := make(map[int]int, len(f.Entries)) // index → position in out
+	out := make([]EntryResult, 0, len(f.Entries))
+	for _, e := range f.Entries {
+		if i, ok := last[e.Index]; ok {
+			out[i] = e
+			continue
+		}
+		last[e.Index] = len(out)
+		out = append(out, e)
+	}
+	return out
+}
+
+// AssertCount returns the number of asserts in the file (the last attempt of
+// every entry).
 func (f FileResult) AssertCount() int {
 	n := 0
-	for _, e := range f.Entries {
+	for _, e := range f.Final() {
 		n += len(e.Asserts)
 	}
 	return n
 }
 
-// FailedAsserts returns the file's failed asserts (for display in the UI).
+// FailedAsserts returns the file's failed asserts (the last attempt of every
+// entry; for display in the UI).
 func (f FileResult) FailedAsserts() []AssertResult {
 	var out []AssertResult
-	for _, e := range f.Entries {
+	for _, e := range f.Final() {
 		for _, a := range e.Asserts {
 			if !a.Success {
 				out = append(out, a)
@@ -79,7 +98,8 @@ type Summary struct {
 	TimeMS        int
 }
 
-// Summarize folds the report into a Summary.
+// Summarize folds the report into a Summary; an entry counts once, by its last
+// attempt.
 func (r Report) Summarize() Summary {
 	s := Summary{Files: len(r)}
 	for _, f := range r {
@@ -87,7 +107,7 @@ func (r Report) Summarize() Summary {
 			s.FilesPassed++
 		}
 		s.TimeMS += f.TimeMS
-		for _, e := range f.Entries {
+		for _, e := range f.Final() {
 			s.Entries++
 			for _, a := range e.Asserts {
 				s.Asserts++

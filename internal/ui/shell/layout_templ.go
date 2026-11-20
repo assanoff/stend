@@ -11,7 +11,8 @@ import templruntime "github.com/a-h/templ/runtime"
 // HeadAssets renders the <head> assets every stend page shares: the favicon,
 // the stylesheet set (tokens → base → components → pages), the theme script
 // (first of the scripts, so the theme is set before paint), htmx 4 with its
-// extensions, the SSE run client and the mock editor rows helper. Every
+// extensions (hx-sse: the run logs and the live progress of the Hurl
+// navigation) and the mock editor rows helper. Every
 // layout includes it, so a boosted navigation (which swaps only <body>) never
 // lands on a page whose head assets are missing.
 func HeadAssets() templ.Component {
@@ -35,7 +36,7 @@ func HeadAssets() templ.Component {
 			templ_7745c5c3_Var1 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/favicon.svg\"><link rel=\"stylesheet\" href=\"/assets/css/tokens.css\"><link rel=\"stylesheet\" href=\"/assets/css/base.css\"><link rel=\"stylesheet\" href=\"/assets/css/components.css\"><link rel=\"stylesheet\" href=\"/assets/css/pages.css\"><script src=\"/assets/theme.js\"></script><script src=\"/assets/htmx.min.js\"></script><script src=\"/assets/hx-prompt.js\"></script><script src=\"/assets/htmx-json-enc.js\"></script><script src=\"/assets/sse-run.js\"></script><script src=\"/assets/mock-editor.js\"></script>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/favicon.svg\"><link rel=\"stylesheet\" href=\"/assets/css/tokens.css\"><link rel=\"stylesheet\" href=\"/assets/css/base.css\"><link rel=\"stylesheet\" href=\"/assets/css/components.css\"><link rel=\"stylesheet\" href=\"/assets/css/pages.css\"><script src=\"/assets/theme.js\"></script><script src=\"/assets/htmx.min.js\"></script><script src=\"/assets/hx-prompt.js\"></script><script src=\"/assets/hx-sse.js\"></script><script src=\"/assets/htmx-json-enc.js\"></script><script src=\"/assets/mock-editor.js\"></script>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -75,7 +76,7 @@ func Layout(title, active string) templ.Component {
 		var templ_7745c5c3_Var3 string
 		templ_7745c5c3_Var3, templ_7745c5c3_Err = templ.JoinStringErrs(title)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/shell/layout.templ`, Line: 33, Col: 17}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/shell/layout.templ`, Line: 34, Col: 17}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var3))
 		if templ_7745c5c3_Err != nil {

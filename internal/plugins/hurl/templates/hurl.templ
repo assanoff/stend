@@ -9,8 +9,7 @@ import (
 // Page is the Hurl Runner: a narrow navigation on the left (services → suites →
 // files, ~1/3 of the width), the view/run panel on the right (#hurl-main). Picking a
 // file loads the entry view via htmx GET; RUN loads RunView with a live SSE log
-// (sse-run.js). The shell is the shared shell.Layout. The two <template>s hold
-// the pass/fail icons hurl-nav.js puts next to files after a run.
+// (hx-sse.js). The shell is the shared shell.Layout.
 templ Page(v PageView) {
 	@shell.Layout("Hurl Runner", "hurl") {
 		<div class="hurl-layout" id="hurl-layout">
@@ -25,12 +24,6 @@ templ Page(v PageView) {
 				</div>
 			</section>
 		</div>
-		<template id="hurl-icon-pass">
-			@shell.Icon("circle-check", true, "text-success")
-		</template>
-		<template id="hurl-icon-fail">
-			@shell.Icon("circle-x", true, "text-danger")
-		</template>
 		<script src="/assets/line-gutter.js"></script>
 		<script src="/assets/hurl-nav.js"></script>
 		<script src="/assets/hurl-editor.js"></script>
@@ -40,7 +33,11 @@ templ Page(v PageView) {
 
 // NavAside is the left navigation. It listens for hurl-refresh-nav (sent as
 // HX-Trigger when a suite/file is created) and swaps itself with the /api/hurl/nav
-// fragment, so new suites/files appear without a page reload.
+// fragment, so new suites/files appear without a page reload. It follows the live
+// progress of every run, from the UI or `stend suite` on the host (hx-sse:connect,
+// GET /api/hurl/live): the stream swaps the result slots of the files and the run
+// status of the services out of band. A swapped-in navigation connects anew and
+// gets the whole state first; htmx reconnects a stream that drops, at most 5s apart.
 templ NavAside(v PageView) {
 	<aside
 		id="hurl-nav"
@@ -50,6 +47,7 @@ templ NavAside(v PageView) {
 		hx-target="#hurl-nav"
 		hx-swap="outerHTML"
 	>
+		<div hidden hx-sse:connect="/api/hurl/live" hx-config="sse.reconnectMaxDelay:5s"></div>
 		<div class="hurl-nav-head">
 			<span class="section-label">Services</span>
 			<span class="nav-head-actions">
@@ -78,6 +76,7 @@ templ serviceNode(s ServiceView) {
 			@shell.Icon("flask-conical", false, "text-muted")
 			<span class="svc-name">{ s.Name }</span>
 			<span class="tag tag-gray">{ strconv.Itoa(s.FileCount) }</span>
+			<span id={ s.LiveID } class="svc-live"></span>
 			@shell.Icon("chevron-right", false, "svc-caret")
 		</summary>
 		<div class="svc-body">
@@ -112,10 +111,11 @@ templ serviceNode(s ServiceView) {
 				<details class="suite" open?={ su.Open }>
 					<summary class="suite-head">
 						@shell.Icon("chevron-right", false, "icon-sm suite-caret")
-						<span class="suite-name">{ su.Name }</span>
-						<span class="tag suite-reset">{ su.Reset }</span>
+						<span class="suite-name" title={ su.Name }>{ su.Name }</span>
+						<span id={ su.LiveID } class="suite-live"></span>
+						<span class="tag suite-reset" title={ su.ResetTitle }>{ su.Reset }</span>
 						if su.Matrix != "" {
-							<span class="tag tag-info suite-matrix" title="Run the suite over matrix variants">{ su.Matrix }</span>
+							<span class="tag tag-info suite-matrix" title={ su.MatrixTitle }>{ su.Matrix }</span>
 						}
 						<span class="suite-actions">
 							<button class="btn btn-xs btn-ghost btn-icon" title="Suite description (doc.md)" aria-label="Suite description" onclick="event.preventDefault();event.stopPropagation()" hx-get={ templ.SafeURL(su.DocURL) } hx-target="#hurl-main" hx-swap="innerHTML">
@@ -134,12 +134,12 @@ templ serviceNode(s ServiceView) {
 					</summary>
 					<ul class="file-list">
 						for _, f := range su.Files {
-							<li class="file-item" data-file={ f.Path }>
+							<li class="file-item">
 								<a href="#" class="file-link" hx-get={ templ.SafeURL(f.FileURL) } hx-target="#hurl-main" hx-swap="innerHTML">
 									@shell.Icon("file-text", false, "icon-sm text-muted")
 									<span class="file-name">{ f.Name }</span>
 								</a>
-								<span class="file-result" data-file-result></span>
+								<span id={ f.ResultID } class="file-result"></span>
 								<button class="btn btn-xs btn-ghost btn-icon file-run" title="Run" aria-label="Run" hx-get={ templ.SafeURL(f.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
 									@shell.Icon("play", false, "")
 								</button>
@@ -152,11 +152,18 @@ templ serviceNode(s ServiceView) {
 	</details>
 }
 
-// RunView is the run fragment: it connects to the hurl SSE event stream. Log
-// lines (event: line) are appended to <pre>; the final event (event: done) carries
-// the summary, and the connection closes.
+// RunView is the run fragment: once in the page it loads the hurl event stream
+// with htmx (hx-sse.js takes over the text/event-stream answer). A message is a
+// line of the log, appended to <pre> (scrolled to the bottom); the summary, the
+// report link and the details come out of band into their data-sse-* places
+// (internal/ui/sse). The stream ends with the run and is never reconnected.
 templ RunView(title, eventsURL string) {
-	<div data-sse-url={ eventsURL }>
+	<div
+		hx-get={ eventsURL }
+		hx-trigger="load"
+		hx-target="find [data-sse-log]"
+		hx-swap="beforeend scroll:bottom settle:0"
+	>
 		<div class="entry-head">
 			<h2 class="entry-title">{ title }</h2>
 			<span class="run-summary" data-sse-summary></span>

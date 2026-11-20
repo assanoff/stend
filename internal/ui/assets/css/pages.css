@@ -48,6 +48,7 @@
 }
 
 .hurl-nav {
+  container: hurl-nav / inline-size;
   position: sticky;
   top: calc(var(--navbar-h) + var(--space-6));
   max-height: calc(100vh - var(--navbar-h) - 3rem);
@@ -129,6 +130,39 @@
   overflow-wrap: anywhere;
 }
 
+/* the status of the latest run of a service (live progress): running N/total,
+ * then passed/total and its time, or aborted */
+.svc-live {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.svc-live:empty {
+  display: none;
+}
+
+.svc-live .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.svc-live.is-ok {
+  color: var(--success);
+}
+
+.svc-live.is-fail,
+.svc-live-fail {
+  color: var(--destructive);
+}
+
 .svc-caret,
 .suite-caret,
 .cfg-caret {
@@ -179,8 +213,12 @@ details.suite {
   background: var(--accent);
 }
 
+/* the suite name keeps its width and gives it up last: the labels of the reset
+ * and the matrix only grow into the room left (up to their text, cut with an
+ * ellipsis, the whole text in their title), the status and the buttons never
+ * shrink, and the buttons keep to the right */
 .suite-name {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 2.5rem;
   overflow: hidden;
   font-family: var(--font-mono);
@@ -190,16 +228,71 @@ details.suite {
 
 .suite-reset,
 .suite-matrix {
+  display: inline-block;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: max-content;
   height: 1.125rem;
   padding: 0 var(--space-1-5);
+  overflow: hidden;
   font-size: 0.625rem;
   font-weight: var(--weight-medium);
+  line-height: calc(1.125rem - 2px);
+  text-overflow: ellipsis;
+}
+
+/* a narrow navigation keeps the suite names and drops the labels */
+@container hurl-nav (max-width: 22rem) {
+  .suite-reset,
+  .suite-matrix {
+    display: none;
+  }
+}
+
+.svc-live-fail {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* the status of a suite in the latest run (live progress): its files done of
+ * the files of the run, then passed of them */
+.suite-live {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.suite-live:empty {
+  display: none;
+}
+
+.suite-live .icon {
+  width: 0.8125rem;
+  height: 0.8125rem;
+}
+
+.suite-live.is-ok {
+  color: var(--success);
+}
+
+.suite-live.is-fail,
+.suite-live.has-fail {
+  color: var(--destructive);
 }
 
 .suite-actions {
   display: flex;
   flex: none;
   gap: 1px;
+  margin-left: auto;
 }
 
 /* files: a tree under the suite, a guide line on the left; the selected file
@@ -304,6 +397,21 @@ details.suite {
 
 .file-result.is-fail .fr-asserts {
   color: var(--destructive);
+}
+
+/* a file of a run waits (queued) or runs (a spinning loader) */
+.file-result.is-queued {
+  opacity: 0.6;
+}
+
+.icon.spin {
+  animation: spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon.spin {
+    animation-duration: 3s;
+  }
 }
 
 /* the panel header: title + actions, stuck under the navbar while the

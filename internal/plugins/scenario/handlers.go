@@ -15,6 +15,7 @@ import (
 	"github.com/assanoff/stend/internal/plugins/scenario/templates"
 	sc "github.com/assanoff/stend/internal/scenario"
 	"github.com/assanoff/stend/internal/ui/shell"
+	"github.com/assanoff/stend/internal/ui/sse"
 )
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -213,33 +214,31 @@ func (m *Module) run(w http.ResponseWriter, r *http.Request) {
 
 // events compiles the saved bundle into ONE .hurl and streams the run line by line (SSE).
 func (m *Module) events(w http.ResponseWriter, r *http.Request) {
-	rc := http.NewResponseController(w)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	rc := sse.Start(w)
 
 	svc, err := m.resolveService(r.URL.Query().Get("service"))
 	if err != nil {
-		sseEvent(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
 	clean, err := m.validateScenarioPath(svc.Dir, r.URL.Query().Get("path"))
 	if err != nil {
-		sseEvent(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
 	s, err := sc.Load(clean)
 	if err != nil {
-		sseEvent(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
 	out, err := sc.Compile(s, m.resolver(svc.Dir))
 	if err != nil {
-		sseEvent(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
 	dir, err := os.MkdirTemp("", "scenario-run-*")
 	if err != nil {
-		sseEvent(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
 	defer os.RemoveAll(dir)
@@ -252,7 +251,7 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 		varFiles = []string{varsPath}
 	}
 
-	emit := func(line string) { sseEvent(w, rc, "line", `<div>`+html.EscapeString(line)+`</div>`) }
+	emit := func(line string) { sse.Line(w, rc, line) }
 	ok, rerr := hurlcore.Run(r.Context(), hurlPath,
 		hurlcore.Options{Mode: hurlcore.ModeTest, VarFiles: varFiles, ExtraVars: m.extraVars}, emit)
 	cls, msg := "alert-success", statusIcon(true)+" bundle passed"
@@ -261,7 +260,7 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	} else if !ok {
 		cls, msg = "alert-error", statusIcon(false)+" bundle failed"
 	}
-	sseEvent(w, rc, "done", fmt.Sprintf(`<div class="alert %s">%s</div>`, cls, msg))
+	sse.Part(w, rc, "done", fmt.Sprintf(`<div class="alert %s">%s</div>`, cls, msg))
 }
 
 // formView builds an EditView from the parsed form + the service's ref options.
@@ -359,14 +358,4 @@ func atomicWrite(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
-}
-
-// sseEvent writes an SSE event (multi-line data is split into lines).
-func sseEvent(w http.ResponseWriter, rc *http.ResponseController, event, data string) {
-	fmt.Fprintf(w, "event: %s\n", event)
-	for line := range strings.SplitSeq(data, "\n") {
-		fmt.Fprintf(w, "data: %s\n", line)
-	}
-	fmt.Fprint(w, "\n")
-	_ = rc.Flush()
 }

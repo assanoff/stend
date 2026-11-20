@@ -80,8 +80,9 @@
     try {
       var html = await (await fetch(url)).text();
       box.innerHTML = html;
-      // innerHTML is not an htmx swap — attach the SSE stream manually.
-      if (window.sseRun) window.sseRun(box);
+      // innerHTML is not an htmx swap: process the run view, so its hx-get
+      // (trigger load) loads the stream.
+      htmx.process(box);
     } catch (e) {
       box.innerHTML = '<div class="alert alert-error">' + e.message + "</div>";
     }

@@ -15,6 +15,7 @@ import (
 	"github.com/assanoff/skit/middleware"
 	"github.com/assanoff/skit/rest"
 	"github.com/assanoff/skit/rest/router"
+	"github.com/assanoff/skit/worker"
 
 	"github.com/assanoff/stend/internal/ui/apidocs"
 	"github.com/assanoff/stend/internal/ui/assets"
@@ -232,7 +233,44 @@ func (s *Server) Run(ctx context.Context) error {
 	return app.Run(ctx, app.RunConfig{
 		Logger:          slogger,
 		ShutdownTimeout: 10 * time.Second,
-	}, srv)
+	}, s.runnables(srv)...)
+}
+
+// runnables are what app.Run supervises: the HTTP server srv and the streams of
+// the plugins. They stop in reverse order, so the streams end first and the
+// server drains no open stream.
+func (s *Server) runnables(srv worker.Runnable) []worker.Runnable {
+	return []worker.Runnable{srv, streams{registry: s.registry}}
+}
+
+// StreamCloser is a plugin holding long-lived streams (SSE pages that follow it):
+// CloseStreams ends them. Without it a graceful stop would wait the whole
+// ShutdownTimeout for every open page.
+type StreamCloser interface {
+	CloseStreams()
+}
+
+// streams ends the streams of the plugins on shutdown (StreamCloser).
+type streams struct {
+	registry *Registry
+}
+
+func (streams) Name() string { return "streams" }
+
+// Start waits for the shutdown.
+func (streams) Start(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+// Stop ends the streams of every plugin holding some.
+func (s streams) Stop(context.Context) error {
+	for _, p := range s.registry.GetAll() {
+		if c, ok := p.(StreamCloser); ok {
+			c.CloseStreams()
+		}
+	}
+	return nil
 }
 
 // noCacheAssets forces the browser to revalidate static files (embedded files
