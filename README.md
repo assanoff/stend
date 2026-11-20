@@ -458,6 +458,29 @@ make lint             # golangci-lint
 make generate-templ   # regenerate *_templ.go after editing .templ files
 ```
 
+### Releasing
+
+A release is a `vX.Y.Z` tag: it runs `.github/workflows/release.yml`, which publishes
+`ghcr.io/assanoff/stend:X.Y.Z` (and `X.Y`, `latest`) for amd64 and arm64. The binary needs no
+release step: `go install github.com/assanoff/stend/cmd/stend@vX.Y.Z`. Commit and push to `master`
+first, then:
+
+```sh
+make version          # the latest release
+make changes          # the commits since it
+make release-suggest  # the version they call for: feat: -> minor, ! or BREAKING CHANGE -> major
+                      # (minor below v1), anything else -> patch
+make release-auto     # tag and push that version
+make release VERSION=v0.2.0             # or pick it: one patch, minor or major step up
+make release-patch | release-minor | release-major
+```
+
+Before it tags, `scripts/release.sh` refuses a dirty tree, a commit that is not on
+`origin/master` (`BRANCH=` for another branch), a version that is not one step above the latest tag
+and a release with no commits since it (`FORCE=1` to release anyway), then runs what CI checks:
+the generated templ code is up to date, `go vet`, `go test -race`, golangci-lint. The checks run
+alone as `make check-clean`, `check-pushed`, `check-version`, `check-changes`.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

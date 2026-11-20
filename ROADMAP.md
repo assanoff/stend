@@ -43,7 +43,7 @@ Principles:
 ### First public release
 
 - Choose the final name: `stend` is a working one.
-- Make the repository public with a clean history and tag `v0.1.0`.
+- Make the repository public with a clean history and release `v0.1.0` (`make release-auto`).
 - The tag runs the release workflow for the first time: check that `ghcr.io/assanoff/stend` is
   built for amd64 and arm64 and contains `hurl`, and that
   `go install github.com/assanoff/stend/cmd/stend@v0.1.0` works.

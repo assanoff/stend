@@ -1,7 +1,7 @@
 APPNAME=stend
 MAIN_PKG=./cmd/stend
-# VERSION is what `stend version` prints. Empty: the version the Go toolchain
-# records (VCS tag or pseudo-version).
+# VERSION is what `stend version` prints, and the tag `make release` cuts.
+# Empty: the version the Go toolchain records (VCS tag or pseudo-version).
 VERSION?=
 RELEASE?=0
 
@@ -91,3 +91,60 @@ build-docker:
 .PHONY: watch
 watch: $(REFLEX)
 	$(REFLEX) -r '\.go$$' -s -- sh -c 'make generate-templ && go run $(GO_LDFLAGS) $(MAIN_PKG) serve --log-level=$(LEVEL)'
+
+# ------------------------------------------------------- versions & releasing
+#
+# Thin wrappers over scripts/release.sh, which reads VERSION, FORCE, ORIGIN and
+# BRANCH from the environment; run it directly for the same result:
+#   scripts/release.sh changes
+# A release is a vX.Y.Z tag pushed to origin: .github/workflows/release.yml then
+# publishes the image. The script refuses a dirty tree, a commit not on
+# origin/master, a version that is not one step up and a release without
+# changes (FORCE=1), and runs what CI checks before it tags.
+RELEASE := scripts/release.sh
+
+# version prints the latest released version.
+.PHONY: version
+version:
+	@$(RELEASE) version
+
+# changes shows the commits since the latest release.
+.PHONY: changes
+changes:
+	@$(RELEASE) changes
+
+# release-suggest prints the version the commits since the last tag call for:
+# feat: is a minor step, a ! or BREAKING CHANGE a major one (minor below v1),
+# anything else a patch.
+.PHONY: release-suggest
+release-suggest:
+	@$(RELEASE) suggest
+
+# release tags and pushes VERSION: make release VERSION=v0.1.0
+.PHONY: release
+release:
+	@$(RELEASE) release
+
+# release-auto tags and pushes the version release-suggest prints.
+.PHONY: release-auto
+release-auto:
+	@$(RELEASE) auto
+
+.PHONY: release-patch
+release-patch:
+	@$(RELEASE) bump patch
+
+.PHONY: release-minor
+release-minor:
+	@$(RELEASE) bump minor
+
+# release-major needs a /vN module path from v2 on.
+.PHONY: release-major
+release-major:
+	@$(RELEASE) bump major
+
+# The release gates, runnable on their own to see what a release would say
+# before cutting one.
+.PHONY: check-clean check-pushed check-version check-changes
+check-clean check-pushed check-version check-changes:
+	@$(RELEASE) $@
