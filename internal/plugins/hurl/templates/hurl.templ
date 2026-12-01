@@ -6,21 +6,59 @@ import (
 	"github.com/assanoff/stend/internal/ui/shell"
 )
 
-// Page is the Hurl Runner: a narrow navigation on the left (services → suites →
-// files, ~1/3 of the width), the view/run panel on the right (#hurl-main). Picking a
-// file loads the entry view via htmx GET; RUN loads RunView with a live SSE log
-// (hx-sse.js). The shell is the shared shell.Layout.
+// Page is the Hurl Runner, three columns: the flat list of the suites on the
+// left (#hurl-nav, its width dragged by the splitter), the panel of the selected
+// suite with its files in the middle (#hurl-suite), the view/run panel of a file
+// on the right (#hurl-main). Picking a suite loads its panel and picking a file
+// its entry view via htmx GET, each putting its deep link in the address bar
+// (hx-push-url), so a reload or a shared link opens the same suite and file; RUN
+// loads RunView with a live SSE log (hx-sse.js). Each of the two left columns
+// collapses into a narrow rail with its panel-left button (hurl-nav.js), giving
+// its room to the file panel; the inline script puts back what the viewer
+// collapsed before the first paint. The shell is shell.Layout.
 templ Page(v PageView) {
 	@shell.Layout("Hurl Runner", "hurl") {
 		<div class="hurl-layout" id="hurl-layout">
+			<script>
+				(function () {
+					try {
+						var layout = document.getElementById("hurl-layout");
+						var kept = JSON.parse(localStorage.getItem("hurl-collapsed") || "{}");
+						layout.classList.toggle("is-nav-collapsed", kept.nav === true);
+						layout.classList.toggle("is-suite-collapsed", kept.suite === true);
+					} catch (e) {}
+				})();
+			</script>
 			@NavAside(v)
 			<div class="hurl-resizer" role="separator" aria-orientation="vertical" title="Drag to resize" aria-label="Resize navigation"></div>
+			<section class="hurl-suite">
+				<div class="col-head">
+					<span class="section-label">Suite</span>
+					@colToggle("suite", "suite panel")
+				</div>
+				<div id="hurl-suite" class="hurl-suite-body">
+					if v.Suite != nil {
+						@SuitePanel(*v.Suite)
+					} else {
+						<div class="empty-state">
+							@shell.Icon("flask-conical", false, "icon-lg")
+							<div class="empty-state-text">Pick a suite on the left</div>
+						</div>
+					}
+				</div>
+			</section>
 			<section class="hurl-main-wrap">
 				<div id="hurl-main" class="hurl-panel">
-					<div class="empty-state">
-						@shell.Icon("file-text", false, "icon-lg")
-						<div class="empty-state-text">Pick a test on the left</div>
-					</div>
+					if v.Entry != nil {
+						@EntryView(*v.Entry)
+					} else if v.Overview != nil {
+						@SuiteOverview(*v.Overview)
+					} else {
+						<div class="empty-state">
+							@shell.Icon("file-text", false, "icon-lg")
+							<div class="empty-state-text">Pick a test of the suite</div>
+						</div>
+					}
 				</div>
 			</section>
 		</div>
@@ -31,13 +69,17 @@ templ Page(v PageView) {
 	}
 }
 
-// NavAside is the left navigation. It listens for hurl-refresh-nav (sent as
-// HX-Trigger when a suite/file is created) and swaps itself with the /api/hurl/nav
-// fragment, so new suites/files appear without a page reload. It follows the live
-// progress of every run, from the UI or `stend suite` on the host (hx-sse:connect,
-// GET /api/hurl/live): the stream swaps the result slots of the files and the run
-// status of the services out of band. A swapped-in navigation connects anew and
-// gets the whole state first; htmx reconnects a stream that drops, at most 5s apart.
+// NavAside is the left navigation: every suite of every service as a flat row
+// with its indicators (live status, reset and matrix labels, files). It listens
+// for hurl-refresh-nav (sent as HX-Trigger when a suite/file is created) and
+// swaps itself with the /api/hurl/nav fragment, so new suites appear without a
+// page reload (hurl-nav.js marks the selected row again). It follows the live
+// progress of every run, from the UI or `stend suite` on the host
+// (hx-sse:connect, GET /api/hurl/live): the stream swaps the statuses of the
+// suites and services, the result slots of the files in the open suite panel and
+// the count of the runs left out of band. A swapped-in navigation connects anew
+// and gets the whole state first; htmx reconnects a stream that drops, at most
+// 5s apart.
 templ NavAside(v PageView) {
 	<aside
 		id="hurl-nav"
@@ -48,108 +90,229 @@ templ NavAside(v PageView) {
 		hx-swap="outerHTML"
 	>
 		<div hidden hx-sse:connect="/api/hurl/live" hx-config="sse.reconnectMaxDelay:5s"></div>
-		<div class="hurl-nav-head">
-			<span class="section-label">Services</span>
-			<span class="nav-head-actions">
-				<button type="button" class="btn btn-xs btn-ghost btn-icon" title="Collapse all suites" aria-label="Collapse all suites" onclick="hurlNav.collapseAll()">
-					@shell.Icon("chevrons-down-up", false, "")
-				</button>
-				<button type="button" class="btn btn-xs btn-ghost btn-icon" title="Expand all suites" aria-label="Expand all suites" onclick="hurlNav.expandAll()">
-					@shell.Icon("chevrons-up-down", false, "")
-				</button>
-			</span>
+		<div class="col-head hurl-nav-head">
+			<span class="section-label">Suites</span>
+			<span class="nav-count">{ plural(v.Suites, "suite") + " · " + plural(v.Files, "test") }</span>
+			@colToggle("nav", "suites")
 		</div>
-		if !v.HasTest {
+		<div id={ TotalID } class="live-total"></div>
+		if v.Suites > 0 {
+			<input
+				type="search"
+				class="form-input nav-filter"
+				placeholder="Filter suites  /"
+				aria-label="Filter suites"
+				autocomplete="off"
+				spellcheck="false"
+				oninput="hurlNav.filter(this.value)"
+			/>
+		}
+		if !v.HasTest && v.Suites == 0 {
 			<div class="empty-state"><div class="empty-state-text">No services with tests under <span class="code">{ v.Root }</span></div></div>
 		}
 		for _, s := range v.Services {
-			@serviceNode(s)
+			@serviceSection(s)
 		}
+		<div class="nav-nomatch text-muted" hidden>No suite matches</div>
 	</aside>
 }
 
-// serviceNode is one service's accordion: <summary> = flask icon + name +
-// counter + caret; inside are the service actions, the suites and the files.
-templ serviceNode(s ServiceView) {
-	<details class="svc" open?={ s.Open }>
-		<summary class="svc-summary">
+// colToggle is the panel-left button that collapses the left column col (nav or
+// suite) into a rail and expands it back (hurl-nav.js, delegated click); what is
+// names the column in its title.
+templ colToggle(col, what string) {
+	<button
+		type="button"
+		class="btn btn-xs btn-ghost btn-icon col-toggle"
+		data-col={ col }
+		data-what={ what }
+		title={ "Collapse the " + what }
+		aria-label={ "Collapse the " + what }
+		aria-expanded="true"
+	>
+		@shell.Icon("panel-left", false, "")
+	</button>
+}
+
+// serviceSection is one service: a header (flask icon + name + counter +
+// actions, the run status on a line of its own) over the flat list of its suites.
+templ serviceSection(s ServiceView) {
+	<section class="svc">
+		<div class="svc-head">
 			@shell.Icon("flask-conical", false, "text-muted")
-			<span class="svc-name">{ s.Name }</span>
-			<span class="tag tag-gray">{ strconv.Itoa(s.FileCount) }</span>
+			<span class="svc-name" title={ s.Name }>{ s.Name }</span>
+			<span class="tag tag-gray" title="test files">{ strconv.Itoa(s.FileCount) }</span>
 			<span id={ s.LiveID } class="svc-live"></span>
-			@shell.Icon("chevron-right", false, "svc-caret")
-		</summary>
-		<div class="svc-body">
-			<button class="btn btn-xs btn-ghost svc-envproject" hx-get={ templ.SafeURL(s.EnvProjectURL) } hx-target="#hurl-main" hx-swap="innerHTML">
-				@shell.Icon("settings", false, "")
-				Test config · <span class="code">.env.project</span>
-			</button>
-			<div class="svc-actions">
+			<span class="svc-actions">
 				if s.FileCount > 0 {
-					<button class="btn btn-xs btn-outline" hx-get={ templ.SafeURL(s.RunAllURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+					<button class="btn btn-xs btn-ghost btn-icon" title="Run all suites" aria-label="Run all suites" hx-get={ templ.SafeURL(s.RunAllURL) } hx-target="#hurl-main" hx-swap="innerHTML">
 						@shell.Icon("play", false, "")
-						Run all
 					</button>
 				}
-				<button class="btn btn-xs btn-outline" hx-get={ templ.SafeURL(s.ConfigURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+				<button class="btn btn-xs btn-ghost btn-icon" title="Test config (.env.project)" aria-label="Test config" hx-get={ templ.SafeURL(s.EnvProjectURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+					@shell.Icon("file-text", false, "")
+				</button>
+				<button class="btn btn-xs btn-ghost btn-icon" title="All configs of the service" aria-label="Configs" hx-get={ templ.SafeURL(s.ConfigURL) } hx-target="#hurl-main" hx-swap="innerHTML">
 					@shell.Icon("settings", false, "")
-					Configs
 				</button>
 				<button
-					class="btn btn-xs btn-outline"
-					title="Create a suite (tests/NN.name directory)"
+					class="btn btn-xs btn-ghost btn-icon"
+					title="New suite (tests/NN.name directory)"
+					aria-label="New suite"
 					hx-post={ templ.SafeURL(s.NewSuiteURL) }
 					hx-prompt="New suite name (e.g. 10.my-suite)"
 					hx-target="#hurl-main"
 					hx-swap="innerHTML"
 				>
 					@shell.Icon("plus", false, "")
-					Suite
+				</button>
+			</span>
+		</div>
+		<ul class="suite-list">
+			for _, su := range s.Suites {
+				@suiteRow(su)
+			}
+		</ul>
+	</section>
+}
+
+// suiteRow is a flat suite row: name (marked when it has a suite case) and live
+// status on top, the number of its files and its reset/matrix labels below. A
+// click opens the suite panel in the middle and its overview on the right (out
+// of band); the href is the deep link, so it opens in a new tab too.
+templ suiteRow(su SuiteView) {
+	<li>
+		<a
+			href={ templ.SafeURL(su.PageURL) }
+			class={ "suite-row", templ.KV("is-selected", su.Selected) }
+			data-key={ su.Key }
+			hx-get={ templ.SafeURL(su.ViewURL) }
+			hx-target="#hurl-suite"
+			hx-swap="innerHTML"
+			hx-push-url={ su.PageURL }
+		>
+			<span class="suite-name" title={ su.Name }>
+				{ su.Name }
+				if su.Case {
+					<span class="file-case" title="Has a suite case">
+						@shell.Icon("book-open", false, "")
+					</span>
+				}
+			</span>
+			<span id={ su.LiveID } class="suite-live"></span>
+			<span class="suite-meta">
+				<span class="suite-files">{ plural(su.FileCount, "test") }</span>
+				<span class="tag suite-reset" title={ su.ResetTitle }>{ su.Reset }</span>
+				if su.Matrix != "" {
+					<span class="tag tag-info suite-matrix" title={ su.MatrixTitle }>{ su.Matrix }</span>
+				}
+			</span>
+		</a>
+	</li>
+}
+
+// SuitePanel is the panel of a suite (GET /api/hurl/suite): its name, live
+// status (passed/failed/left, how long ago) and actions, its settings and how
+// much of it is described (its case and its tests'), then its files with their
+// live results. Picking a file opens its entry view on the right, the book its
+// overview. It re-renders itself on hurl-refresh-nav (a file or a case was
+// written).
+templ SuitePanel(v SuitePanelView) {
+	<div
+		class="suite-panel"
+		data-key={ v.Key }
+		hx-get={ templ.SafeURL(v.ViewURL) }
+		hx-trigger="hurl-refresh-nav from:body"
+		hx-target="this"
+		hx-swap="outerHTML"
+	>
+		<div class="sp-head">
+			<div class="sp-title">
+				<h2 class="entry-title code" title={ v.Name }>{ v.Name }</h2>
+				<span class="sp-service">{ v.Service }</span>
+			</div>
+			@templ.Raw(v.Status)
+			<div class="btn-group sp-actions">
+				if len(v.Files) > 0 {
+					<button class="btn btn-sm btn-primary" hx-get={ templ.SafeURL(v.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+						@shell.Icon("play", false, "")
+						Run suite
+					</button>
+				}
+				<button class="btn btn-sm btn-outline btn-icon sp-overview" title="Suite overview: its case and the cases of its tests" aria-label="Suite overview" hx-get={ templ.SafeURL(v.OverviewURL) } hx-target="#hurl-main" hx-swap="innerHTML" hx-push-url={ v.PageURL }>
+					@shell.Icon("book-open", false, "")
+				</button>
+				<button class="btn btn-sm btn-outline btn-icon" title="Suite config (vars.env)" aria-label="Suite config" hx-get={ templ.SafeURL(v.ConfigURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+					@shell.Icon("settings", false, "")
+				</button>
+				<button class="btn btn-sm btn-outline btn-icon" title="New test file (.hurl)" aria-label="New test file" hx-post={ templ.SafeURL(v.NewFileURL) } hx-prompt="Test file name (e.g. 01.my-test.hurl)" hx-target="#hurl-main" hx-swap="innerHTML">
+					@shell.Icon("plus", false, "")
 				</button>
 			</div>
-			for _, su := range s.Suites {
-				<details class="suite" open?={ su.Open }>
-					<summary class="suite-head">
-						@shell.Icon("chevron-right", false, "icon-sm suite-caret")
-						<span class="suite-name" title={ su.Name }>{ su.Name }</span>
-						<span id={ su.LiveID } class="suite-live"></span>
-						<span class="tag suite-reset" title={ su.ResetTitle }>{ su.Reset }</span>
-						if su.Matrix != "" {
-							<span class="tag tag-info suite-matrix" title={ su.MatrixTitle }>{ su.Matrix }</span>
-						}
-						<span class="suite-actions">
-							<button class="btn btn-xs btn-ghost btn-icon" title="Suite description (doc.md)" aria-label="Suite description" onclick="event.preventDefault();event.stopPropagation()" hx-get={ templ.SafeURL(su.DocURL) } hx-target="#hurl-main" hx-swap="innerHTML">
-								@shell.Icon("book-open", false, "")
-							</button>
-							<button class="btn btn-xs btn-ghost btn-icon" title="Run suite" aria-label="Run suite" onclick="event.preventDefault();event.stopPropagation()" hx-get={ templ.SafeURL(su.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
-								@shell.Icon("play", false, "")
-							</button>
-							<button class="btn btn-xs btn-ghost btn-icon" title="Suite config (vars.env)" aria-label="Suite config" onclick="event.preventDefault();event.stopPropagation()" hx-get={ templ.SafeURL(su.ConfigURL) } hx-target="#hurl-main" hx-swap="innerHTML">
-								@shell.Icon("settings", false, "")
-							</button>
-							<button class="btn btn-xs btn-ghost btn-icon" title="New test file (.hurl)" aria-label="New test file" onclick="event.preventDefault();event.stopPropagation()" hx-post={ templ.SafeURL(su.NewFileURL) } hx-prompt="Test file name (e.g. 01.my-test.hurl)" hx-target="#hurl-main" hx-swap="innerHTML">
-								@shell.Icon("plus", false, "")
-							</button>
-						</span>
-					</summary>
-					<ul class="file-list">
-						for _, f := range su.Files {
-							<li class="file-item">
-								<a href="#" class="file-link" hx-get={ templ.SafeURL(f.FileURL) } hx-target="#hurl-main" hx-swap="innerHTML">
-									@shell.Icon("file-text", false, "icon-sm text-muted")
-									<span class="file-name">{ f.Name }</span>
-								</a>
-								<span id={ f.ResultID } class="file-result"></span>
-								<button class="btn btn-xs btn-ghost btn-icon file-run" title="Run" aria-label="Run" hx-get={ templ.SafeURL(f.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
-									@shell.Icon("play", false, "")
-								</button>
-							</li>
-						}
-					</ul>
-				</details>
-			}
 		</div>
-	</details>
+		<dl class="sp-meta">
+			<dt>directory</dt>
+			<dd class="code">{ v.Dir }</dd>
+			<dt>reset</dt>
+			<dd>
+				for _, line := range v.Reset {
+					<div>{ line }</div>
+				}
+			</dd>
+			if v.Matrix != "" {
+				<dt>matrix</dt>
+				<dd>{ v.Matrix }</dd>
+			}
+			<dt>cases</dt>
+			<dd title="The suite case is suite.json; a test case is <name>.json beside <name>.hurl">{ casesLine(v) }</dd>
+		</dl>
+		<div class="section-label sp-files-label">Tests <span class="sp-count">{ strconv.Itoa(len(v.Files)) }</span></div>
+		if len(v.Files) == 0 {
+			<div class="empty-state">
+				<div class="empty-state-text">No test files yet</div>
+				<button class="btn btn-sm btn-outline" hx-post={ templ.SafeURL(v.NewFileURL) } hx-prompt="Test file name (e.g. 01.my-test.hurl)" hx-target="#hurl-main" hx-swap="innerHTML">
+					@shell.Icon("plus", false, "")
+					Test file
+				</button>
+			</div>
+		}
+		<ul class="file-list">
+			for _, f := range v.Files {
+				@fileRow(f)
+			}
+		</ul>
+	</div>
+}
+
+// fileRow is a file of the suite panel: its name (marked when it has a test
+// case) and description, its live result (time, asserts) and a run button.
+templ fileRow(f FileView) {
+	<li class={ "file-item", templ.KV("is-selected", f.Selected) } data-name={ f.Name }>
+		<a
+			href={ templ.SafeURL(f.PageURL) }
+			class="file-link"
+			hx-get={ templ.SafeURL(f.FileURL) }
+			hx-target="#hurl-main"
+			hx-swap="innerHTML"
+			hx-push-url={ f.PageURL }
+		>
+			<span class="file-name">
+				{ f.Name }
+				if f.Case {
+					<span class="file-case" title="Has a test case">
+						@shell.Icon("book-open", false, "")
+					</span>
+				}
+			</span>
+			if d := fileDesc(f); d != "" {
+				<span class="file-sub" title={ d }>{ d }</span>
+			}
+		</a>
+		@templ.Raw(f.Result)
+		<button class="btn btn-xs btn-ghost btn-icon file-run" title="Run" aria-label="Run" hx-get={ templ.SafeURL(f.RunURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+			@shell.Icon("play", false, "")
+		</button>
+	</li>
 }
 
 // RunView is the run fragment: once in the page it loads the hurl event stream
@@ -226,10 +389,11 @@ templ RunTabs(v TabsView) {
 	</div>
 }
 
-// EntryView is the file view: the description (header comment) + a list of named
-// steps. Each step is a title + a short request summary; a click expands the
-// step's editable text (line numbers, saving a single step). Parsing uses
-// ParseSteps (no hurlfmt), so a syntax error doesn't break the list.
+// EntryView is the file view: its test case (CaseCard: what it checks, in plain
+// words), the description (header comment) + a list of named steps. Each step is
+// a title + a short request summary; a click expands the step's editable text
+// (line numbers, saving a single step). Parsing uses ParseSteps (no hurlfmt), so
+// a syntax error doesn't break the list.
 templ EntryView(v EntryViewData) {
 	<div id="entry-cfg" data-path={ v.Path } data-service={ v.Service }></div>
 	<div class="entry-head">
@@ -258,10 +422,16 @@ templ EntryView(v EntryViewData) {
 	if v.Error != "" {
 		<div class="alert alert-error">{ v.Error }</div>
 	}
+	if v.Case.URL != "" {
+		@CaseCard(v.Case)
+	}
 	if v.Header != "" {
 		<div class="file-desc">{ v.Header }</div>
 	}
 	if len(v.Steps) > 0 {
+		if v.Case.Exists {
+			<div class="section-label case-requests">Requests</div>
+		}
 		<ul class="step-list">
 			for _, s := range v.Steps {
 				@stepRow(s)

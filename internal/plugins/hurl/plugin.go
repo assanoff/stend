@@ -47,6 +47,7 @@ func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	handle("POST /api/hurl/step", http.HandlerFunc(p.module.stepSave))
 	handle("POST /api/hurl/check", http.HandlerFunc(p.module.check))
 	handle("POST /api/hurl/format", http.HandlerFunc(p.module.format))
+	handle("GET /api/hurl/suite", http.HandlerFunc(p.module.suiteView))
 	handle("POST /api/hurl/suite", http.HandlerFunc(p.module.createSuite))
 	handle("GET /api/hurl/vars", http.HandlerFunc(p.module.getVars))
 	handle("POST /api/hurl/vars", http.HandlerFunc(p.module.saveVars))
@@ -56,6 +57,12 @@ func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	// suite description (doc.md): markdown rendering (goldmark) + edit/create.
 	handle("GET /api/hurl/doc", http.HandlerFunc(p.module.docView))
 	handle("POST /api/hurl/doc", http.HandlerFunc(p.module.docSave))
+	// case of a test (<name>.json beside <name>.hurl) or a suite (suite.json):
+	// what it checks, in plain words; its card and the form that writes it.
+	handle("GET /api/hurl/case", http.HandlerFunc(p.module.caseView))
+	handle("POST /api/hurl/case", http.HandlerFunc(p.module.caseSave))
+	// overview of a suite: its case (suite.json) over the cases of its tests.
+	handle("GET /api/hurl/overview", http.HandlerFunc(p.module.overview))
 	// plain-text editor (a simpler UI): just the page; save/check/format treat
 	// .hurl as text, without a structured form.
 	handle("GET /api/hurl/edit", http.HandlerFunc(p.module.editPage))

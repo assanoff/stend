@@ -18,16 +18,21 @@ const (
 // nav is the navigation of the tests: service svc with files a and b.
 var nav = []navService{{name: "svc", files: []string{fileA, fileB}}}
 
-// newTestLive is a live whose clock stands still at t0, then moves by step.
-func newTestLive(step time.Duration) *live {
+// testClock is the clock of a test live: it stands still until the test moves it.
+type testClock struct{ t time.Time }
+
+func (c *testClock) now() time.Time { return c.t }
+
+// move moves the clock by d.
+func (c *testClock) move(d time.Duration) { c.t = c.t.Add(d) }
+
+// newTestLive is a live whose clock stands at 2026-11-19 10:00 UTC until the
+// test moves it.
+func newTestLive() (*live, *testClock) {
+	c := &testClock{t: time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)}
 	l := newLive()
-	t0 := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
-	calls := 0
-	l.now = func() time.Time {
-		calls++
-		return t0.Add(time.Duration(calls-1) * step)
-	}
-	return l
+	l.now = c.now
+	return l, c
 }
 
 // next returns the message waiting for the page: every change is sent while it is made.
@@ -94,7 +99,7 @@ var (
 // navigation and of every service, empty for what has not run, so a reload or
 // a restarted stend leaves no stale result behind.
 func TestLiveSnapshot(t *testing.T) {
-	l := newTestLive(0)
+	l, _ := newTestLive()
 
 	_, snap, cancel := l.subscribe(nav)
 	cancel()
@@ -116,7 +121,7 @@ func TestLiveSnapshot(t *testing.T) {
 // the running one spins, a finished one shows its time and asserts, and the
 // service counts the file runs.
 func TestLiveRun(t *testing.T) {
-	l := newTestLive(83 * time.Second)
+	l, clock := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 
@@ -143,6 +148,7 @@ func TestLiveRun(t *testing.T) {
 	assertHas(t, "status after b", status(t, msg, "svc"), "2/2", `<span class="svc-live-fail">`, "<span>1</span>",
 		`title="run in progress: 2 of 2 file runs done, 1 failed"`)
 
+	clock.move(83 * time.Second)
 	l.end("svc", "r1", false)
 	assertHas(t, "status at the end", status(t, next(t, ch), "svc"), "is-fail", "1/2", "1m23s",
 		`title="last run: 1 of 2 file runs passed in 1m23s"`)
@@ -150,7 +156,7 @@ func TestLiveRun(t *testing.T) {
 
 // TestLiveRunPassed: a run with no failure ends green.
 func TestLiveRunPassed(t *testing.T) {
-	l := newTestLive(1500 * time.Millisecond)
+	l, clock := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 
@@ -158,6 +164,7 @@ func TestLiveRunPassed(t *testing.T) {
 	next(t, ch)
 	l.done("svc", "r1", fileA, passed)
 	next(t, ch)
+	clock.move(1500 * time.Millisecond)
 	l.end("svc", "r1", false)
 
 	assertHas(t, "status at the end", status(t, next(t, ch), "svc"), "is-ok", "1/1", "1.5s")
@@ -166,7 +173,7 @@ func TestLiveRunPassed(t *testing.T) {
 // TestLiveRunUncounted: a file run without a report shows its result and time,
 // no asserts.
 func TestLiveRunUncounted(t *testing.T) {
-	l := newTestLive(0)
+	l, _ := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 	l.start("svc", "r1", []string{fileA}, 1)
@@ -184,7 +191,7 @@ func TestLiveRunUncounted(t *testing.T) {
 // TestLiveAbort: an aborted run keeps the files it finished and clears the ones
 // it never got to, so no file stays queued or running forever.
 func TestLiveAbort(t *testing.T) {
-	l := newTestLive(0)
+	l, _ := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 	l.start("svc", "r1", []string{fileA, fileB}, 2)
@@ -207,7 +214,7 @@ func TestLiveAbort(t *testing.T) {
 // TestLiveNewerRun: a run started over another one of the same service takes
 // the status; the older one still updates the files it runs.
 func TestLiveNewerRun(t *testing.T) {
-	l := newTestLive(0)
+	l, _ := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 	l.start("svc", "r1", []string{fileA, fileB}, 2)
@@ -231,7 +238,7 @@ func TestLiveNewerRun(t *testing.T) {
 // TestLiveSlowPage: a page that does not keep up is cut off instead of holding
 // the runs up; it reconnects and gets the state anew.
 func TestLiveSlowPage(t *testing.T) {
-	l := newTestLive(0)
+	l, _ := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 
@@ -251,7 +258,7 @@ func TestLiveSlowPage(t *testing.T) {
 // TestLiveClose: closing ends every page, and a page that comes after has
 // nothing to wait for, so a stopping server does not wait on them.
 func TestLiveClose(t *testing.T) {
-	l := newTestLive(0)
+	l, _ := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 
@@ -290,7 +297,7 @@ func suiteStatus(t *testing.T, msg, dir string) string {
 // its own suite only.
 func TestLiveSuiteStatus(t *testing.T) {
 	const s1, s2 = "/w/svc/tests/01.s", "/w/svc/tests/02.t"
-	l := newTestLive(0)
+	l, _ := newTestLive()
 	ch, snap, cancel := l.subscribe([]navService{{name: "svc", files: []string{fileA, fileB, fileC}}})
 	defer cancel()
 	assertHas(t, "suite before a run", suiteStatus(t, snap, s1), `class="suite-live" hx-swap-oob="true"></span>`)
@@ -325,7 +332,7 @@ func TestLiveSuiteStatus(t *testing.T) {
 
 // TestLiveSuitePassed: a suite whose files all passed is green.
 func TestLiveSuitePassed(t *testing.T) {
-	l := newTestLive(0)
+	l, _ := newTestLive()
 	ch, _, cancel := l.subscribe(nav)
 	defer cancel()
 	l.start("svc", "r1", []string{fileA, fileB}, 2)
@@ -336,4 +343,101 @@ func TestLiveSuitePassed(t *testing.T) {
 	l.done("svc", "r1", fileB, passed)
 
 	assertHas(t, "suite", suiteStatus(t, next(t, ch), "/w/svc/tests/01.s"), "is-ok", "2/2")
+}
+
+// divPart returns the out-of-band swap of the element id (a <div>) in msg.
+func divPart(t *testing.T, msg, id string) string {
+	t.Helper()
+	open := fmt.Sprintf(`<div id="%s"`, id)
+	i := strings.Index(msg, open)
+	if i < 0 {
+		t.Fatalf("no element %s in %s", id, msg)
+	}
+	j := strings.Index(msg[i:], "</div>\n")
+	if j < 0 {
+		t.Fatalf("element %s is not closed in %s", id, msg)
+	}
+	return msg[i : i+j+len("</div>")]
+}
+
+// TestLiveSuiteDetail: the panel of a suite tells how its files go, with a
+// badge and the counts, and how long ago it last ran once over; the navigation
+// row tells how long ago too.
+func TestLiveSuiteDetail(t *testing.T) {
+	const s1 = "/w/svc/tests/01.s"
+	id := templates.SuiteDetailID(s1)
+	l, clock := newTestLive()
+	ch, snap, cancel := l.subscribe(nav)
+	defer cancel()
+	assertHas(t, "panel before a run", divPart(t, snap, id), "is-idle", "not run yet", `hx-swap-oob="true"`)
+
+	l.start("svc", "r1", []string{fileA, fileB}, 2)
+	got := divPart(t, next(t, ch), id)
+	assertHas(t, "panel at the start", got, "is-running", "queued", "left <b>2</b>")
+	if strings.Contains(got, "spin") {
+		t.Errorf("panel at the start = %s: spins while its files only wait", got)
+	}
+
+	l.running("svc", "r1", fileA)
+	assertHas(t, "panel with a running file", divPart(t, next(t, ch), id), "running", "spin")
+
+	l.done("svc", "r1", fileA, passed)
+	next(t, ch)
+	clock.move(5 * time.Minute)
+	l.done("svc", "r1", fileB, failed)
+	msg := next(t, ch)
+	assertHas(t, "panel at the end", divPart(t, msg, id), "is-fail", "failed",
+		"passed <b>1</b>", "failed <b>1</b>", `datetime="2026-11-19T10:05:00Z"`, ">just now<")
+	assertHas(t, "row at the end", suiteStatus(t, msg, s1), `datetime="2026-11-19T10:05:00Z"`, ">just now<")
+
+	clock.move(3 * time.Hour)
+	status, slots := l.suite(s1, []string{fileA, fileB})
+	assertHas(t, "panel rendered later", status, `<div id="`+id+`"`, "is-fail", ">3h ago<")
+	assertHas(t, "slot of a in the panel", slots[fileA], `id="`+templates.ResultID(fileA)+`"`, "is-ok", "65/65")
+	for what, html := range map[string]string{"status": status, "slot a": slots[fileA], "slot b": slots[fileB]} {
+		if strings.Contains(html, "hx-swap-oob") {
+			t.Errorf("%s of the panel = %s: an out-of-band swap in a page", what, html)
+		}
+	}
+}
+
+// TestLiveTotal: the navigation counts the file runs left in every run, and
+// clears the count once nothing runs.
+func TestLiveTotal(t *testing.T) {
+	l, _ := newTestLive()
+	ch, snap, cancel := l.subscribe(nav)
+	defer cancel()
+	assertHas(t, "before a run", divPart(t, snap, templates.TotalID), `class="live-total" hx-swap-oob="true">`)
+
+	l.start("svc", "r1", []string{fileA, fileB}, 2)
+	assertHas(t, "at the start", divPart(t, next(t, ch), templates.TotalID),
+		"<b>2</b> left", "0 running", "2 queued")
+
+	l.running("svc", "r1", fileA)
+	assertHas(t, "a running", divPart(t, next(t, ch), templates.TotalID),
+		"<b>2</b> left", "1 running", "1 queued")
+
+	l.done("svc", "r1", fileA, passed)
+	assertHas(t, "a done", divPart(t, next(t, ch), templates.TotalID), "<b>1</b> left", "1 queued")
+
+	l.end("svc", "r1", true)
+	assertHas(t, "aborted", divPart(t, next(t, ch), templates.TotalID), `class="live-total" hx-swap-oob="true"></div>`)
+}
+
+func TestAgo(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0:                    "just now",
+		59 * time.Second:     "just now",
+		time.Minute:          "1m ago",
+		59 * time.Minute:     "59m ago",
+		time.Hour:            "1h ago",
+		23 * time.Hour:       "23h ago",
+		50 * time.Hour:       "2d ago",
+		-5 * time.Second:     "just now",
+		90*time.Minute + 1e9: "1h ago",
+	} {
+		if got := ago(d); got != want {
+			t.Errorf("ago(%v) = %q, want %q", d, got, want)
+		}
+	}
 }

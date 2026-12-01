@@ -644,17 +644,19 @@ when there is only one):
 
 | Route | Purpose |
 |---|---|
-| `GET /api/hurl` | runner page |
+| `GET /api/hurl` | runner page; `suite=<name>` opens the panel of that suite and its overview, `file=<file.hurl>` (a file of the suite) its view instead |
 | `GET /api/hurl/tree` | discovered workspace as JSON (services, suites, files) |
 | `GET /api/hurl/nav` | navigation fragment |
 | `GET /api/hurl/file`, `POST /api/hurl/file` | file view; create a file |
 | `GET /api/hurl/run` | run view; `suite=<name>\|all` or `file=<path>`, optional `index=<n>` (one step), `mode=http` (no asserts) |
 | `GET /api/hurl/events` | the run itself as server-sent events (`line`, `summary`, `report`, `done`) |
 | `POST /api/hurl/save`, `/step`, `/check`, `/format` | save a file or one step; `hurlfmt --check`; `hurlfmt` |
-| `POST /api/hurl/suite` | create a suite |
+| `GET /api/hurl/suite`, `POST /api/hurl/suite` | panel of a suite (`suite=<name>`, its files with their live results; `overview=1` adds its overview for the right panel, swapped out of band); create a suite |
 | `GET /api/hurl/vars`, `POST /api/hurl/vars` | read and save `vars.env` |
 | `GET /api/hurl/config`, `POST /api/hurl/config/file` | service `.env*` files and suite `vars.env` |
 | `GET /api/hurl/doc`, `POST /api/hurl/doc` | suite description `doc.md` |
+| `GET /api/hurl/case`, `POST /api/hurl/case` | case of a test, `<name>.json` beside it (`path=<file.hurl>`), or of a suite, its `suite.json` (`suite=<name>`): its card, with `edit=1` the form; write it |
+| `GET /api/hurl/overview` | overview of a suite (`suite=<name>`): its case, then its tests with theirs |
 | `GET /api/hurl/edit` | plain-text editor |
 | `GET /api/hurl/report/` | latest HTML report (`<workspace>/report`), including `coverage/` when built |
 

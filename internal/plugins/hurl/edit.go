@@ -248,7 +248,7 @@ func (m *Module) createSuite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Trigger", "hurl-refresh-nav")
-	fmt.Fprintf(w, `<div class="empty-state"><div class="empty-state-text">suite <b>%s</b> created — add a test file to it with the + button on the suite row</div></div>`, html.EscapeString(name))
+	fmt.Fprintf(w, `<div class="empty-state"><div class="empty-state-text">suite <b>%s</b> created — pick it on the left and add a test file with the + button of its panel</div></div>`, html.EscapeString(name))
 }
 
 // createFile creates the test file tests/<suite>/<name>.hurl from the template

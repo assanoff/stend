@@ -283,8 +283,10 @@ orders-api/                 # project (service) directory
     01.orders/
       vars.env              # hurl --variables-file for every file of the suite
       suite.conf            # optional: reset strategy, matrix
-      doc.md                # optional: suite description shown in the UI
+      doc.md                # optional: free-form suite description shown in the UI
+      suite.json            # optional: the suite case (see below)
       01.create.hurl        # files run one by one, in name order
+      01.create.json        # optional: the test case of 01.create.hurl (see below)
       02.cancel.hurl
     02.payments/
       ...
@@ -298,6 +300,40 @@ A suite is any directory under `tests/` that contains `*.hurl` files; the `NN.` 
 the order. Each file runs as `hurl --test --jobs 1 <file> --variables-file vars.env` (the
 variables file only when it exists).
 `stend_host` in `vars.env` is a convention for the address of stend's API; stend does not set it.
+
+A test can have a **test case**: `<name>.json` beside `<name>.hurl`, saying what the test checks
+in words a reader who has never seen the API can follow. The hurl file is how; the case is what.
+A suite can have one too, `suite.json` in its directory (so no test can be named `suite.hurl`):
+the same four fields one level up, the suite being a feature and its tests its scenarios. Runs
+never read either. The UI shows a test's case over its requests; picking a suite (or its book
+button) opens its **overview** on the right: the suite case, then each test with its case folded,
+so the suite reads from the feature down to the steps of each scenario. Both are written from the
+UI (Describe, the pencil); the navigation and the suite panel mark what has a case and count it.
+The `e2e-writer` agent of the feature workflow writes a case with every test.
+
+```json
+{
+  "name": "category-survey-visible-by-city-and-brand",
+  "context": "A survey exists for Almaty and the Acme brand.\nOnly a shopper of both sees it.",
+  "steps": [
+    "A shopper in Almaty opens the surveys in the Acme app. The survey is in the list.",
+    "The same shopper switches to Astana. The survey is not in the list."
+  ],
+  "proof": "* On success\n** The survey is seen only where city and brand match\n* If unsuccessful\n** The survey is seen in another city"
+}
+```
+
+- `steps` are what a user or another service does and what they see then, in domain words: no
+  paths, methods, status codes or table names. Each step is an action and its result.
+- `context` is what exists before the steps and the rules that matter; Markdown, its line breaks
+  kept.
+- `proof` says what shows success and what shows failure: `*` lines, `**` under them. The UI
+  marks the `* On success` line green and the `* If unsuccessful` line red.
+- In a suite case, `context` says what the feature is for, its rules and what all its tests
+  share; `steps` are its scenarios, about one per test in their order; `proof` says what shows
+  the feature works.
+- `name` defaults to the file (directory) name without its number; the case is written in the
+  language of the spec it comes from, English otherwise.
 
 `suite.conf`:
 
@@ -408,13 +444,24 @@ The report pages serve the latest run: the UI writes its report to `report/` in 
 container, and a run on the host (`stend suite --report`) is seen when the project mounts its
 `report/` read-only at `host-report/` (the newer `index.html` wins).
 
-The left navigation of the Hurl page shows every run live, whether it is started in the UI or by
-`stend suite` on the host: the files of the run are queued, the running one spins, a finished one
-shows its time and asserts (`65/65`), a suite shows its files (`2/5` while they run, then
-`5/5` passed), so a collapsed suite tells the run too, and the service shows the run status
-(`12/40`, then `39/40 · 1m23s`). A file that starts running opens its suite. A suite header
-keeps its reset strategy and matrix short (`truncate-restart ×7 · each file`, `matrix ×6`; the
-whole of them in the tooltip), so its name and buttons stay in sight. A test run started in the
+The Hurl page has three columns: every suite of every service as a flat list on the left, the
+panel of the selected suite with its files in the middle, the view or run of a file on the right.
+Picking a suite or a file puts its link in the address bar
+(`/api/hurl?service=<name>&suite=<suite>&file=<file.hurl>`), so a reload, the back button or a
+shared link opens the same suite and file. Each of the two left columns folds into a narrow rail
+with its panel-left button, giving its room to the file panel (a click on the rail unfolds it; the
+browser keeps what was folded, and picking a suite unfolds its panel). `/` focuses the suite
+filter. A suite row keeps its
+reset strategy and matrix short (`truncate-restart ×7 · each file`, `matrix ×6`; the whole of
+them in the tooltip and in the suite panel).
+
+The page shows every run live, whether it is started in the UI or by `stend suite` on the host:
+the navigation header counts the test files left in the runs that go (`12 left · 1 running ·
+11 queued`), a suite row shows its files (`2/5` while they run, then `5/5` passed) and how long
+ago it last ran, and the service shows the run status (`12/40`, then `39/40 · 1m23s`). The
+suite panel shows the suite as a badge (queued, running, passed, failed) with its passed, failed
+and left files; in its list of files the queued ones wait, the running one spins and a finished
+one shows its time and asserts (`65/65`). A test run started in the
 UI goes on to its end when you open another file or close the page, as `stend suite` does; a
 run as plain HTTP stops with its page. The log of a run streams with htmx (`hx-get` of the run
 view, `hx-sse.js`). `stend suite` posts each step to

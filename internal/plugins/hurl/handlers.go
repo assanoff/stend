@@ -109,10 +109,43 @@ func (m *Module) serviceDir(name string) (string, error) {
 	return svc.Dir, nil
 }
 
-// treePage renders the navigation page: services → suites → files on the left (GET /api/hurl).
+// treePage renders the Hurl Runner page (GET /api/hurl): the suites on the left
+// and, from the deep link of the address bar (?service=&suite=[&file=], what
+// hx-push-url puts there), the panel of the selected suite and the view of its
+// selected file, or the overview of the suite when no file is selected. A link to what is gone just opens the page with nothing selected.
+// The page is also what htmx fetches to restore the history (back, forward).
 func (m *Module) treePage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var view templates.PageView
+	if suite := q.Get("suite"); suite != "" {
+		if svc, err := m.resolveService(r); err == nil {
+			if panel, err := m.suitePanel(svc, suite, q.Get("file")); err == nil {
+				view = m.buildPageView(panel.Key)
+				view.Suite = &panel
+				if f, ok := selectedFile(panel); ok {
+					entry := m.entryData(svc, f.Path)
+					view.Entry = &entry
+				} else if ov, err := suiteOverview(svc, panel.Name); err == nil {
+					view.Overview = &ov
+				}
+			}
+		}
+	}
+	if view.Suite == nil {
+		view = m.buildPageView("")
+	}
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
-	_ = templates.Page(m.buildPageView()).Render(r.Context(), w)
+	_ = templates.Page(view).Render(r.Context(), w)
+}
+
+// selectedFile is the file of panel marked selected.
+func selectedFile(panel templates.SuitePanelView) (templates.FileView, bool) {
+	for _, f := range panel.Files {
+		if f.Selected {
+			return f, true
+		}
+	}
+	return templates.FileView{}, false
 }
 
 // emptySuiteDirs returns the sorted names of <serviceDir>/tests subdirectories not
@@ -133,84 +166,172 @@ func emptySuiteDirs(serviceDir string, known map[string]bool) []string {
 	return out
 }
 
+// serviceSuites returns the suites of svc the UI shows: the ones core discovery
+// finds, then the empty ones (directories without .hurl files, which it drops),
+// so a suite just created with the button is visible and a file can be added to
+// it. An empty suite has no reset (its label says "no reset").
+func serviceSuites(svc hurlcore.Service) []hurlcore.Suite {
+	var suites []hurlcore.Suite
+	known := map[string]bool{}
+	if svc.Collection != nil {
+		for _, suite := range svc.Collection.Suites {
+			known[suite.Name] = true
+			suites = append(suites, suite)
+		}
+	}
+	for _, name := range emptySuiteDirs(svc.Dir, known) {
+		suites = append(suites, hurlcore.Suite{Name: name})
+	}
+	return suites
+}
+
+// suiteKey is what the UI tells a suite of a service by: <service>/<suite>.
+func suiteKey(service, suite string) string { return service + "/" + suite }
+
 // navFragment re-renders only the left navigation (GET /api/hurl/nav). The aside
 // listens for the hurl-refresh-nav event (HX-Trigger from creating a suite/file)
 // and swaps itself with this fragment, so new suites/files appear without a reload.
+// The fragment has no row selected: hurl-nav.js marks it again from the address.
 func (m *Module) navFragment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
-	_ = templates.NavAside(m.buildPageView()).Render(r.Context(), w)
+	_ = templates.NavAside(m.buildPageView("")).Render(r.Context(), w)
 }
 
-// buildPageView builds the navigation model from the workspace (services → suites → files).
-func (m *Module) buildPageView() templates.PageView {
+// buildPageView builds the navigation model from the workspace: every service
+// with the flat list of its suites; the suite of key (suiteKey) is selected.
+func (m *Module) buildPageView(selected string) templates.PageView {
 	ws, _ := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	view := templates.PageView{Root: m.workspaceRoot}
 	if ws == nil {
 		return view
 	}
-	for si, s := range ws.Services {
+	for _, s := range ws.Services {
 		esc := url.QueryEscape(s.Name)
 		sv := templates.ServiceView{
 			Name:          s.Name,
-			Open:          si == 0,
 			RunAllURL:     "/api/hurl/run?suite=all&service=" + esc,
 			ConfigURL:     "/api/hurl/config?service=" + esc,
 			EnvProjectURL: "/api/hurl/config?service=" + esc + "&file=.env.project",
 			NewSuiteURL:   "/api/hurl/suite?service=" + esc,
 			LiveID:        templates.LiveID(s.Name),
 		}
-		known := map[string]bool{}
-		if s.Collection != nil {
-			for _, suite := range s.Collection.Suites {
-				known[suite.Name] = true
-				suiteEsc := url.QueryEscape(suite.Name)
-				suv := templates.SuiteView{
-					Name:        suite.Name,
-					Reset:       resetLabel(suite),
-					ResetTitle:  resetTitle(suite),
-					Matrix:      matrixLabel(suite),
-					MatrixTitle: matrixTitle(suite),
-					LiveID:      templates.SuiteLiveID(filepath.Join(s.Dir, "tests", suite.Name)),
-					RunURL:      "/api/hurl/run?service=" + esc + "&suite=" + suiteEsc,
-					ConfigURL:   "/api/hurl/config?service=" + esc + "&suite=" + suiteEsc,
-					DocURL:      "/api/hurl/doc?service=" + esc + "&suite=" + suiteEsc,
-					NewFileURL:  "/api/hurl/file?service=" + esc + "&suite=" + suiteEsc,
-				}
-				for _, f := range suite.Files {
-					suv.Files = append(suv.Files, templates.FileView{
-						Name:     filepath.Base(f),
-						Path:     f,
-						ResultID: templates.ResultID(f),
-						RunURL:   "/api/hurl/run?service=" + esc + "&file=" + url.QueryEscape(f),
-						FileURL:  "/api/hurl/file?service=" + esc + "&path=" + url.QueryEscape(f),
-					})
-					view.HasTest = true
-					sv.FileCount++
-				}
-				sv.Suites = append(sv.Suites, suv)
-			}
-		}
-		// Core discovery drops empty suites (directories without .hurl), but the UI
-		// must show them: otherwise a suite just created with the button is invisible
-		// and no file can be added to it. Mark it Open, so it's visibly empty and the
-		// "+ file" button is at hand.
-		for _, name := range emptySuiteDirs(s.Dir, known) {
-			suiteEsc := url.QueryEscape(name)
+		for _, suite := range serviceSuites(s) {
+			key := suiteKey(s.Name, suite.Name)
+			q := "service=" + esc + "&suite=" + url.QueryEscape(suite.Name)
 			sv.Suites = append(sv.Suites, templates.SuiteView{
-				Name:       name,
-				Reset:      "no reset",
-				ResetTitle: "before the suite: none",
-				LiveID:     templates.SuiteLiveID(filepath.Join(s.Dir, "tests", name)),
-				Open:       true,
-				RunURL:     "/api/hurl/run?service=" + esc + "&suite=" + suiteEsc,
-				ConfigURL:  "/api/hurl/config?service=" + esc + "&suite=" + suiteEsc,
-				DocURL:     "/api/hurl/doc?service=" + esc + "&suite=" + suiteEsc,
-				NewFileURL: "/api/hurl/file?service=" + esc + "&suite=" + suiteEsc,
+				Name:        suite.Name,
+				Key:         key,
+				Reset:       resetLabel(suite),
+				ResetTitle:  resetTitle(suite),
+				Matrix:      matrixLabel(suite),
+				MatrixTitle: matrixTitle(suite),
+				LiveID:      templates.SuiteLiveID(filepath.Join(s.Dir, "tests", suite.Name)),
+				FileCount:   len(suite.Files),
+				Case:        hurlcore.FileExists(hurlcore.SuiteCasePath(filepath.Join(s.Dir, "tests", suite.Name))),
+				ViewURL:     "/api/hurl/suite?" + q + "&overview=1",
+				PageURL:     "/api/hurl?" + q,
+				Selected:    key == selected,
 			})
+			sv.FileCount += len(suite.Files)
 		}
+		view.Suites += len(sv.Suites)
+		view.Files += sv.FileCount
+		view.HasTest = view.HasTest || sv.FileCount > 0
 		view.Services = append(view.Services, sv)
 	}
 	return view
+}
+
+// suiteView serves the panel of a suite (GET /api/hurl/suite?service=&suite=
+// [&overview=1]): its status, actions and settings over its files with their
+// live results. With overview=1, a pick in the navigation, the overview of the
+// suite comes along out of band into the right panel; the panel's own
+// re-render (hurl-refresh-nav) leaves that panel as it is.
+func (m *Module) suiteView(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+	q := r.URL.Query()
+	svc, err := m.resolveService(r)
+	if err != nil {
+		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		return
+	}
+	panel, err := m.suitePanel(svc, q.Get("suite"), q.Get("file"))
+	if err != nil {
+		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		return
+	}
+	_ = templates.SuitePanel(panel).Render(r.Context(), w)
+	if q.Get("overview") == "1" {
+		if ov, err := suiteOverview(svc, panel.Name); err == nil {
+			_ = templates.MainOverview(ov).Render(r.Context(), w)
+		}
+	}
+}
+
+// suitePanel builds the panel model of the suite name of svc, with the file
+// named file (a basename, may be empty) selected, and the files with a test
+// case marked and counted. The statuses come from the
+// live progress as they are now; it keeps them up to date from then on.
+func (m *Module) suitePanel(svc *hurlcore.Service, name, file string) (templates.SuitePanelView, error) {
+	suite, err := findSuite(svc, name)
+	if err != nil {
+		return templates.SuitePanelView{}, err
+	}
+	esc := url.QueryEscape(svc.Name)
+	q := "service=" + esc + "&suite=" + url.QueryEscape(suite.Name)
+	dir := filepath.Join(svc.Dir, "tests", suite.Name)
+	status, slots := m.live.suite(dir, suite.Files)
+	panel := templates.SuitePanelView{
+		Service:     svc.Name,
+		Name:        suite.Name,
+		Key:         suiteKey(svc.Name, suite.Name),
+		Dir:         "tests/" + suite.Name,
+		Reset:       strings.Split(resetTitle(*suite), "\n"),
+		Status:      status,
+		ViewURL:     "/api/hurl/suite?" + q,
+		RunURL:      "/api/hurl/run?" + q,
+		ConfigURL:   "/api/hurl/config?" + q,
+		OverviewURL: "/api/hurl/overview?" + q,
+		PageURL:     "/api/hurl?" + q,
+		NewFileURL:  "/api/hurl/file?" + q,
+		SuiteCase:   hurlcore.FileExists(hurlcore.SuiteCasePath(dir)),
+	}
+	if matrixLabel(*suite) != "" {
+		panel.Matrix = strings.TrimPrefix(matrixTitle(*suite), "matrix: ")
+	}
+	for _, f := range suite.Files {
+		fv := templates.FileView{
+			Name:     filepath.Base(f),
+			Path:     f,
+			ResultID: templates.ResultID(f),
+			Result:   slots[f],
+			RunURL:   "/api/hurl/run?service=" + esc + "&file=" + url.QueryEscape(f),
+			FileURL:  "/api/hurl/file?service=" + esc + "&path=" + url.QueryEscape(f),
+			PageURL:  "/api/hurl?" + q + "&file=" + url.QueryEscape(filepath.Base(f)),
+			Case:     hurlcore.FileExists(hurlcore.CasePath(f)),
+			Selected: file != "" && filepath.Base(f) == file,
+		}
+		if fv.Case {
+			panel.Cases++
+		}
+		if src, err := os.ReadFile(f); err == nil {
+			pf := hurlcore.ParseSteps(string(src))
+			fv.Desc, _, _ = strings.Cut(strings.TrimSpace(pf.Header), "\n")
+			fv.Steps = len(pf.Steps)
+		}
+		panel.Files = append(panel.Files, fv)
+	}
+	return panel, nil
+}
+
+// findSuite is the suite name of svc, of those the UI shows (serviceSuites).
+func findSuite(svc *hurlcore.Service, name string) (*hurlcore.Suite, error) {
+	for _, s := range serviceSuites(*svc) {
+		if s.Name == name {
+			return &s, nil
+		}
+	}
+	return nil, fmt.Errorf("suite not found: %s", name)
 }
 
 // treeJSON serves the workspace (services → suites) as JSON (GET /api/hurl/tree).
@@ -616,8 +737,9 @@ func (m *Module) fileView(w http.ResponseWriter, r *http.Request) {
 	_ = templates.EntryView(m.entryData(svc, clean)).Render(r.Context(), w)
 }
 
-// entryData builds a file's entry view model: action URLs + the description
-// header + named steps (ParseSteps). Used by fileView and by step saving.
+// entryData builds a file's entry view model: action URLs + its test case + the
+// description header + named steps (ParseSteps). Used by fileView and by step
+// saving.
 func (m *Module) entryData(svc *hurlcore.Service, clean string) templates.EntryViewData {
 	esc := url.QueryEscape(svc.Name)
 	data := templates.EntryViewData{
@@ -628,6 +750,7 @@ func (m *Module) entryData(svc *hurlcore.Service, clean string) templates.EntryV
 		HTTPRunURL: "/api/hurl/run?service=" + esc + "&file=" + url.QueryEscape(clean) + "&mode=http",
 		EditURL:    "/api/hurl/edit?service=" + esc + "&path=" + url.QueryEscape(clean),
 		ImportURL:  "/api/scenario/import?service=" + esc + "&path=" + url.QueryEscape(clean),
+		Case:       caseData(caseTarget{svc: svc, path: clean}),
 	}
 	src, err := os.ReadFile(clean)
 	if err != nil {

@@ -205,8 +205,9 @@ func TestLiveStream(t *testing.T) {
 }
 
 // TestNavFollowsLiveProgress: the navigation follows the live progress
-// (hx-sse:connect) and has every element its state swaps out of band: the result
-// slot of every file and the run status of every service.
+// (hx-sse:connect), and every element its state swaps out of band is in the
+// navigation (the status of every suite and service, the count of the runs
+// left) or in the panel of its suite (its status, the result slot of every file).
 func TestNavFollowsLiveProgress(t *testing.T) {
 	root := t.TempDir()
 	newProject(t, root)
@@ -214,17 +215,24 @@ func TestNavFollowsLiveProgress(t *testing.T) {
 	rec := httptest.NewRecorder()
 	m.navFragment(rec, httptest.NewRequest("GET", "/api/hurl/nav", nil))
 	page := rec.Body.String()
+	rec = httptest.NewRecorder()
+	m.suiteView(rec, httptest.NewRequest("GET", "/api/hurl/suite?suite=01.s", nil))
+	panel := rec.Body.String()
 	_, state, cancel := m.live.subscribe(m.navServices())
 	cancel()
 
 	assertHas(t, "navigation", page, `hx-sse:connect="/api/hurl/live"`)
 	targets := regexp.MustCompile(`id="([^"]+)"[^>]*hx-swap-oob`).FindAllStringSubmatch(state, -1)
-	if len(targets) != 4 {
-		t.Fatalf("state swaps %d elements, want 4 (2 files, 1 suite, 1 service): %s", len(targets), state)
+	if len(targets) != 6 {
+		t.Fatalf("state swaps %d elements, want 6 (2 files, a suite in the navigation and "+
+			"in its panel, 1 service, the runs left): %s", len(targets), state)
 	}
 	for _, id := range targets {
-		if strings.Count(page, `id="`+id[1]+`"`) != 1 {
-			t.Errorf("navigation has no single element %q the live state swaps", id[1])
+		if strings.Count(page+panel, `id="`+id[1]+`"`) != 1 {
+			t.Errorf("navigation and suite panel have no single element %q the live state swaps", id[1])
 		}
+	}
+	if strings.Contains(page+panel, "hx-swap-oob") {
+		t.Error("navigation or suite panel renders an out-of-band swap")
 	}
 }

@@ -59,8 +59,7 @@ func IconHTML(name string, filled bool, extra string) string {
 // inside <svg> of icons/<name>.svg from the same package version (see
 // internal/ui/assets/README.md).
 //
-// Former Material Symbols names → Lucide: unfold_less → chevrons-down-up,
-// unfold_more → chevrons-up-down, science → flask-conical, play_arrow → play,
+// Former Material Symbols names → Lucide: science → flask-conical, play_arrow → play,
 // add → plus, article → book-open, description → file-text, edit → pencil,
 // playlist_add → list-plus, expand_more → chevron-down, http → globe,
 // delete → trash-2, check_circle → circle-check, cancel → circle-x,
@@ -72,10 +71,6 @@ var icons = map[string]string{
 	"check":         `<path d="M20 6 9 17l-5-5"/>`,
 	"chevron-down":  `<path d="m6 9 6 6 6-6"/>`,
 	"chevron-right": `<path d="m9 18 6-6-6-6"/>`,
-	"chevrons-down-up": `<path d="m7 20 5-5 5 5"/>` +
-		`<path d="m7 4 5 5 5-5"/>`,
-	"chevrons-up-down": `<path d="m7 15 5 5 5-5"/>` +
-		`<path d="m7 9 5-5 5 5"/>`,
 	"circle-dashed": `<path d="M10.1 2.182a10 10 0 0 1 3.8 0"/>` +
 		`<path d="M13.9 21.818a10 10 0 0 1-3.8 0"/>` +
 		`<path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"/>` +
@@ -123,6 +118,7 @@ var icons = map[string]string{
 		`<path d="M7 11V7a5 5 0 0 1 9.9-1"/>`,
 	"moon": `<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803` +
 		`a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>`,
+	"panel-left": `<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>`,
 	"pencil": `<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 ` +
 		`0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>` +
 		`<path d="m15 5 4 4"/>`,

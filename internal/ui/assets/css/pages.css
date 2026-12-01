@@ -6,13 +6,46 @@
 
 /* ===== hurl runner ======================================================= */
 
-/* navigation | splitter | panel. The navigation width is dragged by the
- * splitter (hurl-nav.js sets --hurl-nav-width); unset → the minmax default. */
+/* suites | splitter | suite panel | file panel. The navigation width is dragged
+ * by the splitter (hurl-nav.js sets --hurl-nav-width); unset → the default.
+ * Narrower screens put the suite panel over the file panel, then everything in
+ * one column (see the media queries at the end of the section). */
 .hurl-layout {
+  --rail-w: 2.5rem;
+  --nav-col: var(--hurl-nav-width, minmax(14rem, 18rem));
+  --suite-col: clamp(18rem, 24vw, 26rem);
   display: grid;
-  grid-template-columns: var(--hurl-nav-width, minmax(15rem, 30%)) auto minmax(0, 1fr);
+  grid-template-areas: "nav split suite main";
+  grid-template-columns: var(--nav-col) auto var(--suite-col) minmax(0, 1fr);
   align-items: start;
   gap: 0 var(--space-1);
+}
+
+/* a folded left column is a rail (see "collapsible columns" below) */
+.hurl-layout.is-nav-collapsed {
+  --nav-col: var(--rail-w);
+}
+
+/* the rail of the suite panel keeps the panel's right margin out of its width */
+.hurl-layout.is-suite-collapsed {
+  --suite-col: calc(var(--rail-w) + var(--space-2));
+}
+
+.hurl-layout > .hurl-nav {
+  grid-area: nav;
+}
+
+.hurl-layout > .hurl-resizer {
+  grid-area: split;
+}
+
+.hurl-layout > .hurl-suite {
+  grid-area: suite;
+  margin-right: var(--space-2);
+}
+
+.hurl-layout > .hurl-main-wrap {
+  grid-area: main;
 }
 
 .hurl-layout.is-resizing {
@@ -47,35 +80,45 @@
   background: var(--ring);
 }
 
-.hurl-nav {
-  container: hurl-nav / inline-size;
+/* the navigation and the suite panel stay in sight, each scrolling on its own */
+.hurl-nav,
+.hurl-suite {
   position: sticky;
   top: calc(var(--navbar-h) + var(--space-6));
   max-height: calc(100vh - var(--navbar-h) - 3rem);
   overflow: auto;
-  padding: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  background: var(--sidebar);
   font-size: var(--text-sm);
 }
 
-.hurl-nav-head {
+.hurl-nav {
+  container: hurl-nav / inline-size;
+  padding: var(--space-2);
+  background: var(--sidebar);
+}
+
+.hurl-suite {
+  container: hurl-suite / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - var(--navbar-h) - 3rem);
+  background: var(--card);
+  box-shadow: var(--shadow-xs);
+}
+
+.hurl-suite-body {
+  flex: 1;
+}
+
+.hurl-suite-body:has(> .empty-state) {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 0 var(--space-1) var(--space-2);
-  margin-bottom: var(--space-1);
-  border-bottom: 1px solid var(--border);
+  justify-content: center;
 }
 
-.hurl-nav-head .section-label {
-  margin: 0;
-}
-
-.nav-head-actions {
-  display: flex;
-  gap: var(--space-0-5);
+.hurl-suite > .col-head {
+  padding: var(--space-2) var(--space-2) 0 var(--space-4);
 }
 
 .hurl-main-wrap {
@@ -97,45 +140,125 @@
   justify-content: center;
 }
 
-/* services: an accordion with a rotating caret */
-.svc-summary,
-.suite-head,
-.cfg-summary {
-  list-style: none;
-  user-select: none;
-}
-
-.svc-summary::-webkit-details-marker,
-.suite-head::-webkit-details-marker,
-.cfg-summary::-webkit-details-marker {
-  display: none;
-}
-
-.svc-summary {
+/* the head of a left column: its label, then its panel-left button at the right */
+.col-head {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.col-head .section-label {
+  margin: 0;
+}
+
+.col-toggle {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted-foreground);
+}
+
+.hurl-nav-head {
+  padding: 0 0 var(--space-2) var(--space-2);
+}
+
+.nav-count {
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nav-count + .col-toggle {
+  margin-left: 0;
+}
+
+/* the file runs left in every run that goes (live progress), like a queue
+ * counter: "12 left · 1 running · 11 queued"; hidden while nothing runs */
+.live-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0 var(--space-1) var(--space-2);
   padding: var(--space-1-5) var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--info) 25%, transparent);
   border-radius: var(--radius-md);
+  background: var(--info-soft);
+  color: var(--info);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.live-total:empty {
+  display: none;
+}
+
+.live-total b {
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.live-total .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.nav-filter.form-input {
+  width: calc(100% - var(--space-2));
+  height: var(--control-h-xs);
+  margin: 0 var(--space-1) var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.nav-nomatch {
+  padding: var(--space-3) var(--space-2);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+/* a service: a flat header over its suites, no accordion */
+.svc + .svc {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+/* the run status of the service takes a line of its own under the name, so a
+ * narrow navigation still shows all of it */
+.svc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-0-5) var(--space-1-5);
+  min-height: var(--control-h-xs);
+  padding: 0 var(--space-1) 0 var(--space-2);
   font-weight: var(--weight-medium);
 }
 
-.svc-summary:hover {
-  background: var(--accent);
+.svc-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.svc-name {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
+.svc-actions {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  margin-left: auto;
 }
 
 /* the status of the latest run of a service (live progress): running N/total,
  * then passed/total and its time, or aborted */
 .svc-live {
   display: inline-flex;
-  flex: none;
+  flex: 1 0 100%;
+  order: 1;
   align-items: center;
+  padding-left: calc(1rem + var(--space-1-5));
   gap: var(--space-1-5);
   color: var(--muted-foreground);
   font-family: var(--font-mono);
@@ -163,75 +286,88 @@
   color: var(--destructive);
 }
 
-.svc-caret,
-.suite-caret,
-.cfg-caret {
-  color: var(--muted-foreground);
-  transition: transform var(--duration) ease;
-}
-
-.svc[open] > .svc-summary .svc-caret,
-details.suite[open] > summary .suite-caret,
-.cfg-file[open] > summary .cfg-caret {
-  transform: rotate(90deg);
-}
-
-.svc-body {
-  padding: var(--space-1) 0 var(--space-3) var(--space-2);
-}
-
-.svc-envproject {
-  justify-content: flex-start;
-  width: 100%;
-  color: var(--muted-foreground);
-}
-
-.svc-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  margin: var(--space-1) 0 var(--space-2);
-}
-
-/* suites: a compact header row with a caret, name, badges and actions */
-details.suite {
-  margin-top: var(--space-1);
-}
-
-.suite-head {
-  display: flex;
+.svc-live-fail {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  min-height: 1.875rem;
-  padding: 0 var(--space-0-5) 0 var(--space-1);
+  gap: 2px;
+}
+
+/* suites: flat rows, name and status on top, files and labels below; the
+ * selected one is marked by an inset bar, like a cursor row */
+.suite-list {
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* the live status (.suite-live) lends its pill to the top line and its "ago"
+ * to the bottom one (display: contents), so the labels get the width left */
+.suite-row {
+  display: grid;
+  grid-template-areas:
+    "name pill"
+    "meta ago";
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-0-5) var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
   border-radius: var(--radius-md);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
+  color: var(--foreground);
 }
 
-.suite-head:hover {
+.suite-row:hover {
   background: var(--accent);
+  text-decoration: none;
 }
 
-/* the suite name keeps its width and gives it up last: the labels of the reset
- * and the matrix only grow into the room left (up to their text, cut with an
- * ellipsis, the whole text in their title), the status and the buttons never
- * shrink, and the buttons keep to the right */
+.suite-row.is-selected {
+  background: var(--accent);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+.suite-row:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
 .suite-name {
-  flex: 0 1 auto;
-  min-width: 2.5rem;
+  grid-area: name;
   overflow: hidden;
   font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.suite-row.is-selected .suite-name {
+  font-weight: var(--weight-semibold);
+}
+
+/* the files and labels: the labels only grow into the room left (cut with an
+ * ellipsis, the whole text in their title) */
+.suite-meta {
+  grid-area: meta;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+}
+
+.suite-files {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .suite-reset,
 .suite-matrix {
   display: inline-block;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: max-content;
+  max-width: 100%;
   height: 1.125rem;
   padding: 0 var(--space-1-5);
   overflow: hidden;
@@ -241,27 +377,22 @@ details.suite {
   text-overflow: ellipsis;
 }
 
+.suite-reset {
+  color: var(--muted-foreground);
+}
+
 /* a narrow navigation keeps the suite names and drops the labels */
-@container hurl-nav (max-width: 22rem) {
+@container hurl-nav (max-width: 15rem) {
   .suite-reset,
   .suite-matrix {
     display: none;
   }
 }
 
-.svc-live-fail {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-/* the status of a suite in the latest run (live progress): its files done of
- * the files of the run, then passed of them */
+/* the status of a suite in the latest run (live progress): a pill with its
+ * files done of the files of the run, then passed of them, and how long ago */
 .suite-live {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
+  display: contents;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -270,49 +401,205 @@ details.suite {
   white-space: nowrap;
 }
 
-.suite-live:empty {
-  display: none;
+.sl-pill {
+  grid-area: pill;
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 1.125rem;
+  padding: 0 var(--space-1-5);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--secondary);
 }
 
 .suite-live .icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.suite-live.is-running .sl-pill {
+  border-color: color-mix(in srgb, var(--info) 25%, transparent);
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.suite-live.is-ok .sl-pill {
+  border-color: color-mix(in srgb, var(--success) 25%, transparent);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.suite-live.is-fail .sl-pill,
+.suite-live.has-fail .sl-pill {
+  border-color: color-mix(in srgb, var(--destructive) 25%, transparent);
+  background: var(--destructive-soft);
+  color: var(--destructive);
+}
+
+.suite-row time.ago {
+  grid-area: ago;
+  justify-self: end;
+}
+
+time.ago {
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+
+/* the suite panel: head (name, live status, actions), settings, files */
+.suite-panel {
+  padding: var(--space-2) var(--space-4) var(--space-4);
+}
+
+.sp-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.sp-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.sp-title .entry-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sp-service {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+/* the live status of the suite: a badge, passed / failed / left, how long ago */
+.suite-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 1.375rem;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ss-badge .icon {
   width: 0.8125rem;
   height: 0.8125rem;
 }
 
-.suite-live.is-ok {
+.suite-status.is-running .ss-badge {
+  border-color: color-mix(in srgb, var(--info) 25%, transparent);
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.suite-status.is-ok .ss-badge {
+  border-color: color-mix(in srgb, var(--success) 25%, transparent);
+  background: var(--success-soft);
   color: var(--success);
 }
 
-.suite-live.is-fail,
-.suite-live.has-fail {
+.suite-status.is-fail .ss-badge {
+  border-color: color-mix(in srgb, var(--destructive) 25%, transparent);
+  background: var(--destructive-soft);
   color: var(--destructive);
 }
 
-.suite-actions {
-  display: flex;
-  flex: none;
-  gap: 1px;
-  margin-left: auto;
+.ss-stat {
+  color: var(--muted-foreground);
 }
 
-/* files: a tree under the suite, a guide line on the left; the selected file
- * is marked by an inset bar, like a cursor row */
-/* the guide line runs under the centre of the suite caret (padding + half
- * of the 14px icon) */
+.ss-stat b {
+  color: var(--foreground);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.ss-stat.is-ok b {
+  color: var(--success);
+}
+
+.ss-stat.is-fail b {
+  color: var(--destructive);
+}
+
+.sp-actions {
+  flex-wrap: wrap;
+}
+
+/* settings: label / value pairs */
+.sp-meta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-3) 0;
+  font-size: var(--text-xs);
+}
+
+.sp-meta dt {
+  color: var(--muted-foreground);
+}
+
+.sp-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sp-files-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin: var(--space-3) 0 var(--space-1);
+}
+
+.sp-count {
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* files of the suite panel: name and description, result, run on hover; the
+ * selected file is marked by an inset bar */
 .file-list {
-  margin: var(--space-0-5) 0 var(--space-1) calc(var(--space-1) + 7px);
-  padding: 0 0 0 var(--space-1);
-  border-left: 1px solid var(--border);
+  margin: 0;
+  padding: 0;
   list-style: none;
 }
 
 .file-item {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  min-height: 1.75rem;
-  padding: 0 var(--space-0-5) 0 var(--space-1-5);
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-0-5) var(--space-1) var(--space-2);
   border-radius: var(--radius-md);
+}
+
+.file-item + .file-item {
+  margin-top: 1px;
 }
 
 .file-item:hover {
@@ -327,8 +614,8 @@ details.suite {
 .file-link {
   display: flex;
   flex: 1;
-  align-items: center;
-  gap: var(--space-1-5);
+  flex-direction: column;
+  gap: 1px;
   min-width: 0;
   color: var(--foreground);
 }
@@ -347,6 +634,16 @@ details.suite {
   font-weight: var(--weight-semibold);
 }
 
+.file-sub {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .file-run {
   opacity: 0;
 }
@@ -355,6 +652,120 @@ details.suite {
 .file-item:focus-within .file-run,
 .file-item.is-selected .file-run {
   opacity: 1;
+}
+
+/* a narrow suite panel drops the time of a result, keeping its icon and asserts */
+@container hurl-suite (max-width: 20rem) {
+  .file-item .fr-time {
+    display: none;
+  }
+}
+
+/* --- collapsible columns: a folded column keeps only its head, the panel-left
+ * button; next to the file panel (wider screens) the head runs down a rail, its
+ * label written top to bottom. The rail of the suites keeps the count of the
+ * runs left (a spinner and a number), so a run going is still in sight. */
+.is-nav-collapsed .hurl-nav > :not(.hurl-nav-head, .live-total),
+.is-nav-collapsed .hurl-nav .nav-count,
+.is-nav-collapsed .hurl-resizer,
+.is-suite-collapsed .hurl-suite-body {
+  display: none;
+}
+
+.is-nav-collapsed .hurl-nav,
+.is-suite-collapsed .hurl-suite {
+  cursor: pointer;
+}
+
+.is-nav-collapsed .hurl-nav:hover,
+.is-suite-collapsed .hurl-suite:hover {
+  border-color: var(--ring);
+}
+
+@media (min-width: 901px) {
+  .is-nav-collapsed .hurl-nav {
+    min-height: calc(100vh - var(--navbar-h) - 3rem);
+    padding: var(--space-1) 0;
+  }
+
+  .is-nav-collapsed .hurl-nav-head,
+  .is-suite-collapsed .hurl-suite > .col-head {
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: 0 0 var(--space-2);
+  }
+
+  .is-nav-collapsed .hurl-nav-head .col-toggle,
+  .is-suite-collapsed .hurl-suite .col-toggle {
+    order: -1;
+    margin: 0;
+  }
+
+  .is-nav-collapsed .hurl-nav-head .section-label,
+  .is-suite-collapsed .hurl-suite .col-head .section-label {
+    writing-mode: vertical-rl;
+  }
+
+  .is-nav-collapsed .live-total {
+    flex-direction: column;
+    gap: 2px;
+    margin: 0 var(--space-1);
+    padding: var(--space-1) 0;
+  }
+
+  .is-nav-collapsed .live-total span {
+    font-size: 0;
+  }
+
+  .is-nav-collapsed .live-total span:first-of-type b {
+    font-size: var(--text-xs);
+  }
+
+  .is-nav-collapsed .live-total span:not(:first-of-type) {
+    display: none;
+  }
+}
+
+@media (min-width: 1201px) {
+  .is-suite-collapsed .hurl-suite > .col-head {
+    padding-top: var(--space-1);
+  }
+}
+
+/* stacked over the file panel, a folded suite panel is just its head bar */
+@media (max-width: 1200px) {
+  .is-suite-collapsed .hurl-suite > .col-head {
+    flex-direction: row;
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  }
+
+  .is-suite-collapsed .hurl-suite .col-head .section-label {
+    writing-mode: horizontal-tb;
+  }
+
+  .is-suite-collapsed .hurl-suite .col-toggle {
+    order: 0;
+    margin-left: auto;
+  }
+}
+
+/* the config view: an accordion of files with a rotating caret */
+.cfg-summary {
+  list-style: none;
+  user-select: none;
+}
+
+.cfg-summary::-webkit-details-marker {
+  display: none;
+}
+
+.cfg-caret {
+  color: var(--muted-foreground);
+  transition: transform var(--duration) ease;
+}
+
+.cfg-file[open] > summary .cfg-caret {
+  transform: rotate(90deg);
 }
 
 /* the result a run leaves next to a file (and a step): icon, time, asserts
@@ -477,6 +888,213 @@ details.suite {
 
 .source-details > summary {
   margin-bottom: var(--space-2);
+}
+
+/* --- test case: what a test checks, in plain words (<name>.json beside the
+ * .hurl), a card over its requests that folds under its summary; the proof
+ * marks its line of success and its line of failure by their colors */
+.case {
+  margin-bottom: var(--space-4);
+}
+
+.case-card {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.case-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.case-head > .section-label {
+  margin-bottom: 0;
+}
+
+summary.case-head {
+  cursor: pointer;
+  list-style: none;
+}
+
+summary.case-head::-webkit-details-marker {
+  display: none;
+}
+
+.case-chevron {
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform var(--duration);
+}
+
+.case-card[open] .case-chevron {
+  transform: rotate(90deg);
+}
+
+.case-card[open] > .case-head,
+.case-form > .case-head {
+  margin-bottom: var(--space-3);
+}
+
+.case-name {
+  margin-right: auto;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.case-context {
+  font-size: var(--text-sm);
+}
+
+.case-label {
+  margin: var(--space-3) 0 var(--space-1-5);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.case-steps,
+.case-proof {
+  margin: 0;
+  padding-left: var(--space-5);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.case-steps li + li,
+.case-proof li + li {
+  margin-top: var(--space-1);
+}
+
+.case-steps li::marker {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* the top lines of a proof: a bar on the left, green for success, red for
+ * failure, their own words in that color and the lines under them plain */
+.case-card > .case-proof {
+  padding-left: 0;
+  list-style: none;
+}
+
+.case-card > .case-proof > li {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border);
+}
+
+.case-card > .case-proof > li + li {
+  margin-top: var(--space-2);
+}
+
+.case-card > .case-proof > li > span {
+  font-weight: var(--weight-medium);
+}
+
+.case-proof .case-proof {
+  margin-top: var(--space-1);
+  padding-left: var(--space-4);
+}
+
+.case-proof > li.is-ok {
+  border-left-color: var(--success);
+}
+
+.case-proof > li.is-ok > span {
+  color: var(--success);
+}
+
+.case-proof > li.is-fail {
+  border-left-color: var(--destructive);
+}
+
+.case-proof > li.is-fail > span {
+  color: var(--destructive);
+}
+
+.case-missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.case-missing > .btn {
+  margin-left: auto;
+}
+
+.case-hint {
+  margin-left: var(--space-1);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-weight: normal;
+}
+
+.case-form .form-textarea {
+  font-size: var(--text-sm);
+}
+
+.case-requests {
+  margin-top: var(--space-2);
+}
+
+/* --- the overview of a suite: its case on top, then its tests in order, each
+ * a folded card of its own case (or a plain row without one) with a link that
+ * opens the test */
+.overview-label {
+  margin-top: var(--space-2);
+}
+
+.overview-tests {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.overview-test > .case-card {
+  padding: var(--space-2) var(--space-3);
+}
+
+.overview-test > .case-card[open] {
+  padding-bottom: var(--space-3);
+}
+
+.overview-open {
+  flex: none;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.overview-missing {
+  border-style: dashed;
+  background: transparent;
+}
+
+/* the mark of a test with a case, after its name in the suite panel */
+.file-case {
+  display: inline-flex;
+  margin-left: var(--space-1);
+  color: var(--muted-foreground);
+  vertical-align: -0.125em;
+}
+
+.file-case .icon {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
 /* steps: a list of collapsible rows; the open one gets the ring color */
@@ -676,8 +1294,27 @@ details.suite {
   margin-top: var(--space-2);
 }
 
+/* a medium screen puts the suite panel over the file panel */
+@media (max-width: 1200px) {
+  .hurl-layout {
+    grid-template-areas:
+      "nav split suite"
+      "nav split main";
+    grid-template-columns: var(--nav-col) auto minmax(0, 1fr);
+  }
+
+  .hurl-layout > .hurl-suite {
+    position: static;
+    min-height: 0;
+    max-height: none;
+    margin: 0 0 var(--space-3);
+  }
+}
+
+/* a narrow screen has one column: suites, suite, file */
 @media (max-width: 900px) {
   .hurl-layout {
+    grid-template-areas: "nav" "suite" "main";
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -687,8 +1324,8 @@ details.suite {
 
   .hurl-nav {
     position: static;
-    max-height: none;
-    margin-bottom: var(--space-4);
+    max-height: 50vh;
+    margin-bottom: var(--space-3);
   }
 }
 

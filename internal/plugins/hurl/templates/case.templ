@@ -1,0 +1,228 @@
+package templates
+
+import (
+	"strconv"
+
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+// CaseCard is the case of a test, over its requests, or of a suite, on top of
+// its overview: the context, the steps and what proves it passed or failed,
+// folded under a summary that names it. Without one it offers to write it; a
+// case file that is no case says why and shows it. Edit swaps the form in for
+// the card (#<ID>), save and cancel swap the card back.
+templ CaseCard(v CaseView) {
+	<section id={ v.ID } class="case">
+		if !v.Exists {
+			<div class="case-missing">
+				@shell.Icon("book-open", false, "")
+				<span>
+					if v.Suite != "" {
+						No suite case: what this suite checks, its scenarios in plain words, goes in
+					} else {
+						No test case: what this test checks, in plain words, goes in
+					}
+					<span class="code">{ v.File }</span>
+				</span>
+				<button class="btn btn-xs btn-outline" hx-get={ templ.SafeURL(v.EditURL) } hx-target={ "#" + v.ID } hx-swap="outerHTML">
+					@shell.Icon("pencil", false, "")
+					Describe
+				</button>
+			</div>
+		} else {
+			<details class="case-card" open>
+				<summary class="case-head">
+					@shell.Icon("chevron-right", false, "case-chevron")
+					<span class="section-label">{ caseLabel(v) }</span>
+					<span class="case-name code" title={ v.File }>{ v.Name }</span>
+					<button class="btn btn-xs btn-ghost btn-icon case-edit" title={ "Edit " + v.File } aria-label={ "Edit the " + caseLabel(v) } hx-get={ templ.SafeURL(v.EditURL) } hx-target={ "#" + v.ID } hx-swap="outerHTML">
+						@shell.Icon("pencil", false, "")
+					</button>
+				</summary>
+				@caseBody(v)
+			</details>
+		}
+	</section>
+}
+
+// caseBody is what a case says, under its summary: a note that it was just
+// saved, the error of a file that is no case, the context, the steps and the
+// proof.
+templ caseBody(v CaseView) {
+	if v.Saved {
+		<div class="alert alert-success alert-transient">✓ saved: { v.File }</div>
+	}
+	if v.Error != "" {
+		<div class="alert alert-error">{ v.Error }</div>
+		<pre class="code-block code-scroll">{ v.Raw }</pre>
+	}
+	if v.HTML != "" {
+		<div class="case-context md-body">
+			@templ.Raw(v.HTML)
+		</div>
+	}
+	if len(v.Steps) > 0 {
+		<div class="case-label">
+			if v.Suite != "" {
+				Scenarios
+			} else {
+				Steps
+			}
+		</div>
+		<ol class="case-steps">
+			for _, s := range v.Steps {
+				<li>{ s }</li>
+			}
+		</ol>
+	}
+	if len(v.Proof) > 0 {
+		<div class="case-label">Proof</div>
+		@caseProof(v.Proof)
+	}
+}
+
+// caseProof is a level of the proof of a case: a list, its lines of success
+// and failure marked, each with the level under it.
+templ caseProof(items []ProofView) {
+	<ul class="case-proof">
+		for _, p := range items {
+			<li class={ templ.KV("is-ok", p.Kind == "ok"), templ.KV("is-fail", p.Kind == "fail") }>
+				<span>{ p.Text }</span>
+				if len(p.Items) > 0 {
+					@caseProof(p.Items)
+				}
+			</li>
+		}
+	</ul>
+}
+
+// CaseEditor is the form that writes the case of a test or a suite, in place
+// of its card: the steps one per line, the proof as "*" lines. It posts JSON
+// (htmx-json-enc.js) and the answer, the card, takes the form's place; cancel
+// brings the card back unchanged. A case file that is no case is shown above
+// the form, which starts empty and replaces it.
+templ CaseEditor(v CaseView) {
+	<section id={ v.ID } class="case">
+		<form class="case-card case-form form-vertical" hx-post="/api/hurl/case" hx-encoding="application/json" hx-target={ "#" + v.ID } hx-swap="outerHTML">
+			<div class="case-head">
+				<span class="section-label">{ caseLabel(v) }</span>
+				<span class="case-name code">{ v.File }</span>
+			</div>
+			if v.Problem != "" {
+				<div class="alert alert-error">{ v.Problem }</div>
+			}
+			if v.Error != "" {
+				<div class="alert alert-warning">{ v.Error }: saving replaces the file</div>
+				<pre class="code-block code-scroll">{ v.Raw }</pre>
+			}
+			<input type="hidden" name="service" value={ v.Service }/>
+			if v.Suite != "" {
+				<input type="hidden" name="suite" value={ v.Suite }/>
+			} else {
+				<input type="hidden" name="path" value={ v.Path }/>
+			}
+			<div class="form-group">
+				<label class="form-label" for={ v.ID + "-name" }>Name</label>
+				<input id={ v.ID + "-name" } class="form-input code" name="name" value={ v.Name } autocomplete="off" spellcheck="false"/>
+			</div>
+			<div class="form-group">
+				<label class="form-label" for={ v.ID + "-context" }>
+					Context
+					if v.Suite != "" {
+						<span class="case-hint">what the feature is for, its rules, what all its tests share · Markdown</span>
+					} else {
+						<span class="case-hint">what exists before the steps and the rules that matter · Markdown</span>
+					}
+				</label>
+				<textarea id={ v.ID + "-context" } class="form-textarea" name="context" rows="4">{ v.Context }</textarea>
+			</div>
+			<div class="form-group">
+				if v.Suite != "" {
+					<label class="form-label" for={ v.ID + "-steps" }>Scenarios <span class="case-hint">one per line, about one per test in their order: what happens and what is seen, in domain words</span></label>
+					<textarea id={ v.ID + "-steps" } class="form-textarea" name="steps" rows="6" placeholder={ "A new shopper pays the first order with the welcome discount and the full price after it.\nA shopper whose phone another account used gets no welcome discount." }>{ v.StepsText }</textarea>
+				} else {
+					<label class="form-label" for={ v.ID + "-steps" }>Steps <span class="case-hint">one per line: what a user or a service does and what they see then, in domain words</span></label>
+					<textarea id={ v.ID + "-steps" } class="form-textarea" name="steps" rows="6" placeholder={ "A shopper in Almaty opens the surveys. The survey is in the list.\nThe same shopper switches to Astana. The survey is not in the list." }>{ v.StepsText }</textarea>
+				}
+			</div>
+			<div class="form-group">
+				<label class="form-label" for={ v.ID + "-proof" }>Proof <span class="case-hint">what shows success and what shows failure</span></label>
+				<textarea id={ v.ID + "-proof" } class="form-textarea" name="proof" rows="5" placeholder={ "* On success\n** …\n* If unsuccessful\n** …" }>{ v.ProofText }</textarea>
+			</div>
+			<div class="btn-group">
+				<button type="submit" class="btn btn-sm btn-primary">
+					@shell.Icon("save", false, "")
+					Save
+				</button>
+				<button type="button" class="btn btn-sm btn-outline" hx-get={ templ.SafeURL(v.URL) } hx-target={ "#" + v.ID } hx-swap="outerHTML">Cancel</button>
+			</div>
+		</form>
+	</section>
+}
+
+// SuiteOverview is the overview of a suite in the right panel, the suite read
+// from the feature down: its case on top (editable), then its tests in order,
+// each with its case folded (its steps and proof) and a link that opens it.
+// Its doc.md, the free-form description, is one button away.
+templ SuiteOverview(v SuiteOverviewView) {
+	<div class="entry-head">
+		<h2 class="entry-title code" title={ v.Name }>{ v.Name }</h2>
+		<div class="entry-actions btn-group">
+			<button class="btn btn-sm btn-outline" title="The free-form description of the suite (doc.md)" hx-get={ templ.SafeURL(v.DocURL) } hx-target="#hurl-main" hx-swap="innerHTML">
+				@shell.Icon("file-text", false, "")
+				doc.md
+			</button>
+		</div>
+	</div>
+	@CaseCard(v.Case)
+	<div class="section-label overview-label">Tests <span class="sp-count">{ strconv.Itoa(v.Cases) } / { strconv.Itoa(len(v.Tests)) } described</span></div>
+	if len(v.Tests) == 0 {
+		<div class="empty-state"><div class="empty-state-text">No test files yet</div></div>
+	}
+	<ol class="overview-tests">
+		for _, t := range v.Tests {
+			<li class="overview-test">
+				if t.Case.Exists {
+					<details class="case-card">
+						<summary class="case-head">
+							@shell.Icon("chevron-right", false, "case-chevron")
+							@overviewOpen(t)
+							<span class="case-name code" title={ t.Case.File }>{ t.Case.Name }</span>
+						</summary>
+						@caseBody(t.Case)
+					</details>
+				} else {
+					<div class="case-card overview-missing">
+						<div class="case-head">
+							@overviewOpen(t)
+							<span class="case-name">no test case</span>
+						</div>
+					</div>
+				}
+			</li>
+		}
+	</ol>
+}
+
+// overviewOpen is the link to a test in the overview of its suite: it opens the
+// test's view and puts its link in the address, as a pick in the suite panel
+// does (hurl-nav.js marks the file there by data-open-file).
+templ overviewOpen(t OverviewTest) {
+	<a
+		href={ templ.SafeURL(t.PageURL) }
+		class="overview-open code"
+		data-open-file={ t.Name }
+		hx-get={ templ.SafeURL(t.FileURL) }
+		hx-target="#hurl-main"
+		hx-swap="innerHTML"
+		hx-push-url={ t.PageURL }
+	>{ t.Name }</a>
+}
+
+// MainOverview is the right panel with the overview of a suite, swapped out of
+// band with the panel of the suite when a suite is picked in the navigation.
+templ MainOverview(v SuiteOverviewView) {
+	<div id="hurl-main" class="hurl-panel" hx-swap-oob="true">
+		@SuiteOverview(v)
+	</div>
+}
