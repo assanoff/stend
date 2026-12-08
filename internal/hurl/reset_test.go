@@ -9,11 +9,22 @@ import (
 	"testing"
 )
 
-// captureQuerier starts a fake /api/querier that records the last POST body.
+// fakeQuerier serves handler on the in-memory network of httptest and sends
+// resetHTTPClient there for the test. Returns the base URL for ResetViaQuerier.
+func fakeQuerier(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	srv := httptest.NewTestServer(t, handler)
+	saved := resetHTTPClient
+	resetHTTPClient = srv.Client()
+	t.Cleanup(func() { resetHTTPClient = saved })
+	return srv.URL
+}
+
+// captureQuerier fakes /api/querier and records the last POST body.
 func captureQuerier(t *testing.T) (base string, last *map[string]any) {
 	t.Helper()
 	var body map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	base = fakeQuerier(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/querier" || r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -22,9 +33,8 @@ func captureQuerier(t *testing.T) (base string, last *map[string]any) {
 		_ = json.Unmarshal(b, &body)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"rows_affected":0}`))
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL, &body
+	})
+	return base, &body
 }
 
 func TestResetViaQuerier_NoopStrategies(t *testing.T) {
@@ -103,12 +113,11 @@ func TestResetViaQuerier_EmptyTables(t *testing.T) {
 }
 
 func TestResetViaQuerier_ServerError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	base := fakeQuerier(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("boom"))
-	}))
-	defer srv.Close()
-	if _, err := ResetViaQuerier(context.Background(), srv.URL, "truncate:orders"); err == nil {
+	})
+	if _, err := ResetViaQuerier(context.Background(), base, "truncate:orders"); err == nil {
 		t.Fatal("want an error on a 500 from the querier")
 	}
 }

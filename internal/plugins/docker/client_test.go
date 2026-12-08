@@ -116,7 +116,8 @@ func frame(stream byte, data string) []byte {
 }
 
 // serve starts fake on a unix socket and returns the socket path. The directory
-// is short: on macOS a socket path is at most 104 bytes.
+// is short: on macOS a socket path is at most 104 bytes. NewTestServer refuses a
+// listener of our own, hence NewUnstartedServer.
 func serve(t *testing.T, fake http.Handler) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "dk")

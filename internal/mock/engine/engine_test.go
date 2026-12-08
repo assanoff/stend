@@ -123,12 +123,14 @@ func TestScriptFailureIsReleased(t *testing.T) {
 }
 
 func TestForward(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Seen", r.Header.Get("Authorization")+" "+r.URL.RawQuery)
 		w.WriteHeader(418)
 		_, _ = w.Write([]byte("teapot"))
 	}))
-	defer upstream.Close()
+	// Loopback, not the in-memory network: a forward dials through a client of
+	// its own, and /down needs a refused TCP connection.
+	upstream.Start()
 	s := newStore(t, &mock.Stub{
 		Expect:  mock.Expect{Path: mock.Equal("/up")},
 		Forward: &mock.Forward{Host: upstream.URL, Headers: mock.Headers{"Authorization": {"t"}}},
