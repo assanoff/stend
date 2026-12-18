@@ -12,7 +12,7 @@ import (
 // reportCommand is `stend report`: works with the hurl HTML report (report/;
 // with .stend/stend.yaml the report directory of the stand).
 type reportCommand struct {
-	Open reportOpenCmd `command:"open" description:"open report/index.html in a browser"`
+	Open reportOpenCmd `command:"open" description:"open the latest HTML report in a browser: report/index.html, or with .stend/stend.yaml that of the stand"`
 }
 
 // reportOpenCmd is `stend report open`.

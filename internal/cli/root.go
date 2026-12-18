@@ -23,7 +23,7 @@ type Opts struct {
 
 	Serve    ServeCommand    `command:"serve"    description:"start the server (mock engine + querier + publisher/consumer + websocket + admin API)"`
 	Run      runCommand      `command:"run"      description:"run a .hurl file or directory"`
-	Suite    suiteCommand    `command:"suite"    description:"run a test suite (discover + remigrate hook)"`
+	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, and --url is ignored."`
 	Mocks    mocksCommand    `command:"mocks"    description:"manage mocks: load|list|reset"`
 	DB       dbCommand       `command:"db"       description:"querier from the CLI: query|truncate|exec|insert|update"`
 	Publish  publishCommand  `command:"publish"  description:"publish a message to the broker"`

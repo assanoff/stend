@@ -17,7 +17,7 @@ import (
 // With .stend/stend.yaml hurl runs inside the stand of the manifest.
 type runCommand struct {
 	Verbose bool     `long:"verbose" short:"v" description:"verbose hurl output"`
-	Report  bool     `long:"report"  short:"r" description:"HTML report in report/"`
+	Report  bool     `long:"report"  short:"r" description:"HTML report in report/; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
 	Vars    []string `long:"vars" description:"path to --variables-file (repeatable — overlay stack, later wins; otherwise <dir>/vars.env)"`
 	Name    string   `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: run in the copy of the stand named NAME"`
 	Args    struct {
