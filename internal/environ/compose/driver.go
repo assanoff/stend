@@ -397,6 +397,84 @@ func (d *Driver) Addr(ctx context.Context, env *environ.Env, service string,
 	return addr(ctx, c, service, port)
 }
 
+// Services returns the services of the stand env that have a container,
+// running or not, with the ports they publish on this machine, sorted by
+// name; by `docker compose ps`. It refuses a stand of another directory.
+func (d *Driver) Services(ctx context.Context,
+	env *environ.Env) ([]environ.Service, error) {
+	c, err := d.command(env)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkOwner(ctx, c, env); err != nil {
+		return nil, err
+	}
+	containers, err := c.ps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	services := make([]environ.Service, 0, len(containers))
+	for _, ct := range containers {
+		services = append(services, environ.Service{
+			Name:     ct.Service,
+			State:    ct.State,
+			Health:   ct.Health,
+			ExitCode: ct.ExitCode,
+			Ports:    published(ct.Publishers),
+		})
+	}
+	slices.SortStableFunc(services, func(a, b environ.Service) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return services, nil
+}
+
+// published returns the ports of pubs that are published on this machine,
+// one for each target, protocol and port: Docker gives a port published on
+// every address twice, for IPv4 and IPv6, and the IPv4 one is kept.
+func published(pubs []publisher) []environ.Port {
+	pubs = slices.Clone(pubs)
+	slices.SortStableFunc(pubs, func(a, b publisher) int {
+		return cmp.Compare(strings.Count(a.URL, ":"), strings.Count(b.URL, ":"))
+	})
+	type key struct {
+		target, port int
+		protocol     string
+	}
+	seen := map[key]bool{}
+	var ports []environ.Port
+	for _, p := range pubs {
+		k := key{p.TargetPort, p.PublishedPort, p.Protocol}
+		if p.PublishedPort == 0 || seen[k] {
+			continue
+		}
+		seen[k] = true
+		ports = append(ports, environ.Port{
+			Target:   p.TargetPort,
+			Protocol: p.Protocol,
+			Addr: net.JoinHostPort(localHost(p.URL),
+				strconv.Itoa(p.PublishedPort)),
+		})
+	}
+	slices.SortStableFunc(ports, func(a, b environ.Port) int {
+		return cmp.Or(cmp.Compare(a.Target, b.Target),
+			strings.Compare(a.Protocol, b.Protocol))
+	})
+	return ports
+}
+
+// localHost returns the host to reach a port published on host from this
+// machine: 127.0.0.1 or ::1 for a port published on every address.
+func localHost(host string) string {
+	switch host {
+	case "", "0.0.0.0":
+		return "127.0.0.1"
+	case "::":
+		return "::1"
+	}
+	return host
+}
+
 // addr returns the address of port of service as host:port. A port
 // published on every address of the machine is given as 127.0.0.1 or ::1.
 func addr(ctx context.Context, c *Command, service string,
@@ -421,13 +499,7 @@ func addr(ctx context.Context, c *Command, service string,
 	if p == "0" {
 		return "", notPublished
 	}
-	switch host {
-	case "", "0.0.0.0":
-		host = "127.0.0.1"
-	case "::":
-		host = "::1"
-	}
-	return net.JoinHostPort(host, p), nil
+	return net.JoinHostPort(localHost(host), p), nil
 }
 
 // command returns the docker compose command of the stand env with the
@@ -519,11 +591,21 @@ func sameDir(a, b string) bool {
 
 // container is a container of the stand, as `docker compose ps` shows it.
 type container struct {
-	Name     string `json:"Name"`
-	Service  string `json:"Service"`
-	State    string `json:"State"`
-	Health   string `json:"Health"`
-	ExitCode int    `json:"ExitCode"`
+	Name       string      `json:"Name"`
+	Service    string      `json:"Service"`
+	State      string      `json:"State"`
+	Health     string      `json:"Health"`
+	ExitCode   int         `json:"ExitCode"`
+	Publishers []publisher `json:"Publishers"`
+}
+
+// publisher is a port of a container: published on URL:PublishedPort, or
+// only exposed, with PublishedPort 0.
+type publisher struct {
+	URL           string `json:"URL"`
+	TargetPort    int    `json:"TargetPort"`
+	PublishedPort int    `json:"PublishedPort"`
+	Protocol      string `json:"Protocol"`
 }
 
 // ps returns the containers of services, running or not.

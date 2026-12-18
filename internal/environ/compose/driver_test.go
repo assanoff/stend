@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -455,6 +456,11 @@ func TestDriver_Foreign(t *testing.T) {
 		{"Restart", func(d *Driver, env *environ.Env) error {
 			return d.Restart(context.Background(), env, "app", nil)
 		}, "compose up -d --no-deps --force-recreate app"},
+		// not a change, but it would show the stand of the other one
+		{"Services", func(d *Driver, env *environ.Env) error {
+			_, err := d.Services(context.Background(), env)
+			return err
+		}, "compose ps --all --format json"},
 	}
 	for _, m := range methods {
 		for _, tt := range tests {
@@ -1190,6 +1196,91 @@ func TestDriver_Addr(t *testing.T) {
 	}
 }
 
+func TestDriver_Services(t *testing.T) {
+	root := t.TempDir()
+	env := driverStand(root)
+	writeFile(t, filepath.Join(env.StateDir(), OverrideFile), "services: {}\n")
+	ps := `{"Service": "stend", "State": "running", "Health": "healthy",` +
+		` "Publishers": [{"URL": "127.0.0.1", "TargetPort": 8081,` +
+		` "PublishedPort": 49153, "Protocol": "tcp"}, {"URL": "",` +
+		` "TargetPort": 8080, "PublishedPort": 0, "Protocol": "tcp"}]}` + "\n" +
+		`{"Service": "worker", "State": "exited", "ExitCode": 2,` +
+		` "Publishers": []}` + "\n" +
+		`{"Service": "app", "State": "running", "Publishers": [` +
+		`{"URL": "::", "TargetPort": 9000, "PublishedPort": 19000,` +
+		` "Protocol": "udp"},` +
+		`{"URL": "::", "TargetPort": 8080, "PublishedPort": 18080,` +
+		` "Protocol": "tcp"},` +
+		`{"URL": "0.0.0.0", "TargetPort": 8080, "PublishedPort": 18080,` +
+		` "Protocol": "tcp"},` +
+		`{"URL": "0.0.0.0", "TargetPort": 9000, "PublishedPort": 19000,` +
+		` "Protocol": "udp"}]}` + "\n" +
+		`{"Service": "dns", "State": "running", "Publishers": [` +
+		`{"URL": "::", "TargetPort": 53, "PublishedPort": 5353,` +
+		` "Protocol": "udp"}]}` + "\n"
+	s := &script{answer: func(line string) reply {
+		if line == "compose ps --all --format json" {
+			return reply{stdout: ps}
+		}
+		return reply{}
+	}}
+	d := &Driver{Runner: s.run}
+	got, err := d.Services(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []environ.Service{
+		{Name: "app", State: "running", Ports: []environ.Port{
+			{Target: 8080, Protocol: "tcp", Addr: "127.0.0.1:18080"},
+			{Target: 9000, Protocol: "udp", Addr: "127.0.0.1:19000"},
+		}},
+		{Name: "dns", State: "running", Ports: []environ.Port{
+			{Target: 53, Protocol: "udp", Addr: "[::1]:5353"},
+		}},
+		{Name: "stend", State: "running", Health: "healthy",
+			Ports: []environ.Port{
+				{Target: 8081, Protocol: "tcp", Addr: "127.0.0.1:49153"},
+			}},
+		{Name: "worker", State: "exited", ExitCode: 2},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("services:\n got %+v\nwant %+v", got, want)
+	}
+	if l := s.lines(); !slices.Equal(l, []string{ownerCheck,
+		"compose ps --all --format json"}) {
+		t.Errorf("commands %q", l)
+	}
+	files := []string{filepath.Join(root, "docker-compose.yml"),
+		filepath.Join(env.StateDir(), OverrideFile)}
+	if got := s.find(t, "compose ps").files; !slices.Equal(got, files) {
+		t.Errorf("ps files:\n got %q\nwant %q", got, files)
+	}
+}
+
+func TestDriver_Services_None(t *testing.T) {
+	s := &script{}
+	d := &Driver{Runner: s.run}
+	got, err := d.Services(context.Background(), driverStand(t.TempDir()))
+	if err != nil || len(got) != 0 {
+		t.Errorf("Services = %+v, %v; want none", got, err)
+	}
+}
+
+func TestDriver_Services_Fails(t *testing.T) {
+	s := &script{answer: func(line string) reply {
+		if strings.HasPrefix(line, "compose ps") {
+			return reply{code: 1, stderr: "no configuration file provided"}
+		}
+		return reply{}
+	}}
+	d := &Driver{Runner: s.run}
+	_, err := d.Services(context.Background(), driverStand(t.TempDir()))
+	want := "docker compose ps: no configuration file provided"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
 func TestDriver_BadStand(t *testing.T) {
 	env := driverStand(t.TempDir())
 	env.Name = "Bad_Name"
@@ -1198,6 +1289,7 @@ func TestDriver_BadStand(t *testing.T) {
 	ctx := context.Background()
 	_, execErr := d.Exec(ctx, env, "app", []string{"true"}, environ.Stdio{})
 	_, addrErr := d.Addr(ctx, env, "app", 8080)
+	_, servicesErr := d.Services(ctx, env)
 	for i, err := range []error{
 		d.Provision(ctx, env),
 		d.Destroy(ctx, env, false),
@@ -1207,6 +1299,7 @@ func TestDriver_BadStand(t *testing.T) {
 		execErr,
 		d.Logs(ctx, env, "app", io.Discard, environ.LogsOptions{}),
 		addrErr,
+		servicesErr,
 	} {
 		if err == nil || !strings.Contains(err.Error(), "--name") {
 			t.Errorf("method %d: err = %v, want an error about --name", i, err)
@@ -1273,6 +1366,15 @@ func TestParsePS(t *testing.T) {
 				{Service: "db", State: "created"},
 			},
 		},
+		{
+			name: "ports",
+			data: `{"Service": "app", "State": "running", "Publishers": [` +
+				`{"URL": "0.0.0.0", "TargetPort": 8080,` +
+				` "PublishedPort": 18080, "Protocol": "tcp"}]}`,
+			want: []container{{Service: "app", State: "running",
+				Publishers: []publisher{{URL: "0.0.0.0", TargetPort: 8080,
+					PublishedPort: 18080, Protocol: "tcp"}}}},
+		},
 		{name: "empty array", data: "[]\n"},
 		{name: "bad", data: `{"Service": 1}`, err: true},
 		{name: "bad array", data: `[{"State": []}]`, err: true},
@@ -1289,7 +1391,7 @@ func TestParsePS(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(got, tt.want) {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %+v\nwant %+v", got, tt.want)
 			}
 		})

@@ -6,15 +6,20 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	skconfig "github.com/assanoff/skit/config"
+	"github.com/jessevdk/go-flags"
 )
 
 // Opts declares the available subcommands. Server flags live on ServeCommand
-// (it embeds core.Options), so there are no global settings at the top level.
+// (it embeds core.Options); the only global option is -C.
 type Opts struct {
+	Dir string `short:"C" value-name:"DIR" description:"run as if stend was started in DIR: the project, ./.env and relative paths are looked up there"`
+
 	Serve    ServeCommand    `command:"serve"    description:"start the server (mock engine + querier + publisher/consumer + websocket + admin API)"`
 	Run      runCommand      `command:"run"      description:"run a .hurl file or directory"`
 	Suite    suiteCommand    `command:"suite"    description:"run a test suite (discover + remigrate hook)"`
@@ -25,18 +30,59 @@ type Opts struct {
 	Report   reportCommand   `command:"report"   description:"HTML report: open"`
 	Coverage coverageCommand `command:"coverage" description:"service code coverage from e2e tests: report|open"`
 	Version  versionCommand  `command:"version"  description:"print the version"`
+	Up       upCommand       `command:"up"       description:"build and start the stand of the project (.stend/stend.yaml), wait for its health and print its addresses"`
+	Down     downCommand     `command:"down"     description:"stop and remove the stand of the project"`
+	PS       psCommand       `command:"ps"       description:"list the stands of the project with their addresses; in a workspace root, of all its projects"`
 }
 
-// Execute loads .env, parses flags/env and runs the selected subcommand
-// (go-flags via skit config calls Execute of the active command). The process
-// exits here: --help → 0, a parse or command error → 1.
+// startEnviron is the environment stend was started with, before it loaded
+// ./.env: the stands of a project get it (see environ.Env.Environ), so the
+// env files of the manifest are not overridden by ./.env.
+var startEnviron []string
+
+// Execute changes to the directory of -C, loads .env, parses flags/env and
+// runs the selected subcommand (the skit config parser calls Execute of the
+// active command). The process exits here: --help → 0, a parse or command
+// error → 1. go-flags prints the errors of the parse and of the command
+// itself.
 func Execute() {
-	var opts Opts
-	if err := skconfig.Parse(&opts, ".env"); err != nil {
-		if skconfig.IsHelp(err) {
-			os.Exit(0)
-		}
+	startEnviron = os.Environ()
+	err := chdir(os.Args[1:])
+	if err == nil {
+		err = skconfig.LoadDotenv(".env")
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	var opts Opts
+	if _, err := skconfig.NewParser(&opts).Parse(); err != nil {
+		if skconfig.IsHelp(err) {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
+}
+
+// chdir changes to the directory -C names in args, before anything reads
+// the working directory: ./.env is loaded from there, and the project and
+// relative paths (also --source) are looked up there, as with git -C and
+// make -C. It parses args without running a command; their errors are left
+// to the parse that runs it.
+func chdir(args []string) error {
+	var opts Opts
+	p := skconfig.NewParser(&opts)
+	p.Options &^= flags.PrintErrors
+	p.CommandHandler = func(flags.Commander, []string) error { return nil }
+	if _, err := p.ParseArgs(args); err != nil || opts.Dir == "" {
+		return nil
+	}
+	if err := os.Chdir(opts.Dir); err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return fmt.Errorf("-C %s: %w", opts.Dir, err)
+	}
+	return nil
 }

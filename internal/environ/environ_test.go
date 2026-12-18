@@ -1,6 +1,9 @@
 package environ
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,5 +65,46 @@ func TestDirs(t *testing.T) {
 	env.Name, env.Manifest.Report = "", "/var/report"
 	if got := env.ReportDir(); got != "/var/report" {
 		t.Errorf("ReportDir with an absolute report = %q", got)
+	}
+}
+
+func TestNames(t *testing.T) {
+	root := t.TempDir()
+	m := &manifest.Manifest{Paths: manifest.Paths{Root: root}}
+	names, err := Names(m)
+	if err != nil || names != nil {
+		t.Fatalf("Names without a state directory = %q, %v", names, err)
+	}
+	envs := filepath.Join(root, ".stend", "state", "envs")
+	for _, dir := range []string{"pr-2", "default", "b", "Not_A_Name"} {
+		if err := os.MkdirAll(filepath.Join(envs, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(envs, "c"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	names, err = Names(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"", "b", "pr-2"}; !slices.Equal(names, want) {
+		t.Errorf("Names = %q, want %q", names, want)
+	}
+
+	// .stend/state/envs is a file
+	file := t.TempDir()
+	err = os.MkdirAll(filepath.Join(file, ".stend", "state"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.WriteFile(filepath.Join(file, ".stend", "state", "envs"), nil,
+		0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Paths.Root = file
+	if _, err := Names(m); err == nil {
+		t.Error("Names over a file: no error")
 	}
 }

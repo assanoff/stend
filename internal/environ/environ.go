@@ -6,10 +6,14 @@ package environ
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 
 	"github.com/assanoff/stend/internal/manifest"
 )
@@ -68,8 +72,38 @@ func (e *Env) ID() string {
 // stand. It holds the generated files, the coverage counters and the report
 // of a copy.
 func (e *Env) StateDir() string {
-	name := cmp.Or(e.Name, DefaultName)
-	return filepath.Join(e.Manifest.Paths.Root, ".stend", "state", "envs", name)
+	return filepath.Join(envsDir(e.Manifest), cmp.Or(e.Name, DefaultName))
+}
+
+// envsDir returns the directory of the state directories of the stands of
+// the project m.
+func envsDir(m *manifest.Manifest) string {
+	return filepath.Join(m.Paths.Root, ".stend", "state", "envs")
+}
+
+// Names returns the names of the stands of the project m that have a state
+// directory on this machine: the driver makes it when it starts a stand,
+// and it stays until the state of the stand is removed. The default stand
+// comes first, as "", then the copies by name.
+func Names(m *manifest.Manifest) ([]string, error) {
+	entries, err := os.ReadDir(envsDir(m))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		switch name := e.Name(); {
+		case !e.IsDir():
+		case name == DefaultName:
+			names = slices.Insert(names, 0, "")
+		case CheckName(name) == nil:
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // ReportDir returns the directory of the latest report of the stand: the
@@ -116,6 +150,34 @@ type Stdio struct {
 	TTY bool
 }
 
+// Service is a service of a stand that has a container, as the driver
+// found it.
+type Service struct {
+	// Name is the name of the service in the compose files.
+	Name string
+	// State is the state of its container as Docker names it: running,
+	// exited, created, restarting, paused, dead.
+	State string
+	// Health is the state of its health check: starting, healthy or
+	// unhealthy; empty without one.
+	Health string
+	// ExitCode is the exit code of an exited container.
+	ExitCode int
+	// Ports are its ports published on this machine.
+	Ports []Port
+}
+
+// Port is a port of a service published on this machine.
+type Port struct {
+	// Target is the port in the container.
+	Target int
+	// Protocol is tcp or udp.
+	Protocol string
+	// Addr is the address on this machine, host:port. A published port may
+	// change when its container restarts.
+	Addr string
+}
+
 // LogsOptions selects the part of a log.
 type LogsOptions struct {
 	// Follow keeps writing new lines until the context ends.
@@ -152,4 +214,7 @@ type Driver interface {
 	// host:port. It stands in for a tunnel through the sidecar. A published
 	// port may change when its container restarts: look it up each time.
 	Addr(ctx context.Context, env *Env, service string, port int) (string, error)
+	// Services returns the services of env that have a container, running
+	// or not, sorted by name. A stand that is not up has none.
+	Services(ctx context.Context, env *Env) ([]Service, error)
 }
