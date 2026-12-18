@@ -8,9 +8,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	skconfig "github.com/assanoff/skit/config"
+	"github.com/jessevdk/go-flags"
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
@@ -569,5 +573,80 @@ func TestCommandHandler(t *testing.T) {
 	}
 	if got := exitCode(2).Error(); got != "exit status 2" {
 		t.Errorf("Error() = %q", got)
+	}
+}
+
+// parseArgs parses args as the command line of stend, without running the
+// command: it returns the command chosen and the arguments left to it.
+func parseArgs(t *testing.T, args ...string) (flags.Commander, []string,
+	error) {
+	t.Helper()
+	var opts Opts
+	p := skconfig.NewParser(&opts)
+	p.Options &^= flags.PrintErrors
+	var cmd flags.Commander
+	var rest []string
+	p.CommandHandler = func(c flags.Commander, a []string) error {
+		cmd, rest = c, a
+		return nil
+	}
+	_, err := p.ParseArgs(args)
+	return cmd, rest, err
+}
+
+// TestStandCommands_Parse parses the command lines of logs, exec and open
+// as stend does.
+func TestStandCommands_Parse(t *testing.T) {
+	t.Setenv("STEND_URL", "")
+	logs := &logsCommand{Follow: true, Tail: 5}
+	logs.Args.Service = "app"
+	logsApp := &logsCommand{}
+	logsApp.Args.Service = "app"
+	tests := []struct {
+		name string
+		args []string
+		want flags.Commander
+		rest []string
+		err  string
+	}{
+		{name: "exec with options after --",
+			args: []string{"exec", "--name", "b", "app", "--", "psql", "-c",
+				"select 1"},
+			want: execCmd("b", "app", "psql", "-c", "select 1")},
+		{name: "exec without options",
+			args: []string{"exec", "app", "ls", "/"},
+			want: execCmd("", "app", "ls", "/")},
+		{name: "exec without a command", args: []string{"exec", "app"},
+			err: "the required argument `CMD (at least 1 argument)` was " +
+				"not provided"},
+		{name: "logs", args: []string{"logs", "-f", "-n", "5", "app"},
+			want: logs},
+		{name: "logs of all", args: []string{"logs"},
+			want: &logsCommand{}},
+		{name: "logs with two services", args: []string{"logs", "app", "db"},
+			want: logsApp, rest: []string{"db"}},
+		{name: "open", args: []string{"open", "--name", "b", "report"},
+			want: openCmd("b", "report")},
+		{name: "open the UI", args: []string{"open"}, want: openCmd("", "")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd, rest, err := parseArgs(t, tt.args...)
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("err = %v, want %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cmd, tt.want) {
+				t.Errorf("command %+v, want %+v", cmd, tt.want)
+			}
+			if !slices.Equal(rest, tt.rest) {
+				t.Errorf("arguments left %q, want %q", rest, tt.rest)
+			}
+		})
 	}
 }

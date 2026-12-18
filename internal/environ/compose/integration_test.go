@@ -512,10 +512,54 @@ func TestIntegration_Stand(t *testing.T) {
 	// Again: 00.feature finds the order of the first run gone, truncated
 	// through the querier of the sidecar.
 	p.must(t, "suite")
+	p.commands(t)
 
 	p.must(t, "down", "-v")
 	checkGone(t, p.id(""))
 	p.checkNoState(t, "default")
+}
+
+// commands checks the commands of the default stand, which is up: exec
+// exits with the code of its command, logs shows the log of a service, up
+// again keeps the data, and another checkout of the project cannot touch
+// the stand.
+func (p *project) commands(t *testing.T) {
+	t.Helper()
+	r := p.run(t, "exec", "app", "--", "sh", "-c", "exit 3")
+	var ee *exec.ExitError
+	if !errors.As(r.err, &ee) || ee.ExitCode() != 3 {
+		t.Errorf("stend exec: %s\nwant exit status 3", r)
+	}
+	logs := p.must(t, "logs", "-n", "20", "app").stdout
+	if !strings.Contains(logs, "orders-api listens on :8080") {
+		t.Errorf("stend logs -n 20 app:\n%s", logs)
+	}
+
+	p.up(t, "")
+	_, app := p.addrs(t, p.id(""))
+	var orders []struct {
+		ID int `json:"id"`
+	}
+	getJSON(t, app+"/orders", &orders)
+	if len(orders) != 1 {
+		t.Errorf("after up again: orders %v, want the one of the suite",
+			orders)
+	}
+
+	other := &project{dir: filepath.Join(t.TempDir(), "orders-api"),
+		name: p.name, home: p.home}
+	copyFixture(t, other.dir)
+	local, err := os.ReadFile(filepath.Join(p.dir, ".stend", "local.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(other.dir, ".stend", "local.yaml"),
+		string(local))
+	r = other.run(t, "down", "-v")
+	want := "the stand " + p.id("") + " belongs to " + p.dir
+	if r.err == nil || !strings.Contains(r.stderr, want) {
+		t.Errorf("stend down in another checkout: %s\nwant %q", r, want)
+	}
 }
 
 // checkNoState checks that the state directory of the stand name is gone,

@@ -180,6 +180,25 @@ func TestCheck_Healthy(t *testing.T) {
 	}
 }
 
+// TestCheck_NoSource: a project that names no sources and has no
+// build.run needs none.
+func TestCheck_NoSource(t *testing.T) {
+	f := &fakeDocker{}
+	s, _, out := checkStands(t, checkFiles(map[string]string{
+		".stend/stend.yaml": strings.Replace(checkYAML, "source: src\n", "",
+			1),
+		"src/main.go": "",
+	}), f)
+	if err := (&checkCommand{}).run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	want := "sources   ok    none needed: the manifest names none and has " +
+		"no build.run\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("output:\n%s\nwant a line %s", out, want)
+	}
+}
+
 func TestCheck_DescribedSidecar(t *testing.T) {
 	f := &fakeDocker{replies: map[string]dockerReply{"compose config": {
 		stdout: `{"services": {"app": {"ports": [{"target": 8080}]},
@@ -625,6 +644,23 @@ default report .stend/state/report
 `
 	if got := squeeze(out.String()); got != want {
 		t.Errorf("output:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestConfig_GitSource(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, map[string]string{
+		".stend/stend.yaml": minimal + "source:\n  git: " +
+			"https://x-token:s3cret@git.example.org/shop/orders-api.git\n",
+	})
+	s, out, _ := testStands(t, root, &fakeDriver{})
+	if err := (&configCommand{}).run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	want := ".stend/stend.yaml:4 source.git " +
+		"https://x-token:(hidden)@git.example.org/shop/orders-api.git\n"
+	if got := squeeze(out.String()); !strings.Contains(got, want) {
+		t.Errorf("output:\n%s\nwant a line %s", out, want)
 	}
 }
 
