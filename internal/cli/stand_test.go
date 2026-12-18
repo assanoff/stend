@@ -1072,7 +1072,7 @@ func TestSuite_Coverage(t *testing.T) {
 			tb := manifestBed(t, root, ev, srv)
 			tb.d.errs = tt.errs
 			var got []coverage.Options
-			tb.s.cover = func(o coverage.Options) (coverage.Summary, error) {
+			tb.s.buildCoverage = func(o coverage.Options) (coverage.Summary, error) {
 				got = append(got, o)
 				return coverage.Summary{Statements: 2, Covered: 1, Files: 1,
 						IndexPath: filepath.Join(o.OutDir, "index.html")},
@@ -1141,7 +1141,7 @@ func TestRun_Stands(t *testing.T) {
 			cmd := &runCommand{}
 			cmd.Args.Path = "01.s"
 
-			err := cmd.run(tb.tg)
+			err := cmd.run(context.Background(), tb.tg)
 
 			if err == nil || err.Error() != "2/4 runs failed" {
 				t.Fatalf("err = %v, want 2/4 runs failed", err)
@@ -1181,7 +1181,7 @@ func TestRun_Manifest(t *testing.T) {
 		"tests/01.s/01.a.hurl", "01.s/01.a.hurl"} {
 		cmd := &runCommand{Report: true}
 		cmd.Args.Path = path
-		if err := cmd.run(tb.tg); err != nil {
+		if err := cmd.run(context.Background(), tb.tg); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}
@@ -1193,7 +1193,7 @@ func TestRun_Manifest(t *testing.T) {
 	tb.d.services = nil
 	cmd := &runCommand{}
 	cmd.Args.Path = "01.s"
-	err := cmd.run(tb.tg)
+	err := cmd.run(context.Background(), tb.tg)
 	want1 := "the stand stend-orders-api_b is not up: stend up --name b starts it"
 	if err == nil || err.Error() != want1 {
 		t.Errorf("err = %v, want %s", err, want1)
@@ -1217,7 +1217,7 @@ func TestRun_ManifestErrors(t *testing.T) {
 
 	cmd := &runCommand{}
 	cmd.Args.Path = filepath.Join(root, "e2e", "env", "x.hurl")
-	err := cmd.run(tb.tg)
+	err := cmd.run(context.Background(), tb.tg)
 	if err == nil || err.Error() != "1/1 runs failed" {
 		t.Errorf("err = %v, want 1/1 runs failed", err)
 	}
@@ -1232,7 +1232,7 @@ func TestRun_ManifestErrors(t *testing.T) {
 	tb.d.errs = map[string]error{"Exec": fmt.Errorf("stend of the stand "+
 		"stend-orders-api is %w", environ.ErrNotRunning)}
 	cmd.Args.Path = "01.s"
-	err = cmd.run(tb.tg)
+	err = cmd.run(context.Background(), tb.tg)
 	if err == nil || err.Error() != "1/1 runs failed" {
 		t.Errorf("err = %v, want 1/1 runs failed", err)
 	}

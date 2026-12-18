@@ -98,7 +98,7 @@ func findTarget(name string,
 		return nil, err
 	}
 	t := &target{root: m.Path(m.Dir), stdout: s.stdout, stderr: s.stderr,
-		s: s, env: s.stand(m, vars, name)}
+		s: s, env: s.env(m, vars, name)}
 	t.report = t.env.ReportDir()
 	// only the coverage report needs the sources
 	if t.srcErr, err = s.started(t.env); err != nil {
@@ -221,20 +221,16 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 	if err != nil {
 		return nil, err
 	}
-	build := t.s.cover
-	if build == nil {
-		build = coverage.Build
-	}
 	return &manifestStand{
-		driver: t.s.driver,
-		env:    env,
-		base:   base,
-		hurl:   compose.NewHurl(t.s.driver, env),
-		vars:   varArgs(m.Vars),
-		srcErr: t.srcErr,
-		build:  build,
-		stdout: t.stdout,
-		stderr: t.stderr,
+		driver:        t.s.driver,
+		env:           env,
+		base:          base,
+		hurl:          compose.NewHurl(t.s.driver, env),
+		vars:          varArgs(m.Vars),
+		srcErr:        t.srcErr,
+		buildCoverage: t.s.buildCoverage,
+		stdout:        t.stdout,
+		stderr:        t.stderr,
 	}, nil
 }
 
@@ -289,14 +285,22 @@ func serviceURL(env *environ.Env, services []environ.Service, name string,
 	if err != nil {
 		return "", err
 	}
-	for _, p := range sv.Ports {
-		if p.Protocol == "tcp" && p.Target == port {
-			return "http://" + p.Addr, nil
-		}
+	if addr, ok := sv.Addr(port); ok {
+		return "http://" + addr, nil
 	}
 	return "", fmt.Errorf("the port %d of %s of the stand %s is not "+
 		"published on this machine: publish it in the compose files",
 		port, name, env.ID())
+}
+
+// sourcesUnknown returns why the sources of the stand env are not known:
+// srcErr, when finding them failed, else that nothing names them.
+func sourcesUnknown(env *environ.Env, srcErr error) error {
+	if srcErr != nil {
+		return srcErr
+	}
+	return fmt.Errorf("set source in .stend/stend.yaml, or sources.%s in "+
+		"config.yaml of stend's home", env.Manifest.Project)
 }
 
 // varArgs returns vars as name=value, sorted by name.
@@ -321,10 +325,10 @@ type manifestStand struct {
 	vars []string
 	// srcErr tells why env.Source is not known.
 	srcErr error
-	// build builds the coverage report.
-	build  func(coverage.Options) (coverage.Summary, error)
-	stdout io.Writer
-	stderr io.Writer
+	// buildCoverage builds the coverage report.
+	buildCoverage func(coverage.Options) (coverage.Summary, error)
+	stdout        io.Writer
+	stderr        io.Writer
 }
 
 func (s *manifestStand) reset(ctx context.Context, spec string) error {
@@ -394,18 +398,19 @@ func (s *manifestStand) close() {
 	}
 }
 
-// cover builds the coverage report of the stand after a run, when the
-// application runs with coverage: it stops and starts the application, so
-// that it writes its counters, then builds the report into coverage/ of the
-// report directory. Its problems are warnings: the result of the run
-// stands.
+// cover builds the coverage report of the stand after a run (see
+// writeCoverage). Its problems are warnings: the result of the run stands.
 func (s *manifestStand) cover(ctx context.Context) {
-	if err := s.coverage(ctx); err != nil {
+	if err := s.writeCoverage(ctx); err != nil {
 		fmt.Fprintf(s.stderr, "[WARN] coverage: %v\n", err)
 	}
 }
 
-func (s *manifestStand) coverage(ctx context.Context) error {
+// writeCoverage builds the coverage report of the stand when the
+// application runs with coverage: it stops and starts the application, so
+// that it writes its counters, then builds the report into the coverage
+// report directory of the stand.
+func (s *manifestStand) writeCoverage(ctx context.Context) error {
 	env := s.env
 	if !env.Cover {
 		return nil
@@ -418,13 +423,8 @@ func (s *manifestStand) coverage(ctx context.Context) error {
 		return nil
 	}
 	if env.Source == "" {
-		if s.srcErr != nil {
-			return fmt.Errorf("the report needs the sources of the "+
-				"application: %w", s.srcErr)
-		}
 		return fmt.Errorf("the report needs the sources of the "+
-			"application: set source in .stend/stend.yaml, or sources.%s "+
-			"in config.yaml of stend's home", env.Manifest.Project)
+			"application: %w", sourcesUnknown(env, s.srcErr))
 	}
 	app := env.Manifest.App.Service
 	fmt.Fprintf(s.stderr, "[INFO] coverage: stopping and starting %s, so "+
@@ -435,7 +435,7 @@ func (s *manifestStand) coverage(ctx context.Context) error {
 	if err := s.driver.Start(ctx, env, app); err != nil {
 		return err
 	}
-	return writeCoverage(s.stdout, s.build, coverage.Options{
+	return writeCoverage(s.stdout, s.buildCoverage, coverage.Options{
 		DataDir: env.CoverDir(),
 		SrcDir:  env.Source,
 		OutDir:  env.CoverReportDir(),

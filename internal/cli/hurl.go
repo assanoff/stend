@@ -1,14 +1,15 @@
 package cli
 
-// DB reset orchestration for `run`/`suite`. Hurl discovery and runs live in the
-// shared internal/hurl engine (a single runner for CLI and UI). remigrate is
-// delegated to make: migrations are part of the stack's orchestration.
+// The stand of a project without a manifest, and the DB resets of `run` and
+// `suite`. Hurl discovery and runs live in the shared internal/hurl engine
+// (a single runner for CLI and UI). Without a manifest remigrate is
+// delegated to make: migrations are part of the stack's orchestration; the
+// stand of a manifest runs reset.remigrate (manifestStand, in stand.go).
 
 import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -17,23 +18,26 @@ import (
 
 // makeStand is the stand of a project without a manifest, tested as before:
 // the querier of the stend at base truncates, make in root remigrates and
-// recreates the application, and hurl runs on this machine.
+// recreates the application, and hurl runs on this machine. The output of
+// make goes to stdout and stderr, the warnings to stderr.
 type makeStand struct {
-	root string
-	base string
+	root   string
+	base   string
+	stdout io.Writer
+	stderr io.Writer
 }
 
 func (s makeStand) reset(ctx context.Context, spec string) error {
-	return reset(ctx, s.base, spec, os.Stderr, func() error {
-		return runMake(s.root, "remigrate")
+	return reset(ctx, s.base, spec, s.stderr, func() error {
+		return s.make("remigrate")
 	})
 }
 
 func (s makeStand) appEnv(_ context.Context, vars []string) error {
 	if len(vars) == 0 {
-		return runMake(s.root, "app-env-reset")
+		return s.make("app-env-reset")
 	}
-	return runMake(s.root, "app-env-set", "ENV="+strings.Join(vars, " "))
+	return s.make("app-env-set", "ENV="+strings.Join(vars, " "))
 }
 
 func (makeStand) options(opts hurl.Options) hurl.Options {
@@ -56,10 +60,10 @@ func reset(ctx context.Context, base, spec string, w io.Writer,
 	return remigrate()
 }
 
-// runMake runs `make -C <root> <args…>`, streaming its output.
-func runMake(root string, args ...string) error {
-	cmd := exec.Command("make", append([]string{"-C", root}, args...)...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+// make runs `make -C <root> <args…>`, streaming its output.
+func (s makeStand) make(args ...string) error {
+	cmd := exec.Command("make", append([]string{"-C", s.root}, args...)...)
+	cmd.Stdout = s.stdout
+	cmd.Stderr = s.stderr
 	return cmd.Run()
 }

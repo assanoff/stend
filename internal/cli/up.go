@@ -87,9 +87,9 @@ type stands struct {
 	version string
 	// build runs build.run of a stand on this machine.
 	build func(ctx context.Context, env *environ.Env) error
-	// cover builds the coverage report of a stand; nil is coverage.Build.
-	cover func(coverage.Options) (coverage.Summary, error)
-	// browse opens a URL or a file path in a browser; nil is openURL.
+	// buildCoverage builds the coverage report of a stand.
+	buildCoverage func(coverage.Options) (coverage.Summary, error)
+	// browse opens a URL or a file path in a browser.
 	browse func(url string) error
 	stdin  io.Reader // the answers to questions, the input of exec
 	stdout io.Writer // what the command shows
@@ -103,10 +103,16 @@ func runStands(cmd func(context.Context, *stands) error) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt,
-		syscall.SIGTERM)
+	ctx, stop := signalContext()
 	defer stop()
 	return cmd(ctx, s)
+}
+
+// signalContext returns a context that Ctrl-C or SIGTERM ends; stop
+// releases it.
+func signalContext() (ctx context.Context, stop context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt,
+		syscall.SIGTERM)
 }
 
 // newStands returns the stands of this machine: docker compose, with the
@@ -122,15 +128,17 @@ func newStands() (*stands, error) {
 	}
 	v := version.String()
 	return &stands{
-		dir:     dir,
-		environ: startEnviron,
-		home:    home,
-		driver:  &compose.Driver{Version: v, Progress: os.Stderr},
-		version: v,
-		build:   hostBuild(os.Stderr, nil),
-		stdin:   os.Stdin,
-		stdout:  os.Stdout,
-		stderr:  os.Stderr,
+		dir:           dir,
+		environ:       startEnviron,
+		home:          home,
+		driver:        &compose.Driver{Version: v, Progress: os.Stderr},
+		version:       v,
+		build:         hostBuild(os.Stderr, nil),
+		buildCoverage: coverage.Build,
+		browse:        openURL,
+		stdin:         os.Stdin,
+		stdout:        os.Stdout,
+		stderr:        os.Stderr,
 	}, nil
 }
 
@@ -156,7 +164,7 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	env := s.stand(m, vars, c.Name)
+	env := s.env(m, vars, c.Name)
 	env.FixedPorts = c.FixedPorts
 	env.Cover = env.Cover && !c.NoCover
 	if env.Source, err = s.source(m, c.Source); err != nil {
@@ -295,7 +303,7 @@ func (s *stands) ps(ctx context.Context, m *manifest.Manifest,
 	var errs []error
 	n := 0
 	for _, name := range names {
-		env := s.stand(m, vars, name)
+		env := s.env(m, vars, name)
 		// ps builds nothing: sources that cannot be found are left out
 		if _, err := s.started(env); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", env.ID(), err))
@@ -378,7 +386,7 @@ func (s *stands) find(name string) (*environ.Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	env := s.stand(m, vars, name)
+	env := s.env(m, vars, name)
 	if _, err := s.started(env); err != nil {
 		return nil, err
 	}
@@ -400,9 +408,9 @@ func (s *stands) started(env *environ.Env) (srcErr, err error) {
 	return srcErr, nil
 }
 
-// stand returns the stand name of the project m; "" is the default stand.
+// env returns the stand name of the project m; "" is the default stand.
 // Coverage is on when the manifest has it.
-func (s *stands) stand(m *manifest.Manifest, vars *manifest.Env,
+func (s *stands) env(m *manifest.Manifest, vars *manifest.Env,
 	name string) *environ.Env {
 	return &environ.Env{
 		Manifest: m,

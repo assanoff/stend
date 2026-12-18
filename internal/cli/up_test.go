@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/manifest"
@@ -131,6 +132,11 @@ func testStands(t *testing.T, dir string, d *fakeDriver) (s *stands,
 		driver:  d,
 		build: func(_ context.Context, env *environ.Env) error {
 			return d.record("build", env)
+		},
+		buildCoverage: coverage.Build,
+		browse: func(url string) error {
+			t.Errorf("a browser opened %s", url)
+			return errors.New("no browser in the tests")
 		},
 		stdout: out,
 		stderr: errOut,
@@ -998,8 +1004,9 @@ func TestNewStands(t *testing.T) {
 	if s.stdout != os.Stdout || s.stderr != os.Stderr || s.build == nil {
 		t.Error("stands do not write to stdout and stderr, or cannot build")
 	}
-	if s.stdin != os.Stdin || s.browse != nil {
-		t.Error("stands do not read stdin, or do not open a real browser")
+	if s.stdin != os.Stdin || s.browse == nil || s.buildCoverage == nil {
+		t.Error("stands do not read stdin, open a browser or build the " +
+			"coverage report")
 	}
 }
 

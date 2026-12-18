@@ -184,7 +184,7 @@ func (k *checker) services(ctx context.Context) check {
 		r.skipped = "needs docker compose"
 		return r
 	}
-	env := k.s.stand(k.m, k.vars, "")
+	env := k.s.env(k.m, k.vars, "")
 	env.Source = k.source
 	c, err := compose.New(env, k.s.runner)
 	if err != nil {

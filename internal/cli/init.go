@@ -1,10 +1,7 @@
 package cli
 
 import (
-	"context"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/assanoff/stend/internal/scaffold"
 	"github.com/assanoff/stend/internal/version"
@@ -28,8 +25,7 @@ func (c *initCommand) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt,
-		syscall.SIGTERM)
+	ctx, stop := signalContext()
 	defer stop()
 	r, err := scaffold.Init(ctx, scaffold.Options{
 		Root:      dir,

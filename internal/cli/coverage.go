@@ -60,13 +60,8 @@ func (c *coverageReportCmd) options(t *target) (coverage.Options, error) {
 		o.SrcDir = t.env.Source
 	}
 	if o.SrcDir == "" {
-		why := t.srcErr
-		if why == nil {
-			why = fmt.Errorf("set source in .stend/stend.yaml, or sources.%s "+
-				"in config.yaml of stend's home", t.env.Manifest.Project)
-		}
 		return o, fmt.Errorf("--src: the sources of the application are "+
-			"not known: %w", why)
+			"not known: %w", sourcesUnknown(t.env, t.srcErr))
 	}
 	o.DataDir = cmp.Or(o.DataDir, t.env.CoverDir())
 	o.OutDir = cmp.Or(o.OutDir, t.env.CoverReportDir())

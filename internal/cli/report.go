@@ -46,7 +46,7 @@ func openInBrowser(path string) error {
 // openURL opens target, an http:// URL or a file path, with the default
 // application of the system.
 func openURL(target string) error {
-	return openWith(target, target+": open it by hand")
+	return openWith(target, target+"; open it manually")
 }
 
 // openWith opens arg with the default application of the system; what

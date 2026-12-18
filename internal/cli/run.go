@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 
 	"github.com/assanoff/stend/internal/hurl"
 )
@@ -30,11 +28,20 @@ func (c *runCommand) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	return c.run(t)
+	// Without a manifest hurl runs here and a Ctrl-C ends it with stend, as
+	// before; in the sidecar of a stand it has to be stopped there.
+	ctx := context.Background()
+	if t.env != nil {
+		var stop context.CancelFunc
+		ctx, stop = signalContext()
+		defer stop()
+	}
+	return c.run(ctx, t)
 }
 
-// run runs the file or suite of the arguments on the target t.
-func (c *runCommand) run(t *target) error {
+// run runs the file or suite of the arguments on the target t until ctx
+// ends.
+func (c *runCommand) run(ctx context.Context, t *target) error {
 	files, suiteDir, err := resolveHurlPath(c.Args.Path, t.testsRoot())
 	if err != nil {
 		return err
@@ -47,14 +54,8 @@ func (c *runCommand) run(t *target) error {
 		opts.Mode = hurl.ModeReport
 	}
 
-	// Without a manifest hurl runs here and a Ctrl-C ends it with stend, as
-	// before; in the sidecar of a stand it has to be stopped there.
-	ctx := context.Background()
-	var st stand = makeStand{}
+	var st stand = makeStand{stdout: t.stdout, stderr: t.stderr}
 	if t.env != nil {
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
 		ms, err := t.openStand(ctx)
 		if err != nil {
 			return err

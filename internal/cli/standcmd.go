@@ -11,9 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/term"
+
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/hurl"
-	"golang.org/x/term"
 )
 
 // logsCommand is `stend logs`.
@@ -147,11 +148,7 @@ func (c *openCommand) run(ctx context.Context, s *stands) error {
 		return err
 	}
 	fmt.Fprintf(s.stdout, "Opening %s\n", url)
-	browse := s.browse
-	if browse == nil {
-		browse = openURL
-	}
-	return browse(url)
+	return s.browse(url)
 }
 
 // url returns the URL of what to open of the stand env, or the path of a
