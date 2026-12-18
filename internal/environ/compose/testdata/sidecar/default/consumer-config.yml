@@ -1,0 +1,8 @@
+# Written by stend from stend.consumers of the manifest on every up: edits are lost.
+consumers:
+  - name: orders
+    exchange: orders
+    exchange_type: topic
+    routing_key: order.#
+    queue: stend.orders
+  - exchange: payments

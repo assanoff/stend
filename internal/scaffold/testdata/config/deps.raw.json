@@ -1,0 +1,49 @@
+{
+  "name": "orders-api",
+  "networks": {
+    "default": {
+      "name": "orders-api_default"
+    }
+  },
+  "services": {
+    "jaeger": {
+      "image": "jaegertracing/jaeger:2.20.0",
+      "networks": {
+        "default": null
+      },
+      "profiles": [
+        "observability"
+      ]
+    },
+    "postgres": {
+      "environment": [
+        "POSTGRES_PASSWORD=postgres",
+        "POSTGRES_DB=orders"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U postgres"
+        ]
+      },
+      "image": "postgres:17-alpine",
+      "networks": {
+        "default": null
+      }
+    },
+    "rabbitmq": {
+      "image": "rabbitmq:3.13-management-alpine",
+      "networks": {
+        "default": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "protocol": "tcp",
+          "published": "5672",
+          "target": 5672
+        }
+      ]
+    }
+  }
+}

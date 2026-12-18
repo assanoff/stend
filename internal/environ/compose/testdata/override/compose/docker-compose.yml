@@ -1,0 +1,49 @@
+# The compose files of the golden tests of the override file: default.json
+# and copy.json are their config (see override_test.go).
+include:
+  - infra/compose.yml
+services:
+  app:
+    build: .
+    image: orders-api:local # built: each stand tags its own
+    container_name: orders-app # fixed: dropped, an alias on backend only
+    ports:
+      - "8080:8080"
+      - "18080:8080" # the same target twice: one port
+      - "127.0.0.1:9000-9001:9000-9001/udp"
+      - "3000" # not published on a fixed port, but on every address
+      - "8000-8002:80" # a range of host ports
+    networks: [backend, ext]
+    volumes:
+      - data:/data
+      - extvol:/e
+  stend: # the sidecar, described
+    image: ghcr.io/assanoff/stend:1.4.0
+    container_name: ${COMPOSE_PROJECT_NAME}-stend # owned by the project: kept
+    ports: ["8081:8081"]
+    volumes:
+      - ./report:/opt/stend/host-report:ro # replaced by the stand's report
+      - ./tests:/opt/stend/tests
+    networks:
+      backend:
+        aliases: [payments.internal]
+  cache:
+    image: redis:7
+    container_name: orders-api-cache # the project's, not the stand's: dropped
+    volumes:
+      - cache:/data
+  worker:
+    image: orders-api:local # the image app builds: the tag of the stand
+    container_name: orders-worker # dropped, no alias: no networks of its own
+    network_mode: service:app
+networks:
+  ext:
+    name: shared
+    external: true
+volumes:
+  data:
+    name: orders-data
+  extvol:
+    external: true
+  cache:
+    name: ${COMPOSE_PROJECT_NAME}-cache

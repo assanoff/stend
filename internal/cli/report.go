@@ -9,16 +9,23 @@ import (
 	"github.com/assanoff/stend/internal/hurl"
 )
 
-// reportCommand is `stend report`: works with the hurl HTML report (report/).
+// reportCommand is `stend report`: works with the hurl HTML report (report/;
+// with .stend/stend.yaml the report directory of the stand).
 type reportCommand struct {
-	Open reportOpenCmd `command:"open" description:"open report/index.html in a browser"`
+	Open reportOpenCmd `command:"open" description:"open the latest HTML report in a browser: report/index.html, or with .stend/stend.yaml that of the stand"`
 }
 
 // reportOpenCmd is `stend report open`.
-type reportOpenCmd struct{}
+type reportOpenCmd struct {
+	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: the report of the copy of the stand named NAME"`
+}
 
-func (reportOpenCmd) Execute(_ []string) error {
-	abs, err := filepath.Abs(filepath.Join("report", "index.html"))
+func (c *reportOpenCmd) Execute(_ []string) error {
+	t, err := findTarget(c.Name, newStands)
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(filepath.Join(t.report, "index.html"))
 	if err != nil {
 		return err
 	}
@@ -29,19 +36,43 @@ func (reportOpenCmd) Execute(_ []string) error {
 	return openInBrowser(abs)
 }
 
-// openInBrowser opens the path with the OS default application (open/xdg-open).
+// openInBrowser opens the file path with the default application of the
+// system. The opener gets the path itself, not a file:// URL: openers take
+// such a URL apart each in its own way (xdg-open cuts it at # and ?).
 func openInBrowser(path string) error {
-	var opener string
+	return openWith(path, "the report; open it manually: file://"+path)
+}
+
+// openURL opens target, an http:// URL or a file path, with the default
+// application of the system.
+func openURL(target string) error {
+	return openWith(target, target+"; open it manually")
+}
+
+// openWith opens arg with the default application of the system; what
+// says in the error what it is when there is no such application.
+func openWith(arg, what string) error {
+	opener := browser()
+	if _, err := exec.LookPath(opener); err != nil {
+		return fmt.Errorf("%q not found for opening %s", opener, what)
+	}
+	return startOpener(opener, arg)
+}
+
+// startOpener starts the program opener with arg and does not wait for it;
+// a variable for the tests.
+var startOpener = func(opener, arg string) error {
+	return exec.Command(opener, arg).Start()
+}
+
+// browser returns the program that opens a file or a URL with the default
+// application of the system.
+func browser() string {
 	switch runtime.GOOS {
 	case "darwin":
-		opener = "open"
+		return "open"
 	case "windows":
-		opener = "explorer"
-	default:
-		opener = "xdg-open"
+		return "explorer"
 	}
-	if _, err := exec.LookPath(opener); err != nil {
-		return fmt.Errorf("%q not found for opening the report; open it manually: file://%s", opener, path)
-	}
-	return exec.Command(opener, path).Start()
+	return "xdg-open"
 }

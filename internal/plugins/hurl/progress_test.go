@@ -63,12 +63,12 @@ func TestProgressRunOnHost(t *testing.T) {
 	ch, _, cancel := m.live.subscribe(m.navServices())
 	defer cancel()
 	steps := []hurlcore.Progress{
-		{Run: "r1", Type: hurlcore.ProgressStart, Service: "notifications",
+		{Run: "r1", Type: hurlcore.ProgressStart, Service: "orders-api",
 			Files: []string{"tests/01.s/01.a.hurl", "tests/01.s/02.b.hurl"}, Total: 2},
-		{Run: "r1", Type: hurlcore.ProgressRunning, Service: "notifications", File: "tests/01.s/01.a.hurl"},
-		{Run: "r1", Type: hurlcore.ProgressDone, Service: "notifications", File: "tests/01.s/01.a.hurl",
+		{Run: "r1", Type: hurlcore.ProgressRunning, Service: "orders-api", File: "tests/01.s/01.a.hurl"},
+		{Run: "r1", Type: hurlcore.ProgressDone, Service: "orders-api", File: "tests/01.s/01.a.hurl",
 			Result: &passed},
-		{Run: "r1", Type: hurlcore.ProgressEnd, Service: "notifications", Aborted: true},
+		{Run: "r1", Type: hurlcore.ProgressEnd, Service: "orders-api", Aborted: true},
 	}
 	var msgs []string
 	for _, p := range steps {
@@ -134,13 +134,13 @@ func TestProgressUnknownService(t *testing.T) {
 	newProject(t, filepath.Join(root, "orders"))
 	newProject(t, filepath.Join(root, "billing"))
 	m := newModule(root, "")
-	body := progressJSON(t, hurlcore.Progress{Run: "r1", Type: hurlcore.ProgressStart, Service: "notifications",
+	body := progressJSON(t, hurlcore.Progress{Run: "r1", Type: hurlcore.ProgressStart, Service: "payments",
 		Files: []string{"tests/01.s/01.a.hurl"}, Total: 1})
 
 	if got := postProgress(t, m, body); got != http.StatusNotFound {
 		t.Errorf("status %d, want 404", got)
 	}
-	body = strings.Replace(body, "notifications", "billing", 1)
+	body = strings.Replace(body, "payments", "billing", 1)
 	if got := postProgress(t, m, body); got != http.StatusNoContent {
 		t.Errorf("run of billing: status %d, want 204", got)
 	}

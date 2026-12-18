@@ -1,0 +1,3 @@
+# The image needs the binary only.
+*
+!bin/orders-api

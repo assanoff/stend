@@ -1,0 +1,18 @@
+# The stand of orders-api, written by stend init: stend up starts it,
+# stend suite runs the tests in it and stend down removes it.
+project: orders-api
+dir: .  # holds tests/, mocks/ and scenarios/
+source: { git: https://git.example.org/shop/orders-api.git }  # its directory here: see ~/.stend/config.yaml
+env_files: [.env]  # for ${VAR} here and in the compose files
+compose:
+  files: [.stend/compose.yml]
+app:
+  service: orders
+  # TODO: app.port: the port orders listens on, also in .stend/compose.yml
+  port: 8080
+  # health: /health  # answers 2xx once the application is ready
+vars:  # variables of the hurl files, inside the stand
+  host: orders:8080
+# reset:  # what remigrate of suite.conf runs
+#   remigrate:
+#     - { service: orders, run: <a command that recreates the database> }

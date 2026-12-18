@@ -6,18 +6,24 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"strconv"
 
 	skconfig "github.com/assanoff/skit/config"
+	"github.com/jessevdk/go-flags"
 )
 
 // Opts declares the available subcommands. Server flags live on ServeCommand
-// (it embeds core.Options), so there are no global settings at the top level.
+// (it embeds core.Options); the only global option is -C.
 type Opts struct {
+	Dir string `short:"C" value-name:"DIR" description:"run as if stend was started in DIR: the project, ./.env and relative paths are looked up there"`
+
 	Serve    ServeCommand    `command:"serve"    description:"start the server (mock engine + querier + publisher/consumer + websocket + admin API)"`
 	Run      runCommand      `command:"run"      description:"run a .hurl file or directory"`
-	Suite    suiteCommand    `command:"suite"    description:"run a test suite (discover + remigrate hook)"`
+	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, and --url is ignored."`
 	Mocks    mocksCommand    `command:"mocks"    description:"manage mocks: load|list|reset"`
 	DB       dbCommand       `command:"db"       description:"querier from the CLI: query|truncate|exec|insert|update"`
 	Publish  publishCommand  `command:"publish"  description:"publish a message to the broker"`
@@ -25,18 +31,92 @@ type Opts struct {
 	Report   reportCommand   `command:"report"   description:"HTML report: open"`
 	Coverage coverageCommand `command:"coverage" description:"service code coverage from e2e tests: report|open"`
 	Version  versionCommand  `command:"version"  description:"print the version"`
+	Init     initCommand     `command:"init"     description:"write .stend/ of the project here: the manifest of its stand, found out from its compose files, and a smoke test when it has no tests"`
+	Check    checkCommand    `command:"check"    description:"check the project (.stend/stend.yaml): its manifest, Docker and compose, the sources and the services the manifest names; prints every problem"`
+	Config   configCommand   `command:"config"   description:"print the values of the manifest of the project, each with the file and line it comes from; secrets hidden"`
+	Up       upCommand       `command:"up"       description:"build and start the stand of the project (.stend/stend.yaml), wait for its health and print its addresses"`
+	Down     downCommand     `command:"down"     description:"stop and remove the stand of the project"`
+	PS       psCommand       `command:"ps"       description:"list the stands of the project with their addresses; in a workspace root, of all its projects"`
+	Logs     logsCommand     `command:"logs"     description:"print the log of the stand of the project, of all its services or of one"`
+	Exec     execCommand     `command:"exec"     description:"run a command in a service of the stand of the project, stend exec SERVICE -- CMD [ARG...], and exit with its exit code"`
+	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
+	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
 }
 
-// Execute loads .env, parses flags/env and runs the selected subcommand
-// (go-flags via skit config calls Execute of the active command). The process
-// exits here: --help → 0, a parse or command error → 1.
+// startEnviron is the environment stend was started with, before it loaded
+// ./.env: the stands of a project get it (see environ.Env.Environ), so the
+// env files of the manifest are not overridden by ./.env.
+var startEnviron []string
+
+// Execute changes to the directory of -C, loads .env, parses flags/env and
+// runs the selected subcommand (the skit config parser calls Execute of the
+// active command). The process exits here: --help → 0, a parse or command
+// error → 1, a command that ends with an exitCode → that code. go-flags
+// prints the errors of the parse and of the command itself.
 func Execute() {
-	var opts Opts
-	if err := skconfig.Parse(&opts, ".env"); err != nil {
-		if skconfig.IsHelp(err) {
-			os.Exit(0)
-		}
+	startEnviron = os.Environ()
+	err := chdir(os.Args[1:])
+	if err == nil {
+		err = skconfig.LoadDotenv(".env")
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	var opts Opts
+	var code exitCode
+	p := skconfig.NewParser(&opts)
+	p.CommandHandler = commandHandler(&code)
+	if _, err := p.Parse(); err != nil {
+		if skconfig.IsHelp(err) {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
+	if code != 0 {
+		os.Exit(int(code))
+	}
+}
+
+// exitCode is the exit code of a program a command ran for the user, such
+// as the one of stend exec: stend exits with it and prints nothing more.
+type exitCode int
+
+func (e exitCode) Error() string {
+	return "exit status " + strconv.Itoa(int(e))
+}
+
+// commandHandler runs a command; an exitCode it ends with goes into code
+// instead of being an error to print.
+func commandHandler(code *exitCode) func(flags.Commander, []string) error {
+	return func(cmd flags.Commander, args []string) error {
+		err := cmd.Execute(args)
+		if errors.As(err, code) {
+			return nil
+		}
+		return err
+	}
+}
+
+// chdir changes to the directory -C names in args, before anything reads
+// the working directory: ./.env is loaded from there, and the project and
+// relative paths (also --source) are looked up there, as with git -C and
+// make -C. It parses args without running a command; their errors are left
+// to the parse that runs it.
+func chdir(args []string) error {
+	var opts Opts
+	p := skconfig.NewParser(&opts)
+	p.Options &^= flags.PrintErrors
+	p.CommandHandler = func(flags.Commander, []string) error { return nil }
+	if _, err := p.ParseArgs(args); err != nil || opts.Dir == "" {
+		return nil
+	}
+	if err := os.Chdir(opts.Dir); err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return fmt.Errorf("-C %s: %w", opts.Dir, err)
+	}
+	return nil
 }

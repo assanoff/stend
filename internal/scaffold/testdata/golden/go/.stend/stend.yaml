@@ -1,0 +1,22 @@
+# The stand of orders-api, written by stend init: stend up starts it,
+# stend suite runs the tests in it and stend down removes it.
+project: orders-api
+dir: e2e  # holds tests/, mocks/ and scenarios/
+source: .  # the sources of the application
+build:  # on this machine, before compose builds the images
+  run:
+    - go build -trimpath ${STEND_COVER_FLAGS} -o bin/orders-api ./cmd/orders-api
+  env: { GOOS: linux, CGO_ENABLED: "0" }
+compose:
+  files: [.stend/compose.yml]
+app:
+  service: app
+  # TODO: app.port: the port app listens on, also in .stend/compose.yml
+  port: 8080
+  # health: /health  # answers 2xx once the application is ready
+vars:  # variables of the hurl files, inside the stand
+  host: app:8080
+# reset:  # what remigrate of suite.conf runs
+#   remigrate:
+#     - { service: app, run: <a command that recreates the database> }
+# coverage: { packages: ./... }  # of the application's code

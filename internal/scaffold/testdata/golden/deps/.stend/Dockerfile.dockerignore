@@ -1,0 +1,3 @@
+# The build context of Dockerfile, written by stend init: the binary alone.
+*
+!bin/orders-api

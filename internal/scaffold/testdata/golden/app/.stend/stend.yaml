@@ -1,0 +1,28 @@
+# The stand of orders-api, written by stend init: stend up starts it,
+# stend suite runs the tests in it and stend down removes it.
+project: orders-api
+dir: e2e  # holds tests/, mocks/ and scenarios/
+source: .  # the sources of the application
+env_files: [.env]  # for ${VAR} here and in the compose files
+compose:
+  files: [docker-compose.yml]
+app:
+  service: app
+  port: 8080
+  # health: /health  # answers 2xx once the application is ready
+stend:
+  postgres:  # the database of stend db and of truncate resets
+    DB_HOST: postgres
+    DB_USER: orders
+    DB_PASS: ${DB_PASS}
+    DB_NAME: orders
+  rabbitmq:  # the broker of stend publish and of the consumers
+    EVENTSOURCE_HOST: rabbitmq
+    EVENTSOURCE_USER: orders
+    EVENTSOURCE_PASSWORD: p$$ss
+  # consumers: [{ name: orders, exchange: orders, queue: stend.orders }]
+vars:  # variables of the hurl files, inside the stand
+  host: app:8080
+# reset:  # what remigrate of suite.conf runs
+#   remigrate:
+#     - { service: app, run: <a command that recreates the database> }

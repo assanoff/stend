@@ -1,0 +1,33 @@
+# The stand of orders-api, written by stend init: stend up starts it,
+# stend suite runs the tests in it and stend down removes it.
+project: orders-api
+dir: e2e  # holds tests/, mocks/ and scenarios/
+source: .  # the sources of the application
+build:  # on this machine, before compose builds the images
+  run:
+    - go build -trimpath ${STEND_COVER_FLAGS} -o bin/orders-api ./cmd/orders-api
+  env: { GOOS: linux, CGO_ENABLED: "0" }
+compose:
+  files: [compose.yaml, .stend/compose.yml]
+app:
+  service: orders-api
+  # TODO: app.port: the port orders-api listens on, also in .stend/compose.yml
+  port: 8080
+  # health: /health  # answers 2xx once the application is ready
+stend:
+  # TODO: stend.image: this stend is (devel), not a release, and has no image: set an image of stend
+  # image: ghcr.io/assanoff/stend:X.Y.Z
+  postgres:  # the database of stend db and of truncate resets
+    DB_HOST: postgres
+    DB_USER: postgres
+    DB_PASS: postgres
+    DB_NAME: orders
+  rabbitmq:  # the broker of stend publish and of the consumers
+    EVENTSOURCE_HOST: rabbitmq
+  # consumers: [{ name: orders, exchange: orders, queue: stend.orders }]
+vars:  # variables of the hurl files, inside the stand
+  host: orders-api:8080
+# reset:  # what remigrate of suite.conf runs
+#   remigrate:
+#     - { service: orders-api, run: <a command that recreates the database> }
+# coverage: { packages: ./... }  # of the application's code

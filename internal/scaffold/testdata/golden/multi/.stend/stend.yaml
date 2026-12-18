@@ -1,0 +1,22 @@
+# The stand of orders-api, written by stend init: stend up starts it,
+# stend suite runs the tests in it and stend down removes it.
+project: orders-api
+dir: e2e  # holds tests/, mocks/ and scenarios/
+source: .  # the sources of the application
+compose:
+  files: [docker-compose.yml]
+app:
+  service: api
+  port: 8080
+  # health: /health  # answers 2xx once the application is ready
+stend:
+  postgres:  # the database of stend db and of truncate resets
+    DB_HOST: postgres
+    DB_USER: postgres
+    # TODO: stend.postgres.DB_PASS: POSTGRES_PASSWORD of postgres is ${PG_PASS:?set PG_PASS}, and the manifest reads only ${NAME} and ${NAME:-default}
+    DB_NAME: postgres
+vars:  # variables of the hurl files, inside the stand
+  host: api:8080
+# reset:  # what remigrate of suite.conf runs
+#   remigrate:
+#     - { service: api, run: <a command that recreates the database> }

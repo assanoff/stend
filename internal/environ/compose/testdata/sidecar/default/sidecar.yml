@@ -1,0 +1,73 @@
+# Written by stend for the stand stend-orders-api on every up: edits are lost.
+services:
+  app:
+    depends_on:
+      stend:
+        condition: service_healthy
+  stend:
+    image: ghcr.io/assanoff/stend:1.4.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    environment:
+      HURL_VAR_host: app:8080
+      HURL_VAR_stend_host: localhost:8081
+      HURL_VAR_token: a$$b
+      STEND_INITIAL_MOCKS: /opt/stend/mocks/mocks.yml
+      STEND_PORT: "8081"
+    ports:
+      - 127.0.0.1::8081
+    networks:
+      backend:
+        aliases:
+          - payments.internal
+          - geo.internal
+    volumes:
+      - type: bind
+        source: /src/orders-api/e2e/tests
+        target: /opt/stend/tests
+      - type: bind
+        source: /src/orders-api/e2e/mocks
+        target: /opt/stend/mocks
+      - type: bind
+        source: /src/orders-api/e2e/scenarios
+        target: /opt/stend/scenarios
+      - type: bind
+        source: /src/orders-api/.stend/state/report
+        target: /opt/stend/host-report
+        read_only: true
+      - type: bind
+        source: /src/orders-api/.stend/state/report/coverage
+        target: /opt/stend/report/coverage
+        read_only: true
+      - type: bind
+        source: /src/orders-api/.stend/state/envs/default/centrifugo.env
+        target: /opt/stend/centrifugo.env
+        read_only: true
+      - type: bind
+        source: /src/orders-api/.stend/state/envs/default/consumer-config.yml
+        target: /opt/stend/consumer-config.yml
+        read_only: true
+      - type: bind
+        source: /src/orders-api/.stend/state/envs/default/postgres.env
+        target: /opt/stend/postgres.env
+        read_only: true
+      - type: bind
+        source: /src/orders-api/.stend/state/envs/default/rabbitmq.env
+        target: /opt/stend/rabbitmq.env
+        read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://localhost:8081/api/health
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    labels:
+      stend.io/managed: "true"

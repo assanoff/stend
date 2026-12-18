@@ -1,0 +1,221 @@
+{
+  "name": "stend-orders-api",
+  "networks": {
+    "backend": {
+      "name": "orders-net",
+      "ipam": {}
+    },
+    "default": {
+      "name": "stend-orders-api_default",
+      "ipam": {}
+    },
+    "ext": {
+      "name": "shared",
+      "ipam": {},
+      "external": true
+    }
+  },
+  "services": {
+    "app": {
+      "container_name": "orders-app",
+      "command": null,
+      "entrypoint": null,
+      "image": "orders-api:local",
+      "networks": {
+        "backend": null,
+        "ext": null
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "data",
+          "target": "/data",
+          "volume": {}
+        },
+        {
+          "type": "volume",
+          "source": "extvol",
+          "target": "/e",
+          "volume": {}
+        }
+      ],
+      "build": {
+        "context": "/src/orders-api",
+        "dockerfile": "Dockerfile"
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 8080,
+          "published": "8080",
+          "protocol": "tcp"
+        },
+        {
+          "mode": "ingress",
+          "target": 8080,
+          "published": "18080",
+          "protocol": "tcp"
+        },
+        {
+          "mode": "ingress",
+          "host_ip": "127.0.0.1",
+          "target": 9000,
+          "published": "9000",
+          "protocol": "udp"
+        },
+        {
+          "mode": "ingress",
+          "host_ip": "127.0.0.1",
+          "target": 9001,
+          "published": "9001",
+          "protocol": "udp"
+        },
+        {
+          "mode": "ingress",
+          "target": 3000,
+          "protocol": "tcp"
+        },
+        {
+          "mode": "ingress",
+          "target": 80,
+          "published": "8000-8002",
+          "protocol": "tcp"
+        }
+      ]
+    },
+    "cache": {
+      "container_name": "orders-api-cache",
+      "command": null,
+      "entrypoint": null,
+      "image": "redis:7",
+      "networks": {
+        "default": null
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "cache",
+          "target": "/data",
+          "volume": {}
+        }
+      ]
+    },
+    "postgres": {
+      "container_name": "orders-pg",
+      "command": null,
+      "entrypoint": null,
+      "image": "postgres:16",
+      "networks": {
+        "backend": {
+          "aliases": [
+            "db"
+          ]
+        }
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "pgdata",
+          "target": "/var/lib/postgresql/data",
+          "volume": {}
+        }
+      ],
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 5432,
+          "published": "5432",
+          "protocol": "tcp"
+        }
+      ]
+    },
+    "rabbitmq": {
+      "container_name": "rabbitmq",
+      "command": null,
+      "entrypoint": null,
+      "image": "rabbitmq:3",
+      "networks": {
+        "default": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 5672,
+          "published": "5672",
+          "protocol": "tcp"
+        },
+        {
+          "mode": "ingress",
+          "target": 15672,
+          "published": "15672",
+          "protocol": "tcp"
+        }
+      ]
+    },
+    "stend": {
+      "container_name": "stend-orders-api-stend",
+      "command": null,
+      "entrypoint": null,
+      "image": "ghcr.io/assanoff/stend:1.4.0",
+      "networks": {
+        "backend": {
+          "aliases": [
+            "payments.internal"
+          ]
+        }
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "/src/orders-api/report",
+          "target": "/opt/stend/host-report",
+          "read_only": true,
+          "bind": {}
+        },
+        {
+          "type": "bind",
+          "source": "/src/orders-api/tests",
+          "target": "/opt/stend/tests",
+          "bind": {}
+        }
+      ],
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 8081,
+          "published": "8081",
+          "protocol": "tcp"
+        }
+      ]
+    },
+    "worker": {
+      "container_name": "orders-worker",
+      "command": null,
+      "entrypoint": null,
+      "image": "orders-api:local",
+      "network_mode": "service:app",
+      "depends_on": {
+        "app": {
+          "condition": "service_started",
+          "restart": true,
+          "required": true
+        }
+      }
+    }
+  },
+  "volumes": {
+    "cache": {
+      "name": "stend-orders-api-cache"
+    },
+    "data": {
+      "name": "orders-data"
+    },
+    "extvol": {
+      "name": "extvol",
+      "external": true
+    },
+    "pgdata": {
+      "name": "orders-pgdata"
+    }
+  }
+}
