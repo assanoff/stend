@@ -201,38 +201,18 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 		return nil, nil
 	}
 	env, m := t.env, t.env.Manifest
-	services, err := t.s.driver.Services(ctx, env)
+	services, err := liveServices(ctx, t.s.driver, env)
 	if err != nil {
 		return nil, err
 	}
-	up := "stend up"
-	if env.Name != "" {
-		up += " --name " + env.Name
-	}
-	if len(services) == 0 {
-		return nil, fmt.Errorf("the stand %s is not up: %s starts it",
-			env.ID(), up)
-	}
-	var base string
 	for _, name := range []string{m.Stend.Service, m.App.Service} {
-		i := slices.IndexFunc(services, func(sv environ.Service) bool {
-			return sv.Name == name
-		})
-		switch {
-		case i < 0:
-			return nil, fmt.Errorf("%s of the stand %s has no container: "+
-				"%s starts it", name, env.ID(), up)
-		case services[i].State != "running":
-			return nil, fmt.Errorf("%s of the stand %s is %s: %s starts it "+
-				"again", name, env.ID(), serviceState(services[i]), up)
-		case name == m.Stend.Service:
-			base = sidecarAddr(services[i], m.Stend.Port)
+		if _, err := runningService(env, services, name); err != nil {
+			return nil, err
 		}
 	}
-	if base == "" {
-		return nil, fmt.Errorf("the port %d of %s of the stand %s is not "+
-			"published on this machine: publish it in the compose files",
-			m.Stend.Port, m.Stend.Service, env.ID())
+	base, err := serviceURL(env, services, m.Stend.Service, m.Stend.Port)
+	if err != nil {
+		return nil, err
 	}
 	build := t.s.cover
 	if build == nil {
@@ -251,15 +231,65 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 	}, nil
 }
 
-// sidecarAddr returns the base URL of the API of the sidecar sv, whose port
-// is port; "" when the port is not published.
-func sidecarAddr(sv environ.Service, port int) string {
+// upHint returns the command that starts the stand env.
+func upHint(env *environ.Env) string {
+	if env.Name == "" {
+		return "stend up"
+	}
+	return "stend up --name " + env.Name
+}
+
+// liveServices returns the services of the stand env that have a container;
+// a stand without any is an error that says how to start it.
+func liveServices(ctx context.Context, d environ.Driver,
+	env *environ.Env) ([]environ.Service, error) {
+	services, err := d.Services(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	if len(services) == 0 {
+		return nil, fmt.Errorf("the stand %s is not up: %s starts it",
+			env.ID(), upHint(env))
+	}
+	return services, nil
+}
+
+// runningService returns the service name of the stand env from its
+// services, and an error when it has no container or does not run.
+func runningService(env *environ.Env, services []environ.Service,
+	name string) (environ.Service, error) {
+	i := slices.IndexFunc(services, func(sv environ.Service) bool {
+		return sv.Name == name
+	})
+	switch {
+	case i < 0:
+		return environ.Service{}, fmt.Errorf("%s of the stand %s has no "+
+			"container: %s starts it", name, env.ID(), upHint(env))
+	case services[i].State != "running":
+		return environ.Service{}, fmt.Errorf("%s of the stand %s is %s: %s "+
+			"starts it again", name, env.ID(), serviceState(services[i]),
+			upHint(env))
+	}
+	return services[i], nil
+}
+
+// serviceURL returns the URL on this machine of the TCP port of the
+// running service name of the stand env, from its services: the port is
+// published where Docker put it when the container last started.
+func serviceURL(env *environ.Env, services []environ.Service, name string,
+	port int) (string, error) {
+	sv, err := runningService(env, services, name)
+	if err != nil {
+		return "", err
+	}
 	for _, p := range sv.Ports {
 		if p.Protocol == "tcp" && p.Target == port {
-			return "http://" + p.Addr
+			return "http://" + p.Addr, nil
 		}
 	}
-	return ""
+	return "", fmt.Errorf("the port %d of %s of the stand %s is not "+
+		"published on this machine: publish it in the compose files",
+		port, name, env.ID())
 }
 
 // varArgs returns vars as name=value, sorted by name.

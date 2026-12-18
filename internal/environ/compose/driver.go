@@ -60,8 +60,9 @@ const (
 // machine: the compose files do not publish it.
 var ErrNotPublished = errors.New("not published on this machine")
 
-// serviceName is the rule of compose for service names.
-var serviceName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+// serviceName is the rule of compose for service names, without a leading
+// hyphen: docker would read such a name as an option.
+var serviceName = regexp.MustCompile(`^[a-zA-Z0-9._][a-zA-Z0-9._-]*$`)
 
 var _ environ.Driver = (*Driver)(nil)
 
@@ -365,6 +366,11 @@ func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
 // With opts.Follow the end of ctx ends the log without an error.
 func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
 	w io.Writer, opts environ.LogsOptions) error {
+	if service != "" {
+		if err := checkService(service); err != nil {
+			return err
+		}
+	}
 	c, err := d.command(env)
 	if err != nil {
 		return err

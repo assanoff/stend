@@ -1,0 +1,561 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/environ/compose"
+)
+
+// standCmdStands returns stands in a new project with the manifest minimal
+// whose stands up has the services by ID, default and copy b alike.
+func standCmdStands(t *testing.T,
+	services []environ.Service) (*stands, *fakeDriver, string,
+	*bytes.Buffer) {
+	t.Helper()
+	root := t.TempDir()
+	writeProject(t, root, map[string]string{".stend/stend.yaml": minimal})
+	d := &fakeDriver{services: map[string][]environ.Service{
+		"orders-api": services, "orders-api_b": services}}
+	s, out, _ := testStands(t, root, d)
+	return s, d, root, out
+}
+
+// exited returns services with the state of name changed to exited (1).
+func exited(services []environ.Service, name string) []environ.Service {
+	services = slices.Clone(services)
+	for i := range services {
+		if services[i].Name == name {
+			services[i].State, services[i].ExitCode = "exited", 1
+		}
+	}
+	return services
+}
+
+func TestLogs(t *testing.T) {
+	tests := []struct {
+		name    string
+		cmd     logsCommand
+		service string
+		calls   []string
+		out     string
+	}{
+		{
+			name:  "all services",
+			calls: []string{"Services orders-api", "Logs orders-api"},
+			out:   "app-1  | ready\n",
+		},
+		{
+			name:    "one service of a copy, followed",
+			cmd:     logsCommand{Name: "b", Follow: true, Tail: 5},
+			service: "postgres",
+			calls: []string{"Services orders-api_b",
+				"Logs orders-api_b postgres follow tail=5"},
+			out: "postgres-1  | ready\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, _, out := standCmdStands(t, upServices)
+			tt.cmd.Args.Service = tt.service
+			if err := tt.cmd.run(context.Background(), s); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(d.calls, tt.calls) {
+				t.Errorf("calls %q, want %q", d.calls, tt.calls)
+			}
+			if out.String() != tt.out {
+				t.Errorf("output %q, want %q", out, tt.out)
+			}
+		})
+	}
+}
+
+func TestLogs_Errors(t *testing.T) {
+	boom := errors.New("boom")
+	foreign := &compose.ForeignError{ID: "orders-api", Dir: "/elsewhere"}
+	tests := []struct {
+		name     string
+		cmd      logsCommand
+		services []environ.Service
+		errs     map[string]error
+		want     string
+		calls    []string
+	}{
+		{name: "negative tail", cmd: logsCommand{Tail: -1},
+			want: "--tail -1: want a number of lines"},
+		{name: "bad name", cmd: logsCommand{Name: "B"}, want: `--name "B"`},
+		{
+			name:  "not up",
+			want:  "the stand orders-api is not up: stend up starts it",
+			calls: []string{"Services orders-api"},
+		},
+		{
+			name: "another checkout", services: upServices,
+			errs:  map[string]error{"Services": foreign},
+			want:  "the stand orders-api belongs to /elsewhere",
+			calls: []string{"Services orders-api"},
+		},
+		{
+			name: "logs fail", services: upServices,
+			errs:  map[string]error{"Logs": boom},
+			want:  "boom",
+			calls: []string{"Services orders-api", "Logs orders-api"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, _, out := standCmdStands(t, tt.services)
+			d.errs = tt.errs
+			err := tt.cmd.run(context.Background(), s)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if !slices.Equal(d.calls, tt.calls) {
+				t.Errorf("calls %q, want %q", d.calls, tt.calls)
+			}
+			if out.Len() != 0 {
+				t.Errorf("output %q", out)
+			}
+		})
+	}
+}
+
+// TestStandCmds_MissingManifest runs logs, exec and open outside a project.
+func TestStandCmds_MissingManifest(t *testing.T) {
+	cmds := map[string]func(context.Context, *stands) error{
+		"logs": (&logsCommand{}).run,
+		"exec": (&execCommand{}).run,
+		"open": (&openCommand{}).run,
+	}
+	for name, run := range cmds {
+		d := &fakeDriver{}
+		s, _, _ := testStands(t, t.TempDir(), d)
+		err := run(context.Background(), s)
+		if err == nil || !strings.Contains(err.Error(), "stend init writes one") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if len(d.calls) != 0 {
+			t.Errorf("%s: calls %q", name, d.calls)
+		}
+	}
+}
+
+// execCmd returns stend exec of cmd in service, in the copy name.
+func execCmd(name, service string, cmd ...string) *execCommand {
+	c := &execCommand{Name: name}
+	c.Args.Service, c.Args.Cmd = service, cmd
+	return c
+}
+
+func TestExec(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  *execCommand
+		code int
+		call string
+	}{
+		{"exits 0", execCmd("", "app", "true"), 0, "Exec orders-api app true"},
+		{"exit code", execCmd("", "app", "sh", "-c", "exit 3"), 3,
+			"Exec orders-api app sh -c exit 3"},
+		{"copy", execCmd("b", "postgres", "psql", "-c", "select 1"), 0,
+			"Exec orders-api_b postgres psql -c select 1"},
+		{"not found in the container", execCmd("", "app", "nope"), 127,
+			"Exec orders-api app nope"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, _, out := standCmdStands(t, upServices)
+			s.stdin = strings.NewReader("input")
+			var got environ.Stdio
+			d.exec = func(_ string, _ []string, stdio environ.Stdio) int {
+				got = stdio
+				fmt.Fprint(stdio.Stdout, "output")
+				return tt.code
+			}
+			err := tt.cmd.run(context.Background(), s)
+			var code exitCode
+			switch {
+			case tt.code == 0 && err != nil:
+				t.Fatalf("err = %v", err)
+			case tt.code != 0 && (!errors.As(err, &code) ||
+				int(code) != tt.code):
+				t.Fatalf("err = %v, want exit code %d", err, tt.code)
+			}
+			id := strings.Fields(tt.call)[1]
+			want := []string{"Services " + id, tt.call}
+			if !slices.Equal(d.calls, want) {
+				t.Errorf("calls %q, want %q", d.calls, want)
+			}
+			if got.Stdin != s.stdin || got.Stdout != s.stdout ||
+				got.Stderr != s.stderr || got.TTY {
+				t.Errorf("stdio %+v: want the streams of stend, no terminal",
+					got)
+			}
+			if out.String() != "output" {
+				t.Errorf("output %q", out)
+			}
+		})
+	}
+}
+
+// TestExec_TTY gives the command a terminal when stend reads and writes
+// one: a character device, as /dev/null is.
+func TestExec_TTY(t *testing.T) {
+	in, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	devOut, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devOut.Close()
+	tests := []struct {
+		name string
+		in   io.Reader
+		out  io.Writer
+		tty  bool
+	}{
+		{"terminal", in, devOut, true},
+		{"input from a pipe", strings.NewReader(""), devOut, false},
+		{"output to a file", in, &bytes.Buffer{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, _, _ := standCmdStands(t, upServices)
+			s.stdin, s.stdout = tt.in, tt.out
+			var tty bool
+			d.exec = func(_ string, _ []string, stdio environ.Stdio) int {
+				tty = stdio.TTY
+				return 0
+			}
+			if err := execCmd("", "app", "sh").run(context.Background(),
+				s); err != nil {
+				t.Fatal(err)
+			}
+			if tty != tt.tty {
+				t.Errorf("TTY = %v, want %v", tty, tt.tty)
+			}
+		})
+	}
+}
+
+func TestExec_Errors(t *testing.T) {
+	foreign := &compose.ForeignError{ID: "orders-api", Dir: "/elsewhere"}
+	notRunning := fmt.Errorf("app of the stand orders-api is %w",
+		environ.ErrNotRunning)
+	tests := []struct {
+		name     string
+		cmd      *execCommand
+		services []environ.Service
+		errs     map[string]error
+		want     string
+		calls    []string
+	}{
+		{name: "bad name", cmd: execCmd("B", "app", "true"),
+			want: `--name "B"`},
+		{
+			name: "not up", cmd: execCmd("b", "app", "true"),
+			want: "the stand orders-api_b is not up: stend up --name b " +
+				"starts it",
+			calls: []string{"Services orders-api_b"},
+		},
+		{
+			name: "no such service", cmd: execCmd("", "db", "true"),
+			services: upServices,
+			want: "db of the stand orders-api has no container: stend up " +
+				"starts it",
+			calls: []string{"Services orders-api"},
+		},
+		{
+			name: "service exited", cmd: execCmd("", "app", "true"),
+			services: exited(upServices, "app"),
+			want: "app of the stand orders-api is exited (1): stend up " +
+				"starts it again",
+			calls: []string{"Services orders-api"},
+		},
+		{
+			name: "another checkout", cmd: execCmd("", "app", "true"),
+			services: upServices,
+			errs:     map[string]error{"Services": foreign},
+			want:     "the stand orders-api belongs to /elsewhere",
+			calls:    []string{"Services orders-api"},
+		},
+		{
+			name: "stopped meanwhile", cmd: execCmd("", "app", "true"),
+			services: upServices,
+			errs:     map[string]error{"Exec": notRunning},
+			want:     "app of the stand orders-api is not running",
+			calls: []string{"Services orders-api",
+				"Exec orders-api app true"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, _, _ := standCmdStands(t, tt.services)
+			d.errs = tt.errs
+			err := tt.cmd.run(context.Background(), s)
+			var code exitCode
+			if errors.As(err, &code) {
+				t.Fatalf("err = exit code %d, want an error", code)
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if !slices.Equal(d.calls, tt.calls) {
+				t.Errorf("calls %q, want %q", d.calls, tt.calls)
+			}
+		})
+	}
+}
+
+// openCmd returns stend open of what, in the copy name.
+func openCmd(name, what string) *openCommand {
+	c := &openCommand{Name: name}
+	c.Args.What = what
+	return c
+}
+
+// fakeBrowser records the URLs stend opens, in place of a browser.
+type fakeBrowser struct {
+	urls []string
+	err  error
+}
+
+func (b *fakeBrowser) open(url string) error {
+	b.urls = append(b.urls, url)
+	return b.err
+}
+
+func TestOpen(t *testing.T) {
+	tests := []struct {
+		name  string
+		cmd   *openCommand
+		url   string // the root of the project is {root}
+		calls []string
+	}{
+		{"UI", openCmd("", ""), "http://127.0.0.1:49153",
+			[]string{"Services orders-api"}},
+		{"application", openCmd("", "app"), "http://127.0.0.1:49154",
+			[]string{"Services orders-api"}},
+		{"UI of a copy", openCmd("b", ""), "http://127.0.0.1:49153",
+			[]string{"Services orders-api_b"}},
+		{"report", openCmd("", "report"),
+			"file://{root}/.stend/state/report/index.html", nil},
+		{"coverage", openCmd("", "coverage"),
+			"file://{root}/.stend/state/report/coverage/index.html", nil},
+		{"report of a copy", openCmd("b", "report"),
+			"file://{root}/.stend/state/envs/b/report/index.html", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, root, out := standCmdStands(t, upServices)
+			writeProject(t, root, map[string]string{
+				".stend/state/report/index.html":            "",
+				".stend/state/report/coverage/index.html":   "",
+				".stend/state/envs/b/report/index.html":     "",
+				".stend/state/envs/b/report/coverage/.keep": "",
+			})
+			b := &fakeBrowser{}
+			s.browse = b.open
+			if err := tt.cmd.run(context.Background(), s); err != nil {
+				t.Fatal(err)
+			}
+			url := strings.ReplaceAll(tt.url, "{root}", root)
+			if !slices.Equal(b.urls, []string{url}) {
+				t.Errorf("opened %q, want %q", b.urls, url)
+			}
+			if want := "Opening " + url + "\n"; out.String() != want {
+				t.Errorf("output %q, want %q", out, want)
+			}
+			if !slices.Equal(d.calls, tt.calls) {
+				t.Errorf("calls %q, want %q", d.calls, tt.calls)
+			}
+		})
+	}
+}
+
+// TestOpen_Restarted looks the address up when open is called: the port
+// of a container that started again is another one.
+func TestOpen_Restarted(t *testing.T) {
+	s, d, _, _ := standCmdStands(t, upServices)
+	b := &fakeBrowser{}
+	s.browse = b.open
+	ctx := context.Background()
+	if err := openCmd("", "").run(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	restarted := slices.Clone(upServices)
+	restarted[2].Ports = []environ.Port{
+		{Target: 8081, Protocol: "tcp", Addr: "127.0.0.1:49999"}}
+	d.services["orders-api"] = restarted
+	if err := openCmd("", "").run(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"http://127.0.0.1:49153", "http://127.0.0.1:49999"}
+	if !slices.Equal(b.urls, want) {
+		t.Errorf("opened %q, want %q", b.urls, want)
+	}
+}
+
+func TestOpen_Errors(t *testing.T) {
+	boom := errors.New("boom")
+	noPort := slices.Clone(upServices)
+	noPort[0].Ports = nil
+	tests := []struct {
+		name     string
+		cmd      *openCommand
+		services []environ.Service
+		browse   error
+		want     string
+		calls    []string
+		opened   bool
+	}{
+		{name: "what", cmd: openCmd("", "ui"),
+			want: "open ui: want app, report or coverage, or nothing for " +
+				"the UI"},
+		{name: "bad name", cmd: openCmd("B", ""), want: `--name "B"`},
+		{
+			name: "not up", cmd: openCmd("", ""),
+			want:  "the stand orders-api is not up: stend up starts it",
+			calls: []string{"Services orders-api"},
+		},
+		{
+			name: "sidecar exited", cmd: openCmd("", ""),
+			services: exited(upServices, "stend"),
+			want: "stend of the stand orders-api is exited (1): stend up " +
+				"starts it again",
+			calls: []string{"Services orders-api"},
+		},
+		{
+			name: "port not published", cmd: openCmd("", "app"),
+			services: noPort,
+			want: "the port 8080 of app of the stand orders-api is not " +
+				"published on this machine: publish it in the compose files",
+			calls: []string{"Services orders-api"},
+		},
+		{
+			name: "no report", cmd: openCmd("b", "report"),
+			want: "the report of the stand orders-api_b is not there: " +
+				"{root}/.stend/state/envs/b/report/index.html (stend suite " +
+				"--report --name b writes it)",
+		},
+		{
+			name: "no coverage report", cmd: openCmd("", "coverage"),
+			want: "the coverage report of the stand orders-api is not " +
+				"there: {root}/.stend/state/report/coverage/index.html " +
+				"(stend suite writes it when the manifest has coverage)",
+		},
+		{
+			name: "no browser", cmd: openCmd("", ""), services: upServices,
+			browse: boom, want: "boom", opened: true,
+			calls: []string{"Services orders-api"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, root, _ := standCmdStands(t, tt.services)
+			b := &fakeBrowser{err: tt.browse}
+			s.browse = b.open
+			err := tt.cmd.run(context.Background(), s)
+			want := strings.ReplaceAll(tt.want, "{root}", root)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if !slices.Equal(d.calls, tt.calls) {
+				t.Errorf("calls %q, want %q", d.calls, tt.calls)
+			}
+			if opened := len(b.urls) > 0; opened != tt.opened {
+				t.Errorf("opened %q", b.urls)
+			}
+		})
+	}
+}
+
+func TestIsTerminal(t *testing.T) {
+	dev, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dev.Close()
+	file, err := os.Create(filepath.Join(t.TempDir(), "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var none *os.File
+	tests := []struct {
+		name string
+		v    any
+		want bool
+	}{
+		{"nil", nil, false},
+		{"nil file", none, false},
+		{"buffer", &bytes.Buffer{}, false},
+		{"regular file", file, false},
+		{"character device", dev, true},
+	}
+	for _, tt := range tests {
+		if got := isTerminal(tt.v); got != tt.want {
+			t.Errorf("%s: isTerminal = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestNoMore(t *testing.T) {
+	if err := noMore("logs", nil); err != nil {
+		t.Errorf("no arguments: %v", err)
+	}
+	err := noMore("open", []string{"app", "report"})
+	if err == nil || err.Error() != "open: too many arguments: app report" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// commander is a command that ends with err.
+type commander struct{ err error }
+
+func (c commander) Execute([]string) error { return c.err }
+
+// TestCommandHandler keeps the exit code of a program in code, and passes
+// every other error on to be printed.
+func TestCommandHandler(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name string
+		err  error
+		want error
+		code exitCode
+	}{
+		{name: "success"},
+		{name: "error", err: boom, want: boom},
+		{name: "exit code", err: exitCode(3), code: 3},
+		{name: "wrapped exit code", err: fmt.Errorf("exec: %w", exitCode(127)),
+			code: 127},
+	}
+	for _, tt := range tests {
+		var code exitCode
+		handler := commandHandler(&code)
+		if err := handler(commander{tt.err}, nil); !errors.Is(err, tt.want) ||
+			(tt.want == nil) != (err == nil) {
+			t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
+		}
+		if code != tt.code {
+			t.Errorf("%s: code = %d, want %d", tt.name, code, tt.code)
+		}
+	}
+	if got := exitCode(2).Error(); got != "exit status 2" {
+		t.Errorf("Error() = %q", got)
+	}
+}

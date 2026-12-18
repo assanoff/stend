@@ -38,17 +38,32 @@ func (c *reportOpenCmd) Execute(_ []string) error {
 
 // openInBrowser opens the path with the OS default application (open/xdg-open).
 func openInBrowser(path string) error {
-	var opener string
-	switch runtime.GOOS {
-	case "darwin":
-		opener = "open"
-	case "windows":
-		opener = "explorer"
-	default:
-		opener = "xdg-open"
-	}
+	opener := browser()
 	if _, err := exec.LookPath(opener); err != nil {
 		return fmt.Errorf("%q not found for opening the report; open it manually: file://%s", opener, path)
 	}
 	return exec.Command(opener, path).Start()
+}
+
+// openURL opens url, http:// or file://, with the default application of
+// the system.
+func openURL(url string) error {
+	opener := browser()
+	if _, err := exec.LookPath(opener); err != nil {
+		return fmt.Errorf("%q not found for opening %s: open it by hand",
+			opener, url)
+	}
+	return exec.Command(opener, url).Start()
+}
+
+// browser returns the program that opens a file or a URL with the default
+// application of the system.
+func browser() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "open"
+	case "windows":
+		return "explorer"
+	}
+	return "xdg-open"
 }

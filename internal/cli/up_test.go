@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -86,9 +88,25 @@ func (d *fakeDriver) Exec(_ context.Context, env *environ.Env, service string,
 	return 0, nil
 }
 
+// Logs records the service, "follow" and "tail=N", and writes a line of the
+// log of the service, of app for all services.
 func (d *fakeDriver) Logs(_ context.Context, env *environ.Env, service string,
-	_ io.Writer, _ environ.LogsOptions) error {
-	return d.record("Logs", env, service)
+	w io.Writer, opts environ.LogsOptions) error {
+	var args []string
+	if service != "" {
+		args = append(args, service)
+	}
+	if opts.Follow {
+		args = append(args, "follow")
+	}
+	if opts.Tail > 0 {
+		args = append(args, fmt.Sprintf("tail=%d", opts.Tail))
+	}
+	if err := d.record("Logs", env, args...); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(w, "%s-1  | ready\n", cmp.Or(service, "app"))
+	return err
 }
 
 func (d *fakeDriver) Addr(_ context.Context, env *environ.Env, service string,
@@ -920,6 +938,9 @@ func TestNewStands(t *testing.T) {
 	}
 	if s.stdout != os.Stdout || s.stderr != os.Stderr || s.build == nil {
 		t.Error("stands do not write to stdout and stderr, or cannot build")
+	}
+	if s.stdin != os.Stdin || s.browse != nil {
+		t.Error("stands do not read stdin, or do not open a real browser")
 	}
 }
 

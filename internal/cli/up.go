@@ -79,7 +79,10 @@ type stands struct {
 	// build runs build.run of a stand on this machine.
 	build func(ctx context.Context, env *environ.Env) error
 	// cover builds the coverage report of a stand; nil is coverage.Build.
-	cover  func(coverage.Options) (coverage.Summary, error)
+	cover func(coverage.Options) (coverage.Summary, error)
+	// browse opens a URL in a browser; nil is openURL.
+	browse func(url string) error
+	stdin  io.Reader // the answers to questions, the input of exec
 	stdout io.Writer // what the command shows
 	stderr io.Writer // notes; the progress of the driver goes there too
 }
@@ -116,6 +119,7 @@ func newStands() (*stands, error) {
 		driver:  &compose.Driver{Version: v, Progress: os.Stderr},
 		version: v,
 		build:   hostBuild(os.Stderr),
+		stdin:   os.Stdin,
 		stdout:  os.Stdout,
 		stderr:  os.Stderr,
 	}, nil
@@ -178,18 +182,10 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 // run stops and removes the stand; with -v also its volumes and its state
 // directory. A stand that is not here is not an error.
 func (c *downCommand) run(ctx context.Context, s *stands) error {
-	if c.Name != "" {
-		if err := environ.CheckName(c.Name); err != nil {
-			return err
-		}
-	}
-	m, vars, err := s.project()
+	env, err := s.find(c.Name)
 	if err != nil {
 		return err
 	}
-	env := s.stand(m, vars, c.Name)
-	// down builds nothing: sources that cannot be found are left out
-	env.Source, _ = s.source(m, "")
 	up, err := s.exists(ctx, env)
 	if err != nil {
 		return err
@@ -363,6 +359,24 @@ func (s *stands) lookup(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// find returns the stand name of the project of the working directory, to
+// work on a stand that may be up: its sources only when they are found,
+// since nothing is built.
+func (s *stands) find(name string) (*environ.Env, error) {
+	if name != "" {
+		if err := environ.CheckName(name); err != nil {
+			return nil, err
+		}
+	}
+	m, vars, err := s.project()
+	if err != nil {
+		return nil, err
+	}
+	env := s.stand(m, vars, name)
+	env.Source, _ = s.source(m, "")
+	return env, nil
 }
 
 // stand returns the stand name of the project m; "" is the default stand.

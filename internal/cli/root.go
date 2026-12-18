@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 
 	skconfig "github.com/assanoff/skit/config"
 	"github.com/jessevdk/go-flags"
@@ -36,6 +37,10 @@ type Opts struct {
 	Up       upCommand       `command:"up"       description:"build and start the stand of the project (.stend/stend.yaml), wait for its health and print its addresses"`
 	Down     downCommand     `command:"down"     description:"stop and remove the stand of the project"`
 	PS       psCommand       `command:"ps"       description:"list the stands of the project with their addresses; in a workspace root, of all its projects"`
+	Logs     logsCommand     `command:"logs"     description:"print the log of the stand of the project, of all its services or of one"`
+	Exec     execCommand     `command:"exec"     description:"run a command in a service of the stand of the project, stend exec SERVICE -- CMD [ARG...], and exit with its exit code"`
+	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
+	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
 }
 
 // startEnviron is the environment stend was started with, before it loaded
@@ -46,8 +51,8 @@ var startEnviron []string
 // Execute changes to the directory of -C, loads .env, parses flags/env and
 // runs the selected subcommand (the skit config parser calls Execute of the
 // active command). The process exits here: --help → 0, a parse or command
-// error → 1. go-flags prints the errors of the parse and of the command
-// itself.
+// error → 1, a command that ends with an exitCode → that code. go-flags
+// prints the errors of the parse and of the command itself.
 func Execute() {
 	startEnviron = os.Environ()
 	err := chdir(os.Args[1:])
@@ -59,11 +64,37 @@ func Execute() {
 		os.Exit(1)
 	}
 	var opts Opts
-	if _, err := skconfig.NewParser(&opts).Parse(); err != nil {
+	var code exitCode
+	p := skconfig.NewParser(&opts)
+	p.CommandHandler = commandHandler(&code)
+	if _, err := p.Parse(); err != nil {
 		if skconfig.IsHelp(err) {
 			os.Exit(0)
 		}
 		os.Exit(1)
+	}
+	if code != 0 {
+		os.Exit(int(code))
+	}
+}
+
+// exitCode is the exit code of a program a command ran for the user, such
+// as the one of stend exec: stend exits with it and prints nothing more.
+type exitCode int
+
+func (e exitCode) Error() string {
+	return "exit status " + strconv.Itoa(int(e))
+}
+
+// commandHandler runs a command; an exitCode it ends with goes into code
+// instead of being an error to print.
+func commandHandler(code *exitCode) func(flags.Commander, []string) error {
+	return func(cmd flags.Commander, args []string) error {
+		err := cmd.Execute(args)
+		if errors.As(err, code) {
+			return nil
+		}
+		return err
 	}
 }
 

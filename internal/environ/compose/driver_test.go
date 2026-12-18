@@ -953,13 +953,14 @@ func TestDriver_StopStart(t *testing.T) {
 }
 
 // TestDriver_NoService checks that the methods of one service do not take
-// all of them: compose stop without a service stops every service.
+// all of them: compose stop without a service stops every service. A name
+// that starts with a hyphen would be an option of compose.
 func TestDriver_NoService(t *testing.T) {
 	env := driverStand(t.TempDir())
 	s := &script{}
 	d := &Driver{Runner: s.run}
 	ctx := context.Background()
-	for _, service := range []string{"", "a b", "../app"} {
+	for _, service := range []string{"", "a b", "../app", "--follow", "-T"} {
 		errs := []error{
 			d.Stop(ctx, env, service),
 			d.Start(ctx, env, service),
@@ -967,6 +968,10 @@ func TestDriver_NoService(t *testing.T) {
 		}
 		_, err := d.Exec(ctx, env, service, []string{"true"}, environ.Stdio{})
 		errs = append(errs, err)
+		if service != "" { // the log of all services
+			errs = append(errs, d.Logs(ctx, env, service, io.Discard,
+				environ.LogsOptions{}))
+		}
 		for i, err := range errs {
 			if err == nil || !strings.Contains(err.Error(), "service") {
 				t.Errorf("method %d, service %q: err = %v", i, service, err)
