@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -115,7 +114,7 @@ func (k *checker) manifest() check {
 		files = append(files, m.Path(f))
 	}
 	for i, f := range files {
-		files[i] = relPath(m.Paths.Root, f)
+		files[i] = m.Paths.Rel(f)
 	}
 	r.found = fmt.Sprintf("%s in %s, from %s", m.Project, m.Paths.Root,
 		strings.Join(files, ", "))
@@ -320,7 +319,7 @@ func (w *configWalk) walk(v reflect.Value, key string, whole, secret bool) {
 			f := t.Field(i)
 			name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
 			if f.IsExported() && name != "" && name != "-" {
-				w.walk(v.Field(i), subKey(key, name), whole, false)
+				w.walk(v.Field(i), manifest.JoinKey(key, name), whole, false)
 			}
 		}
 	case reflect.Map:
@@ -351,21 +350,13 @@ func (w *configWalk) walk(v reflect.Value, key string, whole, secret bool) {
 	}
 }
 
-// subKey appends the key name to the key path key.
-func subKey(key, name string) string {
-	if key == "" {
-		return name
-	}
-	return key + "." + name
-}
-
 // originText shows where a value of m comes from: file:line, relative to the
 // project directory, or "default".
 func originText(m *manifest.Manifest, o manifest.Origin) string {
 	if o.File == "" {
 		return "default"
 	}
-	return relPath(m.Paths.Root, o.File) + ":" + strconv.Itoa(o.Line)
+	return m.Paths.Rel(o.File) + ":" + strconv.Itoa(o.Line)
 }
 
 // configValue shows a value: a string as it is, unless it is empty, starts
@@ -390,13 +381,4 @@ func configValue(v reflect.Value, secret bool) string {
 		return strconv.FormatBool(v.Bool())
 	}
 	return fmt.Sprint(v.Interface())
-}
-
-// relPath returns path relative to the directory dir, or path when it
-// cannot be.
-func relPath(dir, path string) string {
-	if rel, err := filepath.Rel(dir, path); err == nil {
-		return rel
-	}
-	return path
 }

@@ -70,7 +70,7 @@ func (b *Builder) Build(ctx context.Context, env *Env) error {
 		}
 		if err != nil {
 			return m.Problem(fmt.Sprintf("build.run[%d]", i), "%s: %v",
-				shown(line), err)
+				Shown(line), err)
 		}
 	}
 	return nil
@@ -173,9 +173,10 @@ func (b *Builder) run(ctx context.Context, dir string, env []string,
 	return err
 }
 
-// shown returns a command of build.run as errors show it: its first line,
-// followed by ... when more lines follow.
-func shown(line string) string {
+// Shown returns a command of the manifest, of build.run or of
+// reset.remigrate, as messages show it: its first line, followed by ...
+// when more lines follow.
+func Shown(line string) string {
 	first, rest, _ := strings.Cut(strings.TrimSpace(line), "\n")
 	if strings.TrimSpace(rest) != "" {
 		return first + " ..."

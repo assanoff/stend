@@ -3,9 +3,11 @@ package cli
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -446,7 +448,7 @@ func TestSuite_Stands(t *testing.T) {
 				tb.open(t, "")
 
 				err := (&suiteCommand{clientOpts: clientOpts{URL: tb.url}}).
-					run(tb.tg)
+					run(context.Background(), tb.tg)
 
 				if tt.failed == 0 && err != nil {
 					t.Fatal(err)
@@ -541,7 +543,7 @@ func TestSuite_FailingReset(t *testing.T) {
 				tb.open(t, "")
 
 				err := (&suiteCommand{clientOpts: clientOpts{URL: tb.url}}).
-					run(tb.tg)
+					run(context.Background(), tb.tg)
 
 				if want := tt.want[bed.name]; err == nil ||
 					err.Error() != want {
@@ -645,7 +647,7 @@ func TestSuite_NotUp(t *testing.T) {
 			}
 			tb.open(t, tt.cmdName)
 
-			err := (&suiteCommand{Name: tt.cmdName}).run(tb.tg)
+			err := (&suiteCommand{Name: tt.cmdName}).run(context.Background(), tb.tg)
 
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
@@ -711,7 +713,7 @@ func TestSuite_NoRemigrate(t *testing.T) {
 			tb := manifestBed(t, root, ev, srv)
 			tb.open(t, "")
 
-			err := (&suiteCommand{}).run(tb.tg)
+			err := (&suiteCommand{}).run(context.Background(), tb.tg)
 
 			if tt.want == "" {
 				if err != nil {
@@ -781,7 +783,7 @@ vars: { host: "app:8080", a_first: "1" }
 	}
 	tb.open(t, "b")
 
-	err := (&suiteCommand{Report: true}).run(tb.tg)
+	err := (&suiteCommand{Report: true}).run(context.Background(), tb.tg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,11 +830,131 @@ func TestSuite_AppEnvFails(t *testing.T) {
 	tb.d.errs = map[string]error{"Restart": errors.New("app is unhealthy")}
 	tb.open(t, "")
 
-	err := (&suiteCommand{}).run(tb.tg)
+	err := (&suiteCommand{}).run(context.Background(), tb.tg)
 
 	want := "app-env-set [FLAG=on] (01.e): app is unhealthy"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %s", err, want)
+	}
+}
+
+// TestSuite_Interrupted: Ctrl-C during a file of a stand with coverage
+// stops hurl in the sidecar and the run: the files after it do not run,
+// coverage is skipped, and the run's directory in the sidecar is removed.
+func TestSuite_Interrupted(t *testing.T) {
+	ev := newEvents(t)
+	srv := newSidecar(t, ev, http.StatusOK)
+	root := t.TempDir()
+	writeProject(t, root, map[string]string{
+		".stend/stend.yaml": minimal + "source: src\ncoverage: {}\n",
+		"src/go.mod":        "module orders-api\n",
+	})
+	writeProject(t, filepath.Join(root, ".stend", "state", "envs", "default",
+		"covdata"), map[string]string{"covmeta.1": ""})
+	writeTests(t, root, map[string]string{
+		"01.s/01.a.hurl": "", "01.s/02.b.hurl": "",
+		"01.s/suite.conf": "before = none\n"})
+	tb := manifestBed(t, root, ev, srv)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tb.d.exec = func(_ string, cmd []string, _ environ.Stdio) int {
+		if len(cmd) > 3 && cmd[3] == "hurl" {
+			cancel() // Ctrl-C while hurl runs
+		}
+		return 0
+	}
+	tb.open(t, "")
+
+	err := (&suiteCommand{}).run(ctx, tb.tg)
+
+	file := filepath.Join(root, "tests", "01.s", "01.a.hurl")
+	if want := "interrupted at " + file; err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
+	}
+	events := ev.list(t, tb.tg.root)
+	if len(events) == 0 || events[0] != "hurl tests/01.s/01.a.hurl" ||
+		slices.Contains(events, "hurl tests/01.s/02.b.hurl") ||
+		slices.Contains(events, "stop app") {
+		t.Errorf("events %q: want the first file alone, no coverage", events)
+	}
+	var stopped bool
+	for _, c := range tb.d.calls {
+		stopped = stopped || strings.Contains(c, ".stop")
+	}
+	if !stopped {
+		t.Errorf("calls %q: want the stop of hurl", tb.d.calls)
+	}
+	last := tb.d.calls[len(tb.d.calls)-1]
+	if !strings.HasPrefix(last, "Exec stend-orders-api stend rm -rf /tmp/") {
+		t.Errorf("last call %q: want the run's directory removed", last)
+	}
+}
+
+// TestSuite_AppEnvResetFails: an application that does not come back with
+// its own environment after a matrix stops the run.
+func TestSuite_AppEnvResetFails(t *testing.T) {
+	ev := newEvents(t)
+	srv := newSidecar(t, ev, http.StatusOK)
+	root := t.TempDir()
+	writeTests(t, root, map[string]string{
+		"01.e/01.a.hurl":  "",
+		"01.e/suite.conf": "before = none\nenv = FLAG\n[matrix]\nFLAG = on\n",
+		"02.n/01.a.hurl":  "",
+		"02.n/suite.conf": "before = none\n",
+	})
+	tb := manifestBed(t, root, ev, srv)
+	events := tb.d.hook
+	tb.d.hook = func(method string, args []string) {
+		events(method, args)
+		if method == "Restart" && slices.Equal(args, []string{"app"}) {
+			tb.d.errs = map[string]error{"Restart": errors.New("app is " +
+				"unhealthy")}
+		}
+	}
+	tb.open(t, "")
+
+	err := (&suiteCommand{}).run(context.Background(), tb.tg)
+
+	want := "app-env-reset (01.e): app is unhealthy"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
+	}
+	wantEvents := []string{"app-env FLAG=on", "hurl tests/01.e/01.a.hurl",
+		"app-env reset"}
+	if got := ev.list(t, tb.tg.root); !slices.Equal(got, wantEvents) {
+		t.Errorf("events %q, want %q: no suite after the failure", got,
+			wantEvents)
+	}
+}
+
+// TestSuite_CloseFails: a sidecar that cannot remove the run's directory
+// gets a warning; the result of the run stands.
+func TestSuite_CloseFails(t *testing.T) {
+	ev := newEvents(t)
+	srv := newSidecar(t, ev, http.StatusOK)
+	root := t.TempDir()
+	writeTests(t, root, map[string]string{
+		"01.s/01.a.hurl": "", "01.s/suite.conf": "before = none\n"})
+	tb := manifestBed(t, root, ev, srv)
+	tb.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+		if cmd[0] == "rm" {
+			_, _ = io.WriteString(s.Stderr, "rm: read-only file system\n")
+			return 1
+		}
+		return 0
+	}
+	tb.open(t, "")
+
+	if err := (&suiteCommand{}).run(context.Background(),
+		tb.tg); err != nil {
+		t.Fatal(err)
+	}
+	if want := "[WARN] "; !strings.Contains(tb.err.String(), want) ||
+		!strings.Contains(tb.err.String(), "read-only file system") {
+		t.Errorf("stderr:\n%s\nwant a warning of the failed rm", tb.err)
+	}
+	if !strings.Contains(tb.out.String(), "SUITE: passed=1 failed=0") {
+		t.Errorf("stdout:\n%s", tb.out)
 	}
 }
 
@@ -895,6 +1017,14 @@ func TestSuite_Coverage(t *testing.T) {
 				"sources.orders-api in config.yaml of stend's home\n",
 		},
 		{
+			name:     "sources not found",
+			manifest: "source: nowhere\ncoverage: {}\n", meta: true,
+			events: []string{"hurl tests/01.s/01.a.hurl"},
+			errOut: "[WARN] coverage: the report needs the sources of the " +
+				"application: .stend/stend.yaml:3: source: %s/nowhere: no " +
+				"such directory\n",
+		},
+		{
 			name:     "stop fails",
 			manifest: "source: src\ncoverage: {}\n", meta: true,
 			errs:   map[string]error{"Stop": boom},
@@ -949,7 +1079,7 @@ func TestSuite_Coverage(t *testing.T) {
 			}
 			tb.open(t, "")
 
-			err := (&suiteCommand{}).run(tb.tg)
+			err := (&suiteCommand{}).run(context.Background(), tb.tg)
 
 			if !tt.bad && err != nil {
 				t.Fatal(err)
@@ -1066,6 +1196,48 @@ func TestRun_Manifest(t *testing.T) {
 	want1 := "the stand stend-orders-api_b is not up: stend up --name b starts it"
 	if err == nil || err.Error() != want1 {
 		t.Errorf("err = %v, want %s", err, want1)
+	}
+}
+
+// TestRun_ManifestErrors: a file hurl in the sidecar cannot run, outside
+// the directories it mounts or with the sidecar stopped, is an error of
+// that file, counted as failed; the run goes on.
+func TestRun_ManifestErrors(t *testing.T) {
+	ev := newEvents(t)
+	srv := newSidecar(t, ev, http.StatusOK)
+	root := t.TempDir()
+	writeProject(t, root, map[string]string{
+		".stend/stend.yaml":        minimal + "dir: e2e\n",
+		"e2e/tests/01.s/01.a.hurl": "",
+		"e2e/env/x.hurl":           "",
+	})
+	tb := manifestBed(t, root, ev, srv)
+	tb.open(t, "")
+
+	cmd := &runCommand{}
+	cmd.Args.Path = filepath.Join(root, "e2e", "env", "x.hurl")
+	err := cmd.run(tb.tg)
+	if err == nil || err.Error() != "1/1 runs failed" {
+		t.Errorf("err = %v, want 1/1 runs failed", err)
+	}
+	want := "[ERROR] " + cmd.Args.Path + " is not in tests/, mocks/ or " +
+		"scenarios/ of " + filepath.Join(root, "e2e")
+	if !strings.Contains(tb.err.String(), want) {
+		t.Errorf("stderr:\n%s\nwant %q", tb.err, want)
+	}
+
+	// the sidecar stops during the run
+	tb.err.Reset()
+	tb.d.errs = map[string]error{"Exec": fmt.Errorf("stend of the stand "+
+		"stend-orders-api is %w", environ.ErrNotRunning)}
+	cmd.Args.Path = "01.s"
+	err = cmd.run(tb.tg)
+	if err == nil || err.Error() != "1/1 runs failed" {
+		t.Errorf("err = %v, want 1/1 runs failed", err)
+	}
+	want = "[ERROR] stend of the stand stend-orders-api is not running"
+	if !strings.Contains(tb.err.String(), want) {
+		t.Errorf("stderr:\n%s\nwant %q", tb.err, want)
 	}
 }
 
@@ -1414,18 +1586,6 @@ func TestRemigrates(t *testing.T) {
 	} {
 		if got := remigrates(spec); got != want {
 			t.Errorf("remigrates(%q) = %v, want %v", spec, got, want)
-		}
-	}
-}
-
-func TestShown(t *testing.T) {
-	for cmd, want := range map[string]string{
-		"migrate reset":            "migrate reset",
-		"  migrate down\nup\n":     "migrate down ...",
-		"set -x\n  migrate reset ": "set -x ...",
-	} {
-		if got := shown(cmd); got != want {
-			t.Errorf("shown(%q) = %q, want %q", cmd, got, want)
 		}
 	}
 }

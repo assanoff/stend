@@ -33,11 +33,16 @@ func (c *suiteCommand) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	return c.run(t)
+	// Ctrl-C or SIGTERM stops the run between files and kills the hurl in
+	// flight; the run then ends aborted on the stend page.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt,
+		syscall.SIGTERM)
+	defer stop()
+	return c.run(ctx, t)
 }
 
-// run runs the suites of the target t.
-func (c *suiteCommand) run(t *target) error {
+// run runs the suites of the target t until ctx ends.
+func (c *suiteCommand) run(ctx context.Context, t *target) error {
 	root := t.root
 	col, err := hurl.Discover(root)
 	if err != nil {
@@ -54,11 +59,6 @@ func (c *suiteCommand) run(t *target) error {
 	if err := t.checkResets(col.Suites); err != nil {
 		return err
 	}
-
-	// Ctrl-C or SIGTERM stops the run between files and kills the hurl in flight;
-	// the run then ends aborted on the stend page.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Without a manifest the stend is at --url; with one it is the sidecar.
 	var st stand = makeStand{root: root, base: c.base()}

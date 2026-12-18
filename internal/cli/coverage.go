@@ -105,5 +105,5 @@ func (c *coverageOpenCmd) Execute(_ []string) error {
 		return err
 	}
 	fmt.Printf("[REPORT] Opening file://%s\n", abs)
-	return openInBrowser(abs)
+	return openURL("file://" + abs)
 }

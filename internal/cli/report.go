@@ -33,16 +33,7 @@ func (c *reportOpenCmd) Execute(_ []string) error {
 		return fmt.Errorf("report not found: %s (run `stend suite --report` first)", abs)
 	}
 	fmt.Printf("[REPORT] Opening file://%s\n", abs)
-	return openInBrowser(abs)
-}
-
-// openInBrowser opens the path with the OS default application (open/xdg-open).
-func openInBrowser(path string) error {
-	opener := browser()
-	if _, err := exec.LookPath(opener); err != nil {
-		return fmt.Errorf("%q not found for opening the report; open it manually: file://%s", opener, path)
-	}
-	return exec.Command(opener, path).Start()
+	return openURL("file://" + abs)
 }
 
 // openURL opens url, http:// or file://, with the default application of

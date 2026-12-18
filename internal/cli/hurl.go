@@ -7,6 +7,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -22,8 +23,10 @@ type makeStand struct {
 	base string
 }
 
-func (s makeStand) reset(_ context.Context, spec string) error {
-	return applyReset(s.root, s.base, spec)
+func (s makeStand) reset(ctx context.Context, spec string) error {
+	return reset(ctx, s.base, spec, os.Stderr, func() error {
+		return runMake(s.root, "remigrate")
+	})
 }
 
 func (s makeStand) appEnv(_ context.Context, vars []string) error {
@@ -37,23 +40,20 @@ func (makeStand) options(opts hurl.Options) hurl.Options {
 	return opts
 }
 
-// applyReset resets the DB before or between suites. truncate/truncate-restart
-// go straight to the querier (hurl.ResetViaQuerier, no make→curl hop);
-// remigrate needs the stack's migration orchestration → goes through make.
-// base is the base URL of the running stend (for the querier request).
-func applyReset(root, base, spec string) error {
-	handled, err := hurl.ResetViaQuerier(context.Background(), base, spec)
-	if err != nil {
+// reset resets the DB before or between suites by spec: "", none and the
+// truncates go to the querier of the stend at base; remigrate, and an
+// unknown spec after a warning on w, run remigrate.
+func reset(ctx context.Context, base, spec string, w io.Writer,
+	remigrate func() error) error {
+	handled, err := hurl.ResetViaQuerier(ctx, base, spec)
+	if err != nil || handled {
 		return err
 	}
-	if handled {
-		return nil // "" / "none" / truncate* — done (or nothing to do).
-	}
-	// Non-querier strategies: remigrate (and anything unknown, with a warning).
 	if spec != "remigrate" {
-		fmt.Fprintf(os.Stderr, "[WARN] suite.conf: unknown strategy %q → remigrate\n", spec)
+		fmt.Fprintf(w, "[WARN] suite.conf: unknown strategy %q → "+
+			"remigrate\n", spec)
 	}
-	return runMake(root, "remigrate")
+	return remigrate()
 }
 
 // runMake runs `make -C <root> <args…>`, streaming its output.

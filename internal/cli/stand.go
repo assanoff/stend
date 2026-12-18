@@ -323,15 +323,9 @@ type manifestStand struct {
 }
 
 func (s *manifestStand) reset(ctx context.Context, spec string) error {
-	handled, err := hurl.ResetViaQuerier(ctx, s.base, spec)
-	if err != nil || handled {
-		return err
-	}
-	if spec != "remigrate" {
-		fmt.Fprintf(s.stderr, "[WARN] suite.conf: unknown strategy %q → "+
-			"remigrate\n", spec)
-	}
-	return s.remigrate(ctx)
+	return reset(ctx, s.base, spec, s.stderr, func() error {
+		return s.remigrate(ctx)
+	})
 }
 
 // remigrate runs the commands of reset.remigrate, each in its service, and
@@ -343,7 +337,7 @@ func (s *manifestStand) remigrate(ctx context.Context) error {
 			"recreate the database")
 	}
 	for i, step := range m.Reset.Remigrate {
-		fmt.Fprintf(s.stderr, "[INFO] remigrate: %s in %s\n", shown(step.Run),
+		fmt.Fprintf(s.stderr, "[INFO] remigrate: %s in %s\n", environ.Shown(step.Run),
 			step.Service)
 		code, err := s.driver.Exec(ctx, s.env, step.Service,
 			[]string{"sh", "-e", "-c", step.Run},
@@ -353,19 +347,10 @@ func (s *manifestStand) remigrate(ctx context.Context) error {
 		}
 		if err != nil {
 			return m.Problem(fmt.Sprintf("reset.remigrate[%d]", i),
-				"%s in %s: %v", shown(step.Run), step.Service, err)
+				"%s in %s: %v", environ.Shown(step.Run), step.Service, err)
 		}
 	}
 	return nil
-}
-
-// shown returns the first line of the command cmd, marked when it has more.
-func shown(cmd string) string {
-	cmd = strings.TrimSpace(cmd)
-	if first, _, ok := strings.Cut(cmd, "\n"); ok {
-		return strings.TrimSpace(first) + " ..."
-	}
-	return cmd
 }
 
 func (s *manifestStand) appEnv(ctx context.Context, vars []string) error {

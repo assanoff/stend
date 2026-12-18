@@ -487,10 +487,12 @@ func TestShown(t *testing.T) {
 		"go build ./...":                  "go build ./...",
 		"  go generate ./...\n":           "go generate ./...",
 		"go generate ./...\ngo build .\n": "go generate ./... ...",
+		"  migrate down\nup\n":            "migrate down ...",
+		"set -x\n  migrate reset ":        "set -x ...",
 	}
 	for line, want := range tests {
-		if got := shown(line); got != want {
-			t.Errorf("shown(%q) = %q, want %q", line, got, want)
+		if got := Shown(line); got != want {
+			t.Errorf("Shown(%q) = %q, want %q", line, got, want)
 		}
 	}
 }
