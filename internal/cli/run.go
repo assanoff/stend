@@ -127,12 +127,14 @@ func (c *runCommand) run(t *target) error {
 // name → (tests/<name>/*.hurl, tests/<name>). The directory is needed to read
 // suite.conf (the matrix); for a single file it is empty (no matrix). A
 // relative path is looked up in the working directory, then, when root is
-// set, in root, the directory with tests/ of a manifest.
+// set, in root, the directory with tests/ of a manifest, and in its tests/:
+// a file there is named like a suite, 01.foo/01.a.hurl.
 func resolveHurlPath(path, root string) ([]string, string, error) {
 	files := []string{path}
 	dirs := []string{path, filepath.Join("tests", path)}
 	if root != "" && !filepath.IsAbs(path) {
-		files = append(files, filepath.Join(root, path))
+		files = append(files, filepath.Join(root, path),
+			filepath.Join(root, "tests", path))
 		dirs = append(dirs, filepath.Join(root, path),
 			filepath.Join(root, "tests", path))
 	}

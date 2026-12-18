@@ -1047,14 +1047,14 @@ func TestRun_Manifest(t *testing.T) {
 		"orders-api_b": standServices(srv.addr())}
 	tb.open(t, "b")
 	for _, path := range []string{"01.s", "tests/01.s",
-		"tests/01.s/01.a.hurl"} {
+		"tests/01.s/01.a.hurl", "01.s/01.a.hurl"} {
 		cmd := &runCommand{Report: true}
 		cmd.Args.Path = path
 		if err := cmd.run(tb.tg); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}
-	want := slices.Repeat([]string{"hurl tests/01.s/01.a.hurl host=app"}, 3)
+	want := slices.Repeat([]string{"hurl tests/01.s/01.a.hurl host=app"}, 4)
 	if got := ev.list(t, tb.tg.root); !slices.Equal(got, want) {
 		t.Errorf("events %q, want %q", got, want)
 	}
@@ -1102,6 +1102,11 @@ func TestResolveHurlPath(t *testing.T) {
 			r("tests/01.r/01.a.hurl"), r("tests/01.r/02.b.hurl")},
 			dir: r("tests/01.r")},
 		{path: "y.hurl", root: root, files: []string{r("y.hurl")}},
+		// a file named like a suite, in tests/ of root
+		{path: "01.r/02.b.hurl", root: root,
+			files: []string{r("tests/01.r/02.b.hurl")}},
+		{path: "01.r/02.b.hurl",
+			err: `no .hurl file or suite directory found: "01.r/02.b.hurl"`},
 		// the working directory comes first
 		{path: "01.c", root: root, files: []string{"tests/01.c/01.a.hurl"},
 			dir: "tests/01.c"},
