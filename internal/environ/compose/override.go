@@ -80,16 +80,22 @@ func Override(env *environ.Env, cfg *Config) ([]byte, error) {
 		add(doc, "volumes", volumes)
 	}
 
-	doc.HeadComment = "Written by stend for the stand " + project +
+	return encode(doc, project, "override file")
+}
+
+// encode returns the compose file doc of the stand id; what names the file
+// in errors.
+func encode(doc *yaml.Node, id, what string) ([]byte, error) {
+	doc.HeadComment = "Written by stend for the stand " + id +
 		" on every up: edits are lost."
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(doc); err != nil {
-		return nil, fmt.Errorf("override file: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("override file: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	return buf.Bytes(), nil
 }
@@ -111,9 +117,7 @@ func service(env *environ.Env, cfg *Config, name string) *yaml.Node {
 			add(n, "networks", aliases)
 		}
 	}
-	labels := mapping()
-	add(labels, environ.ManagedLabel, str("true"))
-	add(n, "labels", labels)
+	add(n, "labels", managed())
 
 	switch {
 	case name == m.App.Service && env.Cover:
@@ -123,15 +127,28 @@ func service(env *environ.Env, cfg *Config, name string) *yaml.Node {
 		add(n, "environment", vars)
 		add(n, "volumes", seq(bind(env.CoverDir(), dir, false)))
 	case name == m.Stend.Service:
-		mounts := seq(bind(env.ReportDir(), hostReportTarget, true))
-		if env.Cover {
-			report := filepath.Join(env.ReportDir(), "coverage")
-			mounts.Content = append(mounts.Content,
-				bind(report, coverReportTarget, true))
-		}
-		add(n, "volumes", mounts)
+		add(n, "volumes", seq(reportMounts(env)...))
 	}
 	return n
+}
+
+// reportMounts returns the mounts of the sidecar that show the reports of
+// the stand in the UI: its report directory and, with env.Cover, its
+// coverage report.
+func reportMounts(env *environ.Env) []*yaml.Node {
+	mounts := []*yaml.Node{bind(env.ReportDir(), hostReportTarget, true)}
+	if env.Cover {
+		report := filepath.Join(env.ReportDir(), "coverage")
+		mounts = append(mounts, bind(report, coverReportTarget, true))
+	}
+	return mounts
+}
+
+// managed returns the labels that mark a service of a stand.
+func managed() *yaml.Node {
+	labels := mapping()
+	add(labels, environ.ManagedLabel, str("true"))
+	return labels
 }
 
 // aliasNetworks returns the networks of the service name whose container

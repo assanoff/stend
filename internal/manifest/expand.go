@@ -63,17 +63,17 @@ func (m *Manifest) Expand(environ func(string) (string, bool)) (*Env, error) {
 		key := fmt.Sprintf("env_files[%d]", i)
 		f, err := expand(f, environ)
 		if err != nil {
-			errs = append(errs, m.problem(key, "%v", err))
+			errs = append(errs, m.Problem(key, "%v", err))
 			continue
 		}
 		m.EnvFiles[i] = f
 		data, err := os.ReadFile(m.Path(f))
 		if errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, m.problem(key, "%s: no such file", f))
+			errs = append(errs, m.Problem(key, "%s: no such file", f))
 			continue
 		}
 		if err != nil {
-			errs = append(errs, m.problem(key, "%v", err))
+			errs = append(errs, m.Problem(key, "%v", err))
 			continue
 		}
 		if err := e.parse(string(data)); err != nil {
@@ -90,7 +90,7 @@ func (m *Manifest) Expand(environ func(string) (string, bool)) (*Env, error) {
 	}
 	// checks of values that may hold ${VAR}
 	if c := m.Coverage; c != nil && !path.IsAbs(c.Dir) {
-		return nil, m.problem("coverage.dir",
+		return nil, m.Problem("coverage.dir",
 			"%q: want an absolute path in the application's container", c.Dir)
 	}
 	return e, nil
@@ -152,7 +152,7 @@ func (x *expander) walk(v reflect.Value, key string) {
 func (x *expander) expand(s, key string) (string, bool) {
 	s, err := x.env.Expand(s)
 	if err != nil {
-		x.errs = append(x.errs, x.m.problem(key, "%v", err))
+		x.errs = append(x.errs, x.m.Problem(key, "%v", err))
 		return "", false
 	}
 	return s, true

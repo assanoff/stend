@@ -455,17 +455,17 @@ func (m *Manifest) validate() error {
 	var errs []error
 	switch {
 	case m.Project == "":
-		errs = append(errs, m.problem("project", "required"))
+		errs = append(errs, m.Problem("project", "required"))
 	case !projectName.MatchString(m.Project):
-		errs = append(errs, m.problem("project",
+		errs = append(errs, m.Problem("project",
 			"%q: use lowercase letters, digits and hyphens, "+
 				"and start with a letter or a digit", m.Project))
 	}
 	if m.App.Service == "" {
-		errs = append(errs, m.problem("app.service", "required"))
+		errs = append(errs, m.Problem("app.service", "required"))
 	}
 	if m.App.Port == 0 {
-		errs = append(errs, m.problem("app.port", "required"))
+		errs = append(errs, m.Problem("app.port", "required"))
 	} else if err := m.checkPort("app.port", m.App.Port); err != nil {
 		errs = append(errs, err)
 	}
@@ -473,17 +473,17 @@ func (m *Manifest) validate() error {
 		errs = append(errs, err)
 	}
 	if m.App.Service != "" && m.Stend.Service == m.App.Service {
-		errs = append(errs, m.problem("stend.service",
+		errs = append(errs, m.Problem("stend.service",
 			"%q is also app.service: the sidecar needs a service of its own",
 			m.Stend.Service))
 	}
 	for i, s := range m.Reset.Remigrate {
 		key := fmt.Sprintf("reset.remigrate[%d]", i)
 		if s.Service == "" {
-			errs = append(errs, m.problem(key+".service", "required"))
+			errs = append(errs, m.Problem(key+".service", "required"))
 		}
 		if s.Run == "" {
-			errs = append(errs, m.problem(key+".run", "required"))
+			errs = append(errs, m.Problem(key+".run", "required"))
 		}
 	}
 	return errors.Join(errs...)
@@ -491,14 +491,14 @@ func (m *Manifest) validate() error {
 
 func (m *Manifest) checkPort(key string, port int) error {
 	if port < 1 || port > 65535 {
-		return m.problem(key, "%d: want a port from 1 to 65535", port)
+		return m.Problem(key, "%d: want a port from 1 to 65535", port)
 	}
 	return nil
 }
 
-// problem reports a bad value of key with the file and line it comes from.
+// Problem reports a bad value of key with the file and line it comes from.
 // A value that is missing belongs in stend.yaml.
-func (m *Manifest) problem(key, format string, args ...any) error {
+func (m *Manifest) Problem(key, format string, args ...any) error {
 	o := m.Origin(key)
 	loc := m.Paths.rel(m.Paths.Manifest())
 	if o.File != "" {

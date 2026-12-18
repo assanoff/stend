@@ -1,0 +1,425 @@
+package compose
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/manifest"
+)
+
+// ImageRepo is the repository of the images of stend releases: the image
+// ImageRepo:X.Y.Z holds stend vX.Y.Z and hurl.
+const ImageRepo = "ghcr.io/assanoff/stend"
+
+// SidecarFile is the compose file of a generated sidecar, in the state
+// directory of the stand next to the override file.
+const SidecarFile = "sidecar.yml"
+
+const (
+	// workDir is the working directory of stend serve in the image: the
+	// modules read their files there, and the tests are mounted there.
+	workDir = "/opt/stend"
+	// dockerSocket is the Docker socket of the host, for stend.docker.
+	dockerSocket = "/var/run/docker.sock"
+	// consumerFile lists the consumers of the consumer module.
+	consumerFile = "consumer-config.yml"
+)
+
+// module is a module of the sidecar that a file in its working directory
+// turns on: an env file with all of keys, written from a map of the
+// manifest's stend.
+type module struct {
+	key  string   // of the manifest
+	file string   // in the working directory and in the state directory
+	keys []string // of the file; the module needs all of them
+	// defaults are the values of the server's official image, which a
+	// stand rarely changes.
+	defaults map[string]string
+	values   func(s *manifest.Stend) map[string]string
+}
+
+// modules are the modules with an env file, as stend serve reads them.
+var modules = []module{
+	{
+		key:      "stend.postgres",
+		file:     "postgres.env",
+		keys:     []string{"DB_HOST", "DB_PORT", "DB_USER", "DB_PASS", "DB_NAME"},
+		defaults: map[string]string{"DB_PORT": "5432"},
+		values: func(s *manifest.Stend) map[string]string {
+			return s.Postgres
+		},
+	},
+	{
+		key:  "stend.rabbitmq",
+		file: "rabbitmq.env",
+		keys: []string{"EVENTSOURCE_HOST", "EVENTSOURCE_PORT",
+			"EVENTSOURCE_USER", "EVENTSOURCE_PASSWORD"},
+		defaults: map[string]string{"EVENTSOURCE_PORT": "5672",
+			"EVENTSOURCE_USER": "guest", "EVENTSOURCE_PASSWORD": "guest"},
+		values: func(s *manifest.Stend) map[string]string {
+			return s.Rabbitmq
+		},
+	},
+	{
+		key:  "stend.centrifugo",
+		file: "centrifugo.env",
+		keys: []string{"CENTRIFUGO_WS_URL", "CENTRIFUGO_TOKEN_SECRET",
+			"CENTRIFUGO_SUBSCRIPTION_SECRET"},
+		values: func(s *manifest.Stend) map[string]string {
+			return s.Centrifugo
+		},
+	},
+}
+
+var release = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
+// SidecarImage returns the image of a generated sidecar: stend.image, else
+// the image of the release of this binary, whose version is version. Only
+// a release has an image: not a (devel) build, nor a pseudo-version.
+func SidecarImage(m *manifest.Manifest, version string) (string, error) {
+	if m.Stend.Image != "" {
+		return m.Stend.Image, nil
+	}
+	if !release.MatchString(version) {
+		return "", m.Problem("stend.image", "required: this stend is %s, "+
+			"not a release, and has no image of its own; set it to an "+
+			"image of stend", version)
+	}
+	return ImageRepo + ":" + strings.TrimPrefix(version, "v"), nil
+}
+
+// WriteSidecar adds the stend sidecar to the stand env, whose compose files
+// give cfg, when they do not describe it (service stend.service). It writes
+// the module files of the sidecar and its compose file into env.StateDir()
+// and returns the path of the compose file, to be given after the override
+// file. A described sidecar is used as is: WriteSidecar returns "" and
+// removes what an earlier generated sidecar left. version is the version of
+// this binary, for the image.
+func WriteSidecar(env *environ.Env, cfg *Config,
+	version string) (string, error) {
+	m, dir := env.Manifest, env.StateDir()
+	names := []string{SidecarFile, consumerFile}
+	for _, md := range modules {
+		names = append(names, md.file)
+	}
+	files := map[string][]byte{}
+	if _, ok := cfg.Services[m.Stend.Service]; !ok {
+		image, imageErr := SidecarImage(m, version)
+		mods, modErr := moduleFiles(m)
+		if err := errors.Join(imageErr, modErr); err != nil {
+			return "", err
+		}
+		data, err := sidecar(env, cfg, image, slices.Sorted(maps.Keys(mods)))
+		if err != nil {
+			return "", err
+		}
+		files = mods
+		files[SidecarFile] = data
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+	}
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		data, ok := files[name]
+		if !ok {
+			err := os.Remove(path)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
+			continue
+		}
+		if err := writePrivate(path, data); err != nil {
+			return "", err
+		}
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
+	return filepath.Join(dir, SidecarFile), nil
+}
+
+// writePrivate writes a file only its owner may read: module files hold
+// passwords. The container runs as root and reads it all the same.
+func writePrivate(path string, data []byte) error {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+// sidecar returns the compose file of the generated sidecar of the stand
+// env, whose compose files give cfg. It mounts the module files named
+// files, from the state directory. The sidecar
+//
+//   - runs image with the API on stend.port, published like the ports of
+//     the override file, and the mock engine on 8080 inside the stand;
+//   - mounts tests/, mocks/ and scenarios/ of dir that exist, the reports
+//     of the stand, the module files and, with stend.docker, the Docker
+//     socket;
+//   - joins the networks of the application that are not external, with
+//     stend.aliases: names of the stubbed services. On an external network
+//     the names would lead to the sidecar of any copy of the stand;
+//   - gets vars as HURL_VAR_*, for the runs started in the UI;
+//   - waits for what the application waits for, and the application waits
+//     until the sidecar is healthy.
+func sidecar(env *environ.Env, cfg *Config, image string,
+	files []string) ([]byte, error) {
+	m := env.Manifest
+	app := cfg.Services[m.App.Service]
+	port := strconv.Itoa(m.Stend.Port)
+	dir := m.Path(m.Dir)
+
+	s := mapping()
+	add(s, "image", literal(image))
+	if deps := dependencies(app); len(deps.Content) > 0 {
+		add(s, "depends_on", deps)
+	}
+
+	vars := mapping()
+	for _, k := range slices.Sorted(maps.Keys(m.Vars)) {
+		add(vars, "HURL_VAR_"+k, literal(m.Vars[k]))
+	}
+	if m.Stend.Docker {
+		add(vars, "STEND_DOCKER_PROJECT", literal(env.ID()))
+	}
+	mocks := filepath.Join(dir, "mocks", "mocks.yml")
+	if fi, err := os.Stat(mocks); err == nil && fi.Mode().IsRegular() {
+		add(vars, "STEND_INITIAL_MOCKS", str(workDir+"/mocks/mocks.yml"))
+	}
+	add(vars, "STEND_PORT", str(port))
+	add(s, "environment", vars)
+
+	published := "127.0.0.1::" + port
+	if env.FixedPorts {
+		published = "127.0.0.1:" + port + ":" + port
+	}
+	add(s, "ports", seq(str(published)))
+
+	networks := mapping()
+	for _, name := range slices.Sorted(maps.Keys(app.Networks)) {
+		if cfg.Networks[name].External {
+			continue
+		}
+		attach := mapping()
+		if len(m.Stend.Aliases) > 0 {
+			aliases := seq()
+			for _, a := range m.Stend.Aliases {
+				aliases.Content = append(aliases.Content, literal(a))
+			}
+			add(attach, "aliases", aliases)
+		}
+		add(networks, name, attach)
+	}
+	if len(networks.Content) > 0 {
+		add(s, "networks", networks)
+	}
+
+	mounts := seq()
+	for _, sub := range []string{"tests", "mocks", "scenarios"} {
+		src := filepath.Join(dir, sub)
+		if fi, err := os.Stat(src); err == nil && fi.IsDir() {
+			mounts.Content = append(mounts.Content,
+				bind(src, workDir+"/"+sub, false))
+		}
+	}
+	mounts.Content = append(mounts.Content, reportMounts(env)...)
+	for _, f := range files {
+		mounts.Content = append(mounts.Content,
+			bind(filepath.Join(env.StateDir(), f), workDir+"/"+f, true))
+	}
+	if m.Stend.Docker {
+		mounts.Content = append(mounts.Content,
+			bind(dockerSocket, dockerSocket, false))
+	}
+	add(s, "volumes", mounts)
+
+	health := mapping()
+	add(health, "test", seq(str("CMD"), str("wget"), str("-q"), str("-O"),
+		str("/dev/null"), str("http://localhost:"+port+"/api/health")))
+	add(health, "interval", str("1s"))
+	add(health, "timeout", str("3s"))
+	add(health, "retries", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int",
+		Value: "30"})
+	add(s, "healthcheck", health)
+	add(s, "labels", managed())
+
+	healthy := mapping()
+	add(healthy, "condition", str("service_healthy"))
+	waits := mapping()
+	add(waits, m.Stend.Service, healthy)
+	a := mapping()
+	add(a, "depends_on", waits)
+
+	services := mapping()
+	if m.App.Service < m.Stend.Service {
+		add(services, m.App.Service, a)
+		add(services, m.Stend.Service, s)
+	} else {
+		add(services, m.Stend.Service, s)
+		add(services, m.App.Service, a)
+	}
+	doc := mapping()
+	add(doc, "services", services)
+	return encode(doc, env.ID(), "sidecar file")
+}
+
+// dependencies returns the depends_on of the sidecar: the services the
+// application waits for, with the same conditions.
+func dependencies(app Service) *yaml.Node {
+	deps := mapping()
+	for _, name := range slices.Sorted(maps.Keys(app.DependsOn)) {
+		d := app.DependsOn[name]
+		n := mapping()
+		add(n, "condition", str(cmp.Or(d.Condition, "service_started")))
+		if !d.Required {
+			add(n, "required", &yaml.Node{Kind: yaml.ScalarNode,
+				Tag: "!!bool", Value: "false"})
+		}
+		add(deps, name, n)
+	}
+	return deps
+}
+
+// literal returns a string that compose does not expand: the values of the
+// manifest are expanded already, and a $ left in them is meant as is.
+func literal(v string) *yaml.Node {
+	return str(strings.ReplaceAll(v, "$", "$$"))
+}
+
+// moduleFiles returns the module files of the generated sidecar by name:
+// an env file for every module set in the manifest, and the consumers.
+// Unknown and missing keys are errors, all of them at once.
+func moduleFiles(m *manifest.Manifest) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	var errs []error
+	for _, md := range modules {
+		values := md.values(&m.Stend)
+		if len(values) == 0 {
+			continue
+		}
+		data, err := envFile(m, md, values)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		files[md.file] = data
+	}
+	if c := m.Stend.Consumers; len(c) > 0 {
+		if len(m.Stend.Rabbitmq) == 0 {
+			errs = append(errs, m.Problem("stend.consumers",
+				"the consumers need stend.rabbitmq"))
+		}
+		data, err := consumers(c)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		files[consumerFile] = data
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return files, nil
+}
+
+// envFile returns the env file of the module md with values.
+func envFile(m *manifest.Manifest, md module,
+	values map[string]string) ([]byte, error) {
+	var errs []error
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if !slices.Contains(md.keys, k) {
+			errs = append(errs, m.Problem(md.key+"."+k,
+				"unknown key; the keys are %s", strings.Join(md.keys, ", ")))
+		}
+	}
+	var b strings.Builder
+	b.WriteString("# Written by stend from " + md.key +
+		" of the manifest on every up: edits are lost.\n")
+	for _, k := range md.keys {
+		v, ok := values[k]
+		if !ok {
+			v = md.defaults[k]
+		}
+		if v == "" {
+			errs = append(errs, m.Problem(md.key+"."+k, "required"))
+			continue
+		}
+		ev, ok := envValue(v)
+		if !ok {
+			errs = append(errs, m.Problem(md.key+"."+k, "a value that "+
+				"ends in \" or \\ cannot hold a space in %s", md.file))
+			continue
+		}
+		b.WriteString(k + "=" + ev + "\n")
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return []byte(b.String()), nil
+}
+
+// envValue returns v as a value of an env file that godotenv, the reader of
+// stend serve, reads back as v: in double quotes with escapes, or bare when
+// v ends in a quote or a backslash, which godotenv's double quotes cannot
+// end in. A bare value cannot hold spaces or start with a quote; ok is
+// false for such a v.
+func envValue(v string) (_ string, ok bool) {
+	if !strings.HasSuffix(v, `"`) && !strings.HasSuffix(v, `\`) {
+		r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`,
+			"\n", `\n`, "\r", `\r`)
+		return `"` + r.Replace(v) + `"`, true
+	}
+	if strings.ContainsFunc(v, unicode.IsSpace) || v[0] == '"' || v[0] == '\'' {
+		return "", false
+	}
+	return strings.ReplaceAll(v, "$", `\$`), true
+}
+
+// consumer is an entry of consumer-config.yml; the consumer module fills
+// what is left out.
+type consumer struct {
+	Name         string `yaml:"name,omitempty"`
+	Exchange     string `yaml:"exchange,omitempty"`
+	ExchangeType string `yaml:"exchange_type,omitempty"`
+	RoutingKey   string `yaml:"routing_key,omitempty"`
+	Queue        string `yaml:"queue,omitempty"`
+}
+
+// consumers returns consumer-config.yml with the consumers cs.
+func consumers(cs []manifest.Consumer) ([]byte, error) {
+	var file struct {
+		Consumers []consumer `yaml:"consumers"`
+	}
+	for _, c := range cs {
+		file.Consumers = append(file.Consumers, consumer{
+			Name: c.Name, Exchange: c.Exchange, ExchangeType: c.ExchangeType,
+			RoutingKey: c.RoutingKey, Queue: c.Queue,
+		})
+	}
+	var buf bytes.Buffer
+	buf.WriteString("# Written by stend from stend.consumers of the " +
+		"manifest on every up: edits are lost.\n")
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(file); err != nil {
+		return nil, fmt.Errorf("%s: %w", consumerFile, err)
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("%s: %w", consumerFile, err)
+	}
+	return buf.Bytes(), nil
+}

@@ -138,7 +138,7 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 	case m.Source.Git != "" && cfg.SourcesDir != "":
 		var name string
 		if name, err = repoName(m.Source.Git); err != nil {
-			return "", m.problem("source.git", "%v", err)
+			return "", m.Problem("source.git", "%v", err)
 		}
 		dir = filepath.Join(cfg.SourcesDir, name)
 		fail = func(format string, args ...any) error {
@@ -146,12 +146,12 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 				fmt.Sprintf(format, args...), m.Source.Git)
 		}
 	case m.Source.Git != "":
-		return "", m.problem("source.git",
+		return "", m.Problem("source.git",
 			"%s has no directory on this machine: set sources_dir or "+
 				"sources.%s in %s, or source in %s", m.Source.Git, m.Project,
 			cfg.name(), m.Paths.rel(m.Paths.Local()))
 	default:
-		return "", m.problem("source", "not set: set sources.%s in %s, "+
+		return "", m.Problem("source", "not set: set sources.%s in %s, "+
 			"or source in %s", m.Project, cfg.name(),
 			m.Paths.rel(m.Paths.Local()))
 	}
@@ -172,7 +172,7 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 
 // sourceProblem reports a bad source path with the file it comes from.
 func (m *Manifest) sourceProblem(format string, args ...any) error {
-	return m.problem("source", format, args...)
+	return m.Problem("source", format, args...)
 }
 
 // scpURL is the short form of an ssh URL: [user@]host:path.

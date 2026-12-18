@@ -1,0 +1,41 @@
+# Written by stend for the stand orders-api_b on every up: edits are lost.
+services:
+  app:
+    depends_on:
+      stend:
+        condition: service_healthy
+  stend:
+    image: registry.example.com/stend:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    environment:
+      STEND_DOCKER_PROJECT: orders-api_b
+      STEND_PORT: "9081"
+    ports:
+      - 127.0.0.1:9081:9081
+    networks:
+      backend: {}
+    volumes:
+      - type: bind
+        source: /src/orders-api/.stend/state/envs/b/report
+        target: /opt/stend/host-report
+        read_only: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://localhost:9081/api/health
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    labels:
+      stend.io/managed: "true"

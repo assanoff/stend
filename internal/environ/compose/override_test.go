@@ -57,11 +57,11 @@ func readConfig(t *testing.T, name string) *Config {
 	return cfg
 }
 
-// golden compares got with the file testdata/override/<name>, or writes it
-// with -update.
+// golden compares got with the file testdata/<name>, or writes it with
+// -update.
 func golden(t *testing.T, name string, got []byte) {
 	t.Helper()
-	file := filepath.Join("testdata", "override", name)
+	file := filepath.Join("testdata", name)
 	if *update {
 		if err := os.WriteFile(file, got, 0o644); err != nil {
 			t.Fatal(err)
@@ -117,7 +117,7 @@ func TestOverride_Golden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			golden(t, tt.name, got)
+			golden(t, filepath.Join("override", tt.name), got)
 		})
 	}
 }
