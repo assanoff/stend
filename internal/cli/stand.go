@@ -234,65 +234,6 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 	}, nil
 }
 
-// upHint returns the command that starts the stand env.
-func upHint(env *environ.Env) string {
-	if env.Name == "" {
-		return "stend up"
-	}
-	return "stend up --name " + env.Name
-}
-
-// liveServices returns the services of the stand env that have a container;
-// a stand without any is an error that says how to start it.
-func liveServices(ctx context.Context, d environ.Driver,
-	env *environ.Env) ([]environ.Service, error) {
-	services, err := d.Services(ctx, env)
-	if err != nil {
-		return nil, err
-	}
-	if len(services) == 0 {
-		return nil, fmt.Errorf("the stand %s is not up: %s starts it",
-			env.ID(), upHint(env))
-	}
-	return services, nil
-}
-
-// runningService returns the service name of the stand env from its
-// services, and an error when it has no container or does not run.
-func runningService(env *environ.Env, services []environ.Service,
-	name string) (environ.Service, error) {
-	i := slices.IndexFunc(services, func(sv environ.Service) bool {
-		return sv.Name == name
-	})
-	switch {
-	case i < 0:
-		return environ.Service{}, fmt.Errorf("%s of the stand %s has no "+
-			"container: %s starts it", name, env.ID(), upHint(env))
-	case services[i].State != "running":
-		return environ.Service{}, fmt.Errorf("%s of the stand %s is %s: %s "+
-			"starts it again", name, env.ID(), serviceState(services[i]),
-			upHint(env))
-	}
-	return services[i], nil
-}
-
-// serviceURL returns the URL on this machine of the TCP port of the
-// running service name of the stand env, from its services: the port is
-// published where Docker put it when the container last started.
-func serviceURL(env *environ.Env, services []environ.Service, name string,
-	port int) (string, error) {
-	sv, err := runningService(env, services, name)
-	if err != nil {
-		return "", err
-	}
-	if addr, ok := sv.Addr(port); ok {
-		return "http://" + addr, nil
-	}
-	return "", fmt.Errorf("the port %d of %s of the stand %s is not "+
-		"published on this machine: publish it in the compose files",
-		port, name, env.ID())
-}
-
 // sourcesUnknown returns why the sources of the stand env are not known:
 // srcErr, when finding them failed, else that nothing names them.
 func sourcesUnknown(env *environ.Env, srcErr error) error {
