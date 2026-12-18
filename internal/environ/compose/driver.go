@@ -323,8 +323,8 @@ func (d *Driver) Start(ctx context.Context, env *environ.Env,
 
 // Exec runs cmd in the running service and returns its exit code. Without
 // s.TTY the command gets no terminal (exec -T). A service that is not
-// running is an error, not an exit code: compose's own errors share the
-// code 1 with the command.
+// running is environ.ErrNotRunning, not an exit code: compose's own errors
+// share the code 1 with the command.
 func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
 	cmd []string, s environ.Stdio) (int, error) {
 	if err := checkService(service); err != nil {
@@ -342,8 +342,8 @@ func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
 		return -1, err
 	}
 	if !running(containers) {
-		return -1, fmt.Errorf("%s of the stand %s is not running", service,
-			c.Project)
+		return -1, fmt.Errorf("%s of the stand %s is %w", service, c.Project,
+			environ.ErrNotRunning)
 	}
 	args := []string{"exec"}
 	if !s.TTY {

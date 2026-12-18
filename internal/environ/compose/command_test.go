@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/manifest"
@@ -653,6 +654,22 @@ func TestExec(t *testing.T) {
 	_, err = Exec(ctx, Cmd{Name: "sh", Args: []string{"-c", "sleep 10"}})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Exec with a canceled context: err = %v", err)
+	}
+
+	// a process that outlives the canceled program keeps its output open,
+	// as compose does when docker is killed
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	time.AfterFunc(100*time.Millisecond, cancel)
+	began := time.Now()
+	_, err = Exec(ctx, Cmd{Name: "sh", Args: []string{"-c", "sleep 5 & wait"},
+		Stdout: &out})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Exec of a program with a child left: err = %v", err)
+	}
+	if elapsed := time.Since(began); elapsed > 3*time.Second {
+		t.Errorf("Exec waited %v for the output of the child left", elapsed)
 	}
 }
 

@@ -33,6 +33,10 @@ const DefaultName = "default"
 // and build.env may set it.
 const SourceVar = "STEND_SOURCE"
 
+// ErrNotRunning is a service of a stand that is not running, so that a
+// command cannot run in it.
+var ErrNotRunning = errors.New("not running")
+
 // Env is one environment: a copy of the stand of a project. A project has a
 // default stand and any number of named copies, which run side by side.
 type Env struct {
@@ -204,7 +208,8 @@ type Driver interface {
 	// Start starts a stopped service again.
 	Start(ctx context.Context, env *Env, service string) error
 	// Exec runs cmd in a running service and returns its exit code; the
-	// error is for a command that could not run.
+	// error is for a command that could not run, ErrNotRunning for a
+	// service that is not running.
 	Exec(ctx context.Context, env *Env, service string, cmd []string,
 		s Stdio) (int, error)
 	// Logs writes the log of a service, of all services when service is "".

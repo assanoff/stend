@@ -72,11 +72,18 @@ func (r Report) Last(filename string) (FileResult, bool) {
 
 // RunOutcome is how the run of file with opts went, which ended ok after
 // elapsed: from the report the run wrote (ModeReport), otherwise only ok and the
-// elapsed time.
+// elapsed time. With opts.Remote the report names the file by the path hurl
+// saw there.
 func RunOutcome(file string, opts Options, ok bool, elapsed time.Duration) Outcome {
 	if opts.Mode == ModeReport {
+		name := file
+		if opts.Remote != nil {
+			if p, err := opts.Remote.Path(file); err == nil {
+				name = p
+			}
+		}
 		if rep, err := ParseReport(reportDir(opts)); err == nil {
-			if f, found := rep.Last(file); found {
+			if f, found := rep.Last(name); found {
 				return f.Outcome()
 			}
 		}

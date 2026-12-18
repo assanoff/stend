@@ -8,6 +8,7 @@ package hurl
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Mode is the hurl output mode.
@@ -41,6 +43,27 @@ type Options struct {
 	IgnoreAsserts bool     // --no-assert: don't fail on asserts ("plain HTTP" mode)
 	VeryVerbose   bool     // --very-verbose: show request/response (bodies) in the log
 	ToEntry       int      // --to-entry N (1-based): run the file up to entry N; 0 runs it all
+	// Remote starts hurl elsewhere, as in the sidecar of a stand; nil runs
+	// the hurl of this machine.
+	Remote Remote
+}
+
+// Remote runs hurl elsewhere than on this machine: in the sidecar of a stand,
+// which sees the files of the project at other paths and writes the report
+// into a directory of its own.
+type Remote interface {
+	// Path returns the path at which hurl finds the file p of this machine.
+	Path(p string) (string, error)
+	// ReportDir returns the directory hurl writes the report into (ModeReport).
+	ReportDir() string
+	// Run runs hurl with args, its output to stdout and stderr, and returns
+	// its exit code. The error is for a hurl that could not run, or that the
+	// end of ctx stopped: ctx.Err(), or another error when hurl could not be
+	// stopped.
+	Run(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
+	// CopyReport puts the report hurl wrote into dir of this machine, in
+	// place of the report there; dir/coverage stays as it is.
+	CopyReport(ctx context.Context, dir string) error
 }
 
 // Suite is one suite: files (sorted by name) plus reset strategies from suite.conf.
@@ -86,8 +109,12 @@ func SortedHurlFiles(dir string) ([]string, error) {
 // present). onLine != nil → stdout/stderr are streamed line by line to the
 // callback (for SSE); onLine == nil → they inherit os.Stdout/os.Stderr
 // (colored CLI output). Returns (passed, err): err is set only when hurl can't
-// be started (no hurl binary); failing tests → (false, nil).
+// be started (no hurl binary); failing tests → (false, nil). With opts.Remote
+// hurl runs there (see runRemote).
 func Run(ctx context.Context, file string, opts Options, onLine func(string)) (bool, error) {
+	if opts.Remote != nil {
+		return runRemote(ctx, file, opts, onLine)
+	}
 	if opts.Mode == ModeReport {
 		// the report directory must exist before hurl starts.
 		_ = os.MkdirAll(reportDir(opts), 0o755)
@@ -142,6 +169,29 @@ func reportDir(opts Options) string {
 // (these override the files). Empty VarFiles → the default <dir>/vars.env next
 // to the file. Missing vars files are skipped silently.
 func buildArgs(file string, opts Options) []string {
+	return hurlArgs(file, varFiles(file, opts), reportDir(opts), opts)
+}
+
+// varFiles returns the vars files of the run of file that exist: VarFiles,
+// or the default <dir>/vars.env next to the file.
+func varFiles(file string, opts Options) []string {
+	files := opts.VarFiles
+	if len(files) == 0 {
+		// default: vars.env next to the suite file.
+		files = []string{filepath.Join(filepath.Dir(file), "vars.env")}
+	}
+	var out []string
+	for _, vf := range files {
+		if FileExists(vf) {
+			out = append(out, vf)
+		}
+	}
+	return out
+}
+
+// hurlArgs builds the hurl command line of file with the vars files varFiles
+// and the report directory report (ModeReport).
+func hurlArgs(file string, varFiles []string, report string, opts Options) []string {
 	args := []string{"--test", "--jobs", "1"}
 	switch opts.Mode {
 	case ModeVerbose:
@@ -149,8 +199,7 @@ func buildArgs(file string, opts Options) []string {
 	case ModeReport:
 		// html for the UI iframe; json for the detailed summary (ParseReport).
 		// Both go to the same directory; hurl accumulates consecutive runs.
-		dir := reportDir(opts)
-		args = append(args, "--report-html", dir, "--report-json", dir)
+		args = append(args, "--report-html", report, "--report-json", report)
 	}
 	if opts.IgnoreAsserts {
 		args = append(args, "--no-assert")
@@ -162,21 +211,117 @@ func buildArgs(file string, opts Options) []string {
 		args = append(args, "--to-entry", strconv.Itoa(opts.ToEntry))
 	}
 	args = append(args, file)
-
-	varFiles := opts.VarFiles
-	if len(varFiles) == 0 {
-		// default: vars.env next to the suite file.
-		varFiles = []string{filepath.Join(filepath.Dir(file), "vars.env")}
-	}
 	for _, vf := range varFiles {
-		if FileExists(vf) {
-			args = append(args, "--variables-file", vf)
-		}
+		args = append(args, "--variables-file", vf)
 	}
 	for _, kv := range opts.ExtraVars {
 		args = append(args, "--variable", kv)
 	}
 	return args
+}
+
+// runRemote runs file with opts.Remote. hurl gets the paths of this machine
+// as the remote sees them and writes the report into the remote's directory;
+// in ModeReport the report then comes back to the report directory of
+// Options, so that it is there after every file, as with a local hurl. A run
+// stopped by the end of ctx is (false, nil), as a local hurl killed by it.
+func runRemote(ctx context.Context, file string, opts Options,
+	onLine func(string)) (bool, error) {
+	r := opts.Remote
+	args, err := remoteArgs(r, file, opts)
+	if err != nil {
+		return false, err
+	}
+	var stdout, stderr io.Writer = os.Stdout, os.Stderr
+	var lines []*lineWriter
+	if onLine != nil {
+		var mu sync.Mutex
+		lines = []*lineWriter{
+			{mu: &mu, onLine: onLine}, {mu: &mu, onLine: onLine},
+		}
+		stdout, stderr = lines[0], lines[1]
+	} else if colored() {
+		args = append([]string{"--color"}, args...)
+	}
+	code, err := r.Run(ctx, args, stdout, stderr)
+	for _, w := range lines {
+		w.flush()
+	}
+	switch {
+	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return false, nil
+	case err != nil:
+		return false, err
+	case opts.Mode == ModeReport && ctx.Err() == nil:
+		if err := r.CopyReport(ctx, reportDir(opts)); err != nil {
+			return code == 0, err
+		}
+	}
+	return code == 0, nil
+}
+
+// remoteArgs returns the arguments of hurl run by r: those of buildArgs, with
+// the paths of this machine as r sees them and r's report directory.
+func remoteArgs(r Remote, file string, opts Options) ([]string, error) {
+	path, err := r.Path(file)
+	if err != nil {
+		return nil, err
+	}
+	var vars []string
+	for _, vf := range varFiles(file, opts) {
+		p, err := r.Path(vf)
+		if err != nil {
+			return nil, err
+		}
+		vars = append(vars, p)
+	}
+	return hurlArgs(path, vars, r.ReportDir(), opts), nil
+}
+
+// colored tells whether a hurl that runs elsewhere, without a terminal,
+// should color its output as a local one does: what it writes goes to the
+// stderr of this process, a terminal, and NO_COLOR is not set.
+func colored() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	fi, err := os.Stderr.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// lineWriter calls onLine with every line written to it, without its end, as
+// the scanner of a local run does. The writers of one run share mu, so onLine
+// gets one line at a time.
+type lineWriter struct {
+	mu     *sync.Mutex
+	onLine func(string)
+	buf    []byte
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		w.line(w.buf[:i])
+		w.buf = w.buf[i+1:]
+	}
+}
+
+// flush passes on the last line, which has no end.
+func (w *lineWriter) flush() {
+	if len(w.buf) > 0 {
+		w.line(w.buf)
+		w.buf = nil
+	}
+}
+
+func (w *lineWriter) line(b []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onLine(string(bytes.TrimSuffix(b, []byte("\r"))))
 }
 
 // runResult interprets the exec error: failing tests (ExitError) → (false,nil);

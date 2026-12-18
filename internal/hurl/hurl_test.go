@@ -1,10 +1,18 @@
 package hurl
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // varFileArgs returns the paths from "--variables-file <path>" pairs in args order.
@@ -166,5 +174,363 @@ func TestBuildArgs_ToEntry(t *testing.T) {
 	}
 	if args := strings.Join(buildArgs("a.hurl", Options{Mode: ModeTest}), " "); strings.Contains(args, "--to-entry") {
 		t.Fatalf("--to-entry without ToEntry: %s", args)
+	}
+}
+
+// fakeRemote is a Remote that sees the files under root by their paths
+// relative to root. Its Run records the arguments, writes stdout and stderr
+// and returns code and err; with cancel it ends the context of the run first.
+type fakeRemote struct {
+	root           string
+	code           int
+	err            error
+	stdout, stderr string
+	cancel         context.CancelFunc
+	copyErr        error
+
+	args   []string
+	runs   int
+	copied []string
+}
+
+func (r *fakeRemote) Path(p string) (string, error) {
+	rel, err := filepath.Rel(r.root, p)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%s is outside %s", p, r.root)
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+func (r *fakeRemote) ReportDir() string { return "/tmp/run/report" }
+
+func (r *fakeRemote) Run(ctx context.Context, args []string, stdout,
+	stderr io.Writer) (int, error) {
+	r.args, r.runs = args, r.runs+1
+	_, _ = io.WriteString(stdout, r.stdout)
+	_, _ = io.WriteString(stderr, r.stderr)
+	if r.cancel != nil {
+		r.cancel()
+		return -1, ctx.Err()
+	}
+	return r.code, r.err
+}
+
+func (r *fakeRemote) CopyReport(_ context.Context, dir string) error {
+	r.copied = append(r.copied, dir)
+	return r.copyErr
+}
+
+// remoteProject returns a project with the file tests/01.s/01.a.hurl and its
+// vars.env, and the path of the file.
+func remoteProject(t *testing.T) (root, file string) {
+	root = t.TempDir()
+	file = filepath.Join(root, "tests", "01.s", "01.a.hurl")
+	writeFile(t, file, "GET http://{{host}}\n")
+	writeFile(t, filepath.Join(root, "tests", "01.s", "vars.env"), "host=x\n")
+	return root, file
+}
+
+// withoutColor drops the --color a run in a terminal adds.
+func withoutColor(args []string) []string {
+	if len(args) > 0 && args[0] == "--color" {
+		return args[1:]
+	}
+	return args
+}
+
+// TestRun_RemoteArgs: hurl gets the paths as the remote sees them, the
+// remote's report directory, and the options as a local hurl gets them.
+func TestRun_RemoteArgs(t *testing.T) {
+	root, file := remoteProject(t)
+	overlay := filepath.Join(root, "tests", "vars.ci.env")
+	writeFile(t, overlay, "host=ci\n")
+	missing := filepath.Join(root, "tests", "nope.env")
+	tests := []struct {
+		name string
+		opts Options
+		want []string
+	}{
+		{
+			name: "default vars.env",
+			opts: Options{Mode: ModeTest},
+			want: []string{"--test", "--jobs", "1", "tests/01.s/01.a.hurl",
+				"--variables-file", "tests/01.s/vars.env"},
+		},
+		{
+			name: "vars files stack, variables, report",
+			opts: Options{
+				Mode: ModeReport, ReportDir: filepath.Join(root, "report"),
+				VarFiles:  []string{filepath.Join(root, "tests", "01.s", "vars.env"), missing, overlay},
+				ExtraVars: []string{"host=app:8080"},
+				ToEntry:   2, IgnoreAsserts: true, VeryVerbose: true,
+			},
+			want: []string{"--test", "--jobs", "1",
+				"--report-html", "/tmp/run/report",
+				"--report-json", "/tmp/run/report",
+				"--no-assert", "--very-verbose", "--to-entry", "2",
+				"tests/01.s/01.a.hurl",
+				"--variables-file", "tests/01.s/vars.env",
+				"--variables-file", "tests/vars.ci.env",
+				"--variable", "host=app:8080"},
+		},
+		{
+			name: "verbose",
+			opts: Options{Mode: ModeVerbose, VarFiles: []string{missing}},
+			want: []string{"--test", "--jobs", "1", "--verbose",
+				"tests/01.s/01.a.hurl"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRemote{root: root}
+			tt.opts.Remote = r
+			ok, err := Run(context.Background(), file, tt.opts, func(string) {})
+			if !ok || err != nil {
+				t.Fatalf("Run = %v, %v; want true, nil", ok, err)
+			}
+			if !slices.Equal(r.args, tt.want) {
+				t.Errorf("args:\n got %q\nwant %q", r.args, tt.want)
+			}
+		})
+	}
+
+	// without a callback the output is the terminal's, maybe colored
+	r := &fakeRemote{root: root}
+	if _, err := Run(context.Background(), file, Options{Remote: r}, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--test", "--jobs", "1", "tests/01.s/01.a.hurl",
+		"--variables-file", "tests/01.s/vars.env"}
+	if got := withoutColor(r.args); !slices.Equal(got, want) {
+		t.Errorf("args without a callback:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestRun_RemotePaths: a file the remote does not see stops the run before
+// hurl starts.
+func TestRun_RemotePaths(t *testing.T) {
+	root, file := remoteProject(t)
+	outside := filepath.Join(t.TempDir(), "vars.env")
+	writeFile(t, outside, "host=x\n")
+	tests := []struct {
+		name string
+		file string
+		opts Options
+		want string
+	}{
+		{
+			name: "file", file: filepath.Join(t.TempDir(), "a.hurl"),
+			want: "a.hurl is outside " + root,
+		},
+		{
+			name: "vars file", file: file,
+			opts: Options{VarFiles: []string{outside}},
+			want: "vars.env is outside " + root,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRemote{root: root}
+			tt.opts.Remote = r
+			ok, err := Run(context.Background(), tt.file, tt.opts, nil)
+			if ok || err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Run = %v, %v; want false and %q", ok, err, tt.want)
+			}
+			if r.runs != 0 {
+				t.Errorf("hurl ran")
+			}
+		})
+	}
+}
+
+// TestRun_RemoteExitCodes: exit code 0 passes, any other fails, and a hurl
+// that could not run is an error; the report comes back after a run that
+// wrote one.
+func TestRun_RemoteExitCodes(t *testing.T) {
+	root, file := remoteProject(t)
+	boom := errors.New("sidecar not running")
+	tests := []struct {
+		name     string
+		mode     Mode
+		code     int
+		err      error
+		copyErr  error
+		wantOK   bool
+		wantErr  error
+		wantCopy bool
+	}{
+		{name: "passed", code: 0, wantOK: true},
+		{name: "asserts failed", code: 4},
+		{name: "runtime error", code: 3},
+		{name: "bad options", code: 1},
+		{name: "could not run", code: -1, err: boom, wantErr: boom},
+		{name: "report", mode: ModeReport, wantOK: true, wantCopy: true},
+		{name: "report of a failure", mode: ModeReport, code: 4, wantCopy: true},
+		{name: "no report without a run", mode: ModeReport, code: -1, err: boom,
+			wantErr: boom},
+		{name: "report not copied", mode: ModeReport, copyErr: boom,
+			wantOK: true, wantErr: boom, wantCopy: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRemote{root: root, code: tt.code, err: tt.err,
+				copyErr: tt.copyErr}
+			opts := Options{Mode: tt.mode, Remote: r}
+			ok, err := Run(context.Background(), file, opts, func(string) {})
+			if ok != tt.wantOK || !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Run = %v, %v; want %v, %v", ok, err, tt.wantOK, tt.wantErr)
+			}
+			var want []string
+			if tt.wantCopy {
+				want = []string{"report"} // the default report directory
+			}
+			if !slices.Equal(r.copied, want) {
+				t.Errorf("report copied to %q, want %q", r.copied, want)
+			}
+		})
+	}
+}
+
+// TestRun_RemoteLines: the callback gets the lines of both streams without
+// their ends, the last one also without a newline.
+func TestRun_RemoteLines(t *testing.T) {
+	root, file := remoteProject(t)
+	r := &fakeRemote{root: root, code: 4,
+		stdout: "out 1\r\nout 2\n\nlast", stderr: "error: assert\n"}
+	var got []string
+	ok, err := Run(context.Background(), file, Options{Remote: r},
+		func(line string) { got = append(got, line) })
+	if ok || err != nil {
+		t.Fatalf("Run = %v, %v; want false, nil", ok, err)
+	}
+	want := []string{"out 1", "out 2", "", "error: assert", "last"}
+	if !slices.Equal(got, want) {
+		t.Errorf("lines:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestRun_RemoteCancel: a run stopped by its context fails without an error,
+// as a local hurl killed by it, and brings back no report; a hurl that could
+// not be stopped is an error.
+func TestRun_RemoteCancel(t *testing.T) {
+	root, file := remoteProject(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &fakeRemote{root: root, cancel: cancel}
+	ok, err := Run(ctx, file, Options{Mode: ModeReport, Remote: r}, nil)
+	if ok || err != nil {
+		t.Fatalf("Run = %v, %v; want false, nil", ok, err)
+	}
+	if len(r.copied) != 0 {
+		t.Errorf("the report of a stopped run was copied")
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	cancel()
+	stuck := errors.New("stop hurl: exit status 1")
+	r = &fakeRemote{root: root, code: -1, err: stuck}
+	ok, err = Run(ctx, file, Options{Remote: r}, nil)
+	if ok || !errors.Is(err, stuck) {
+		t.Fatalf("Run = %v, %v; want false, %v", ok, err, stuck)
+	}
+
+	// a run that ended before its context did
+	r = &fakeRemote{root: root}
+	ok, err = Run(ctx, file, Options{Mode: ModeReport, Remote: r}, nil)
+	if !ok || err != nil || len(r.copied) != 0 {
+		t.Fatalf("Run = %v, %v, report copied %q; want true, nil, none",
+			ok, err, r.copied)
+	}
+}
+
+// TestRunOutcome_Remote: the report of a remote run names the file as hurl
+// saw it there.
+func TestRunOutcome_Remote(t *testing.T) {
+	root, file := remoteProject(t)
+	dir := filepath.Join(root, "report")
+	writeFile(t, filepath.Join(dir, "report.json"), `[{"filename":
+		"tests/01.s/01.a.hurl", "success": true, "time": 42, "entries":
+		[{"index": 1, "asserts": [{"success": true}]}]}]`)
+	opts := Options{Mode: ModeReport, ReportDir: dir,
+		Remote: &fakeRemote{root: root}}
+	got := RunOutcome(file, opts, true, time.Second)
+	want := Outcome{OK: true, TimeMS: 42, AssertsOK: 1, AssertsTotal: 1,
+		Requests: 1, Counted: true}
+	if got != want {
+		t.Errorf("RunOutcome = %+v, want %+v", got, want)
+	}
+
+	// a file the remote does not see is not in its report
+	opts.Remote = &fakeRemote{root: t.TempDir()}
+	got = RunOutcome(file, opts, false, time.Second)
+	if want := (Outcome{TimeMS: 1000}); got != want {
+		t.Errorf("RunOutcome of a file outside = %+v, want %+v", got, want)
+	}
+}
+
+// TestRun_Local: without a Remote the hurl of this machine runs, as before.
+func TestRun_Local(t *testing.T) {
+	root, file := remoteProject(t)
+	bin := t.TempDir()
+	argsFile := filepath.Join(root, "args")
+	writeFile(t, filepath.Join(bin, "hurl"), "#!/bin/sh\n"+
+		"printf '%s\\n' \"$@\" >"+argsFile+"\n"+
+		"echo out; echo err >&2\nexit \"$FAKE_HURL_CODE\"\n")
+	if err := os.Chmod(filepath.Join(bin, "hurl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for _, tt := range []struct {
+		code   string
+		wantOK bool
+	}{{"0", true}, {"4", false}} {
+		t.Setenv("FAKE_HURL_CODE", tt.code)
+		var lines []string
+		var mu sync.Mutex
+		ok, err := Run(context.Background(), file, Options{Mode: ModeTest},
+			func(l string) { mu.Lock(); lines = append(lines, l); mu.Unlock() })
+		if ok != tt.wantOK || err != nil {
+			t.Fatalf("exit %s: Run = %v, %v; want %v, nil", tt.code, ok, err, tt.wantOK)
+		}
+		slices.Sort(lines)
+		if !slices.Equal(lines, []string{"err", "out"}) {
+			t.Errorf("exit %s: lines %q", tt.code, lines)
+		}
+	}
+	data, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(buildArgs(file, Options{Mode: ModeTest}), "\n") + "\n"
+	if string(data) != want {
+		t.Errorf("hurl args:\n got %q\nwant %q", data, want)
+	}
+
+	// report directory made before hurl starts
+	report := filepath.Join(root, "out", "report")
+	t.Setenv("FAKE_HURL_CODE", "0")
+	opts := Options{Mode: ModeReport, ReportDir: report}
+	if _, err := Run(context.Background(), file, opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(report); err != nil || !fi.IsDir() {
+		t.Errorf("report directory not made: %v", err)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	if ok, err := Run(context.Background(), file, Options{}, nil); ok ||
+		!errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("Run without hurl = %v, %v; want false, not found", ok, err)
+	}
+}
+
+// TestColored: NO_COLOR keeps the output of a remote hurl plain.
+func TestColored(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	if colored() {
+		t.Errorf("colored with NO_COLOR")
 	}
 }

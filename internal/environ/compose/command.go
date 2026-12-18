@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/manifest"
@@ -47,10 +48,15 @@ type Cmd struct {
 // by a runner that records the commands.
 type Runner func(ctx context.Context, c Cmd) (int, error)
 
+// waitDelay bounds the wait for the output of a program stopped by its
+// context: docker runs compose as a process of its own, which outlives a
+// docker killed by the context and keeps the output open.
+const waitDelay = time.Second
+
 // Exec is the Runner that starts the program on this machine.
 func Exec(ctx context.Context, c Cmd) (int, error) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
-	cmd.Env = c.Env
+	cmd.Env, cmd.WaitDelay = c.Env, waitDelay
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
 	err := cmd.Run()
 	var exit *exec.ExitError
