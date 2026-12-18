@@ -1,0 +1,718 @@
+package compose
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/assanoff/stend/internal/environ"
+)
+
+// OverrideFile is the override file of the stand (see Override), in its
+// state directory.
+const OverrideFile = "override.yml"
+
+// DefaultHealthTimeout is how long the driver waits for a service to get
+// ready, unless Driver.HealthTimeout says otherwise.
+const DefaultHealthTimeout = 2 * time.Minute
+
+const (
+	// defaultPoll is how often the driver looks at a service it waits for.
+	defaultPoll = 500 * time.Millisecond
+	// probeTimeout bounds one request of a health check.
+	probeTimeout = 3 * time.Second
+	// logTail is how many lines of its log the error of a service that did
+	// not get ready shows.
+	logTail = 20
+	// sidecarHealth is the health check of the sidecar's API.
+	sidecarHealth = "/api/health"
+)
+
+// Labels compose puts on the containers of a project.
+const (
+	projectLabel    = "com.docker.compose.project"
+	workingDirLabel = "com.docker.compose.project.working_dir"
+)
+
+// The environment files of Restart in the state directory are
+// env-<service>.yml.
+const (
+	envFilePrefix = "env-"
+	envFileSuffix = ".yml"
+)
+
+// ErrNotPublished means that a port of a service has no port on this
+// machine: the compose files do not publish it.
+var ErrNotPublished = errors.New("not published on this machine")
+
+// serviceName is the rule of compose for service names.
+var serviceName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+var _ environ.Driver = (*Driver)(nil)
+
+// Driver is the environ.Driver of docker compose. Each stand is a compose
+// project of its own (env.ID()); the files stend writes for it are in its
+// state directory. The zero value runs docker on this machine.
+type Driver struct {
+	// Runner runs docker; nil is Exec.
+	Runner Runner
+	// Version is the version of this binary: a generated sidecar runs its
+	// image unless the manifest names one.
+	Version string
+	// Progress receives the output of the commands that build, start, stop
+	// and remove services; nil drops it, and their errors carry compose's
+	// stderr.
+	Progress io.Writer
+	// HealthTimeout bounds the wait for a service to get ready; 0 is
+	// DefaultHealthTimeout.
+	HealthTimeout time.Duration
+	// Client runs the health checks over HTTP; nil is http.DefaultClient.
+	Client *http.Client
+
+	poll time.Duration // 0 is defaultPoll
+}
+
+// ForeignError is a stand whose compose project was started in another
+// project directory, as by another checkout of the same test repository.
+// The driver leaves such a stand alone: down here would remove the stand
+// of the other checkout.
+type ForeignError struct {
+	ID  string // of the stand
+	Dir string // the project directory it was started in
+	// Gone means that Dir no longer exists.
+	Gone bool
+}
+
+func (e *ForeignError) Error() string {
+	if e.Gone {
+		return fmt.Sprintf("the stand %s was started in %s, which is gone: "+
+			"remove it with stend prune, or start a copy here with --name",
+			e.ID, e.Dir)
+	}
+	return fmt.Sprintf("the stand %s belongs to %s: run stend there, or "+
+		"start a copy here with --name", e.ID, e.Dir)
+}
+
+// Provision builds and starts the stand env and waits until the application
+// and the sidecar are ready. It checks compose, refuses a stand of another
+// directory, resolves the compose files with `config`, writes the override
+// file and, when the files do not describe the sidecar, the sidecar's files
+// into the state directory, and runs `build` and `up -d` with them. On a
+// running stand compose recreates only what changed. The environment of
+// Restart is dropped: up gives the stand of the files.
+func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
+	c, err := New(env, d.Runner)
+	if err != nil {
+		return err
+	}
+	if _, err := c.Version(ctx); err != nil {
+		return err
+	}
+	if err := checkOwner(ctx, c, env); err != nil {
+		return err
+	}
+	if err := makeDirs(env); err != nil {
+		return err
+	}
+	// The project's files only: with the generated ones Override would
+	// take the generated sidecar for a described one.
+	cfg, err := c.Config(ctx)
+	if err != nil {
+		return err
+	}
+	override, err := Override(env, cfg)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(env.StateDir(), OverrideFile)
+	if err := os.WriteFile(path, override, 0o644); err != nil {
+		return err
+	}
+	if _, err := WriteSidecar(env, cfg, d.Version); err != nil {
+		return err
+	}
+	if err := removeEnvFiles(env); err != nil {
+		return err
+	}
+	if c, err = d.command(env); err != nil {
+		return err
+	}
+	if err := c.Run(ctx, d.progress(), "build"); err != nil {
+		return err
+	}
+	if err := c.Run(ctx, d.progress(), "up", "-d"); err != nil {
+		return err
+	}
+	m := env.Manifest
+	return d.wait(ctx, c, env, m.App.Service, m.Stend.Service)
+}
+
+// makeDirs creates the directories the stand mounts: compose does not
+// create the source of a bind mount of the long syntax.
+func makeDirs(env *environ.Env) error {
+	dirs := []string{env.StateDir(), env.ReportDir()}
+	if env.Cover {
+		dirs = append(dirs, filepath.Join(env.ReportDir(), "coverage"))
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	if !env.Cover {
+		return nil
+	}
+	// The application may run as a user who is not the owner of the
+	// directory, and has to write its counters there.
+	if err := os.MkdirAll(env.CoverDir(), 0o777); err != nil {
+		return err
+	}
+	return os.Chmod(env.CoverDir(), 0o777)
+}
+
+// Destroy stops and removes the stand env, its volumes too with volumes.
+// It refuses a stand of another directory. The files of the state
+// directory stay.
+func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
+	volumes bool) error {
+	c, err := d.command(env)
+	if err != nil {
+		return err
+	}
+	if err := checkOwner(ctx, c, env); err != nil {
+		return err
+	}
+	args := []string{"down", "--remove-orphans"}
+	if volumes {
+		args = append(args, "--volumes")
+	}
+	return c.Run(ctx, d.progress(), args...)
+}
+
+// Restart recreates service with vars added to its environment, by an
+// environment file next to the override file, and waits until it is ready.
+// Nil or empty vars remove the file: the service gets the environment of
+// the compose files again. The services it depends on are left as they are.
+func (d *Driver) Restart(ctx context.Context, env *environ.Env,
+	service string, vars map[string]string) error {
+	if err := checkService(service); err != nil {
+		return err
+	}
+	c, err := New(env, d.Runner)
+	if err != nil {
+		return err
+	}
+	if err := checkOwner(ctx, c, env); err != nil {
+		return err
+	}
+	if err := writeEnvFile(env, service, vars); err != nil {
+		return err
+	}
+	if c, err = d.command(env); err != nil {
+		return err
+	}
+	err = c.Run(ctx, d.progress(), "up", "-d", "--no-deps", "--force-recreate",
+		service)
+	if err != nil {
+		return err
+	}
+	return d.wait(ctx, c, env, service)
+}
+
+// writeEnvFile writes the environment file of Restart for service, or
+// removes it when vars is empty. Its values may be secrets: only the owner
+// may read it.
+func writeEnvFile(env *environ.Env, service string,
+	vars map[string]string) error {
+	path := filepath.Join(env.StateDir(), envFilePrefix+service+envFileSuffix)
+	if len(vars) == 0 {
+		err := os.Remove(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	environment := mapping()
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
+		add(environment, k, literal(vars[k]))
+	}
+	s := mapping()
+	add(s, "environment", environment)
+	services := mapping()
+	add(services, service, s)
+	doc := mapping()
+	add(doc, "services", services)
+	doc.HeadComment = "Written by stend for the stand " + env.ID() +
+		" when it restarted " + service + " with this environment; up " +
+		"removes it."
+	data, err := encode(doc, env.ID(), "environment file")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(env.StateDir(), 0o755); err != nil {
+		return err
+	}
+	return writePrivate(path, data)
+}
+
+// removeEnvFiles removes the environment files of Restart.
+func removeEnvFiles(env *environ.Env) error {
+	entries, err := os.ReadDir(env.StateDir())
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if isEnvFile(e.Name()) {
+			if err := os.Remove(filepath.Join(env.StateDir(),
+				e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func isEnvFile(name string) bool {
+	return strings.HasPrefix(name, envFilePrefix) &&
+		strings.HasSuffix(name, envFileSuffix)
+}
+
+// Stop stops service and keeps its container.
+func (d *Driver) Stop(ctx context.Context, env *environ.Env,
+	service string) error {
+	if err := checkService(service); err != nil {
+		return err
+	}
+	c, err := d.command(env)
+	if err != nil {
+		return err
+	}
+	return c.Run(ctx, d.progress(), "stop", service)
+}
+
+// Start starts a stopped service again and waits until it is ready.
+func (d *Driver) Start(ctx context.Context, env *environ.Env,
+	service string) error {
+	if err := checkService(service); err != nil {
+		return err
+	}
+	c, err := d.command(env)
+	if err != nil {
+		return err
+	}
+	if err := c.Run(ctx, d.progress(), "start", service); err != nil {
+		return err
+	}
+	return d.wait(ctx, c, env, service)
+}
+
+// Exec runs cmd in the running service and returns its exit code. Without
+// s.TTY the command gets no terminal (exec -T). A service that is not
+// running is an error, not an exit code: compose's own errors share the
+// code 1 with the command.
+func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
+	cmd []string, s environ.Stdio) (int, error) {
+	if err := checkService(service); err != nil {
+		return -1, err
+	}
+	if len(cmd) == 0 {
+		return -1, errors.New("exec: no command")
+	}
+	c, err := d.command(env)
+	if err != nil {
+		return -1, err
+	}
+	containers, err := c.ps(ctx, service)
+	if err != nil {
+		return -1, err
+	}
+	if !running(containers) {
+		return -1, fmt.Errorf("%s of the stand %s is not running", service,
+			c.Project)
+	}
+	args := []string{"exec"}
+	if !s.TTY {
+		args = append(args, "-T")
+	}
+	args = append(append(args, service), cmd...)
+	err = c.Run(ctx, s, args...)
+	var e *Error
+	switch {
+	case errors.As(err, &e):
+		return e.Code, nil
+	case err != nil:
+		return -1, err
+	}
+	return 0, nil
+}
+
+// Logs writes the log of service to w, of all services when service is "".
+// With opts.Follow the end of ctx ends the log without an error.
+func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
+	w io.Writer, opts environ.LogsOptions) error {
+	c, err := d.command(env)
+	if err != nil {
+		return err
+	}
+	args := []string{"logs"}
+	if opts.Follow {
+		args = append(args, "--follow")
+	}
+	if opts.Tail > 0 {
+		args = append(args, "--tail", strconv.Itoa(opts.Tail))
+	}
+	if service != "" {
+		args = append(args, service)
+	}
+	err = c.Run(ctx, environ.Stdio{Stdout: w}, args...)
+	if err != nil && opts.Follow && ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// Addr returns the address on this machine of port of service, by
+// `docker compose port`. A port that is not published is ErrNotPublished.
+func (d *Driver) Addr(ctx context.Context, env *environ.Env, service string,
+	port int) (string, error) {
+	c, err := d.command(env)
+	if err != nil {
+		return "", err
+	}
+	return addr(ctx, c, service, port)
+}
+
+// addr returns the address of port of service as host:port. A port
+// published on every address of the machine is given as 127.0.0.1 or ::1.
+func addr(ctx context.Context, c *Command, service string,
+	port int) (string, error) {
+	notPublished := fmt.Errorf("port %d of %s: %w", port, service,
+		ErrNotPublished)
+	out, err := c.Output(ctx, "port", service, strconv.Itoa(port))
+	var e *Error
+	if errors.As(err, &e) && strings.HasPrefix(e.Stderr, "no port ") {
+		// the container does not even expose the port
+		return "", notPublished
+	}
+	if err != nil {
+		return "", err
+	}
+	line := firstLine(string(out), "")
+	host, p, err := net.SplitHostPort(line)
+	if err != nil {
+		return "", fmt.Errorf("docker compose port %s %d: %q: want "+
+			"host:port", service, port, line)
+	}
+	if p == "0" {
+		return "", notPublished
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return net.JoinHostPort(host, p), nil
+}
+
+// command returns the docker compose command of the stand env with the
+// files stend wrote for it: the compose files of the project, then the
+// override file, the sidecar file and the environment files of Restart that
+// are in the state directory.
+func (d *Driver) command(env *environ.Env) (*Command, error) {
+	c, err := New(env, d.Runner)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(env.StateDir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	has := map[string]bool{}
+	var envFiles []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		has[e.Name()] = true
+		if isEnvFile(e.Name()) {
+			envFiles = append(envFiles, e.Name())
+		}
+	}
+	var names []string
+	for _, name := range []string{OverrideFile, SidecarFile} {
+		if has[name] {
+			names = append(names, name)
+		}
+	}
+	for _, name := range append(names, envFiles...) {
+		c.Files = append(c.Files, filepath.Join(env.StateDir(), name))
+	}
+	return c, nil
+}
+
+// progress returns the streams of the commands that change the stand.
+func (d *Driver) progress() environ.Stdio {
+	if d.Progress == nil {
+		return environ.Stdio{}
+	}
+	return environ.Stdio{Stdout: d.Progress, Stderr: d.Progress}
+}
+
+func checkService(service string) error {
+	if !serviceName.MatchString(service) {
+		return fmt.Errorf("service %q: want the name of a service of the "+
+			"stand", service)
+	}
+	return nil
+}
+
+// checkOwner returns a *ForeignError when containers of the compose project
+// of env were started in another project directory.
+func checkOwner(ctx context.Context, c *Command, env *environ.Env) error {
+	var out bytes.Buffer
+	err := c.run(ctx, "docker ps", []string{"ps", "--all",
+		"--filter", "label=" + projectLabel + "=" + c.Project,
+		"--format", `{{.Label "` + workingDirLabel + `"}}`,
+	}, environ.Stdio{Stdout: &out})
+	if err != nil {
+		return err
+	}
+	root := env.Manifest.Paths.Root
+	for line := range strings.Lines(out.String()) {
+		dir := strings.TrimSpace(line)
+		if dir == "" || sameDir(dir, root) {
+			continue
+		}
+		_, err := os.Stat(dir)
+		return &ForeignError{ID: c.Project, Dir: dir,
+			Gone: errors.Is(err, fs.ErrNotExist)}
+	}
+	return nil
+}
+
+// sameDir tells whether the paths a and b name one directory, also through
+// a symbolic link.
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
+}
+
+// container is a container of the stand, as `docker compose ps` shows it.
+type container struct {
+	Name     string `json:"Name"`
+	Service  string `json:"Service"`
+	State    string `json:"State"`
+	Health   string `json:"Health"`
+	ExitCode int    `json:"ExitCode"`
+}
+
+// ps returns the containers of services, running or not.
+func (c *Command) ps(ctx context.Context,
+	services ...string) ([]container, error) {
+	args := append([]string{"ps", "--all", "--format", "json"}, services...)
+	out, err := c.Output(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	return parsePS(out)
+}
+
+// parsePS reads the output of `docker compose ps --format json`: a JSON
+// object a line, or an array from compose before 2.21.
+func parsePS(data []byte) ([]container, error) {
+	var all []container
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var raw json.RawMessage
+		err := dec.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			return all, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("docker compose ps: %w", err)
+		}
+		var cs []container
+		if raw[0] == '[' {
+			err = json.Unmarshal(raw, &cs)
+		} else {
+			cs = make([]container, 1)
+			err = json.Unmarshal(raw, &cs[0])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("docker compose ps: %w", err)
+		}
+		all = append(all, cs...)
+	}
+}
+
+// running tells whether one of containers runs.
+func running(containers []container) bool {
+	for _, c := range containers {
+		if c.State == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+// waiting is a service that is not ready yet, and why.
+type waiting struct {
+	service, reason string
+}
+
+// wait waits until services of the stand env are ready (see ready). A
+// service that exits, or whose health check cannot reach it, fails at
+// once; one that is not ready in time fails with the last lines of its
+// log.
+func (d *Driver) wait(ctx context.Context, c *Command, env *environ.Env,
+	services ...string) error {
+	timeout := cmp.Or(d.HealthTimeout, DefaultHealthTimeout)
+	deadline := time.Now().Add(timeout)
+	for {
+		containers, err := c.ps(ctx, services...)
+		if err != nil {
+			return err
+		}
+		var left []waiting
+		for _, s := range services {
+			reason, err := d.ready(ctx, c, env, s, containers)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				left = append(left, waiting{s, reason})
+			}
+		}
+		if len(left) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			var errs []error
+			for _, w := range left {
+				errs = append(errs, failed(ctx, c, w.service,
+					fmt.Sprintf("is not ready after %s: %s", timeout, w.reason)))
+			}
+			return errors.Join(errs...)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(cmp.Or(d.poll, defaultPoll)):
+		}
+	}
+}
+
+// ready returns why service is not ready yet, or "" when it is: its
+// containers run and pass their health check of the compose files, and the
+// health check of the manifest answers 2xx: app.health of the application,
+// the API of the sidecar. The error is for a service that will not get
+// ready: it exited, or the health check of the manifest has no port to go
+// to.
+func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
+	service string, all []container) (string, error) {
+	n := 0
+	for _, ct := range all {
+		if ct.Service != service {
+			continue
+		}
+		n++
+		switch {
+		case ct.State == "exited" || ct.State == "dead":
+			return "", failed(ctx, c, service,
+				fmt.Sprintf("exited with code %d", ct.ExitCode))
+		case ct.State != "running":
+			return "the container is " + ct.State, nil
+		case ct.Health != "" && ct.Health != "healthy":
+			return "its health check is " + ct.Health, nil
+		}
+	}
+	if n == 0 {
+		return "no container", nil
+	}
+
+	m := env.Manifest
+	var key, path string
+	var port int
+	switch service {
+	case m.App.Service:
+		key, port, path = "app.health", m.App.Port, m.App.Health
+	case m.Stend.Service:
+		key, port, path = "stend.port", m.Stend.Port, sidecarHealth
+	}
+	if path == "" {
+		return "", nil
+	}
+	a, err := addr(ctx, c, service, port)
+	switch {
+	case errors.Is(err, ErrNotPublished):
+		return "", fmt.Errorf("%s: %w; stend checks it from this machine: "+
+			"publish the port in the compose files", key, err)
+	case err != nil:
+		return err.Error(), nil
+	}
+	return d.get(ctx, "http://"+a+"/"+strings.TrimPrefix(path, "/")), nil
+}
+
+// get returns why a GET of url does not answer 2xx, or "" when it does.
+func (d *Driver) get(ctx context.Context, url string) string {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err.Error()
+	}
+	client := d.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err.Error()
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return "GET " + url + ": " + resp.Status
+	}
+	return ""
+}
+
+// failed returns the error of a service that did not get ready, with the
+// last lines of its log.
+func failed(ctx context.Context, c *Command, service, what string) error {
+	out, err := c.Output(ctx, "logs", "--no-color", "--tail",
+		strconv.Itoa(logTail), service)
+	var log strings.Builder
+	switch text := strings.TrimRight(string(out), "\n"); {
+	case err != nil:
+		log.WriteString("  (no log: " + err.Error() + ")")
+	case strings.TrimSpace(text) == "":
+		log.WriteString("  (the log is empty)")
+	default:
+		for line := range strings.Lines(text) {
+			log.WriteString("  " + line)
+		}
+	}
+	return fmt.Errorf("%s %s; the last lines of its log:\n%s", service, what,
+		log.String())
+}

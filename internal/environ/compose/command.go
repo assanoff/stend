@@ -94,8 +94,8 @@ type Command struct {
 	// a later one wins. Without them compose does not read .env either, so
 	// the compose files see the variables the manifest sees.
 	EnvFiles []string
-	// Vars are extra variables for the compose files (compose.env). They
-	// win over the environment and the env files.
+	// Vars are extra variables for the compose files: SourceVar and
+	// compose.env. They win over the environment and the env files.
 	Vars map[string]string
 	// Environ is the environment of the command; nil is the environment of
 	// this process.
@@ -103,6 +103,12 @@ type Command struct {
 	// Runner runs the command; nil is Exec.
 	Runner Runner
 }
+
+// SourceVar is the variable that gives the compose files the directory of
+// the application's sources, env.Source: in a repository of tests of many
+// applications a build context such as ${STEND_SOURCE:-.} finds them,
+// while relative paths start at the test project. compose.env may set it.
+const SourceVar = "STEND_SOURCE"
 
 // New returns the docker compose command of the stand env. Without
 // compose.files in the manifest the files are those compose itself would
@@ -122,12 +128,21 @@ func New(env *environ.Env, run Runner) (*Command, error) {
 	for i, f := range m.EnvFiles {
 		envFiles[i] = m.Path(f)
 	}
+	vars := maps.Clone(m.Compose.Env)
+	if env.Source != "" {
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		if _, ok := vars[SourceVar]; !ok {
+			vars[SourceVar] = env.Source
+		}
+	}
 	return &Command{
 		Project:  env.ID(),
 		Dir:      m.Paths.Root,
 		Files:    files,
 		EnvFiles: envFiles,
-		Vars:     m.Compose.Env,
+		Vars:     vars,
 		Environ:  env.Environ,
 		Runner:   run,
 	}, nil

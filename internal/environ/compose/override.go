@@ -84,10 +84,12 @@ func Override(env *environ.Env, cfg *Config) ([]byte, error) {
 }
 
 // encode returns the compose file doc of the stand id; what names the file
-// in errors.
+// in errors. A doc without a head comment gets one that says who wrote it.
 func encode(doc *yaml.Node, id, what string) ([]byte, error) {
-	doc.HeadComment = "Written by stend for the stand " + id +
-		" on every up: edits are lost."
+	if doc.HeadComment == "" {
+		doc.HeadComment = "Written by stend for the stand " + id +
+			" on every up: edits are lost."
+	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)

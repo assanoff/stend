@@ -215,6 +215,41 @@ func TestEnv(t *testing.T) {
 	}
 }
 
+func TestEnv_Source(t *testing.T) {
+	env := stand("/tests")
+	env.Source = "/src/orders-api"
+	c, err := New(env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Env(); !slices.Contains(got, "STEND_SOURCE=/src/orders-api") {
+		t.Errorf("Env lacks the source: %q", got)
+	}
+	if _, ok := env.Manifest.Compose.Env[SourceVar]; ok {
+		t.Errorf("New changed compose.env of the manifest")
+	}
+
+	// compose.env wins
+	env.Manifest.Compose.Env = map[string]string{SourceVar: "/elsewhere"}
+	if c, err = New(env, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Env(); !slices.Contains(got, "STEND_SOURCE=/elsewhere") {
+		t.Errorf("Env with compose.env %s: %q", SourceVar, got)
+	}
+
+	// without a source, and without compose.env
+	env.Source, env.Manifest.Compose.Env = "", nil
+	if c, err = New(env, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range c.Env() {
+		if strings.HasPrefix(kv, SourceVar+"=") {
+			t.Errorf("Env without a source has %s", kv)
+		}
+	}
+}
+
 func TestEnv_ProcessEnvironment(t *testing.T) {
 	t.Setenv("STEND_COMPOSE_TEST", "yes")
 	env := stand("/src/orders-api")

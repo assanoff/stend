@@ -104,6 +104,9 @@ type Stdio struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+	// TTY runs the command in a terminal: Stdin and Stdout are the terminal
+	// stend runs in, as for an interactive shell.
+	TTY bool
 }
 
 // LogsOptions selects the part of a log.
