@@ -1,0 +1,94 @@
+{
+  "name": "orders-api",
+  "networks": {
+    "default": {
+      "name": "orders-api_default"
+    }
+  },
+  "services": {
+    "app": {
+      "build": {
+        "context": "/src/orders-api",
+        "dockerfile": "Dockerfile"
+      },
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "rabbitmq": {
+          "condition": "service_started",
+          "required": true
+        }
+      },
+      "environment": {
+        "DB_HOST": "postgres"
+      },
+      "networks": {
+        "default": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "protocol": "tcp",
+          "published": "8080",
+          "target": 8080
+        }
+      ]
+    },
+    "postgres": {
+      "container_name": "orders-pg",
+      "environment": {
+        "POSTGRES_DB": "orders",
+        "POSTGRES_PASSWORD": "${DB_PASS}",
+        "POSTGRES_USER": "orders"
+      },
+      "healthcheck": {
+        "interval": "2s",
+        "test": [
+          "CMD",
+          "pg_isready",
+          "-U",
+          "orders"
+        ]
+      },
+      "image": "postgres:17-alpine",
+      "networks": {
+        "default": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "protocol": "tcp",
+          "published": "5432",
+          "target": 5432
+        }
+      ]
+    },
+    "rabbitmq": {
+      "environment": {
+        "RABBITMQ_DEFAULT_PASS": "p$$ss",
+        "RABBITMQ_DEFAULT_USER": "orders"
+      },
+      "image": "rabbitmq:3.13-management-alpine",
+      "networks": {
+        "default": null
+      }
+    },
+    "redis": {
+      "image": "redis:7-alpine",
+      "networks": {
+        "default": null
+      }
+    },
+    "reports-db": {
+      "environment": {
+        "POSTGRES_PASSWORD": "reports"
+      },
+      "image": "docker.io/library/postgres:16",
+      "networks": {
+        "default": null
+      }
+    }
+  }
+}

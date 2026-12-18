@@ -1,0 +1,6 @@
+# Defaults of the stend projects below this directory, written by stend init
+# --workspace. A project's own files win over them, and paths are relative
+# to each project. For example, the image of the sidecar:
+#
+# stend:
+#   image: ghcr.io/assanoff/stend:X.Y.Z

@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=orders
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5672:5672"
+  jaeger:
+    image: jaegertracing/jaeger:2.20.0
+    profiles: [observability]

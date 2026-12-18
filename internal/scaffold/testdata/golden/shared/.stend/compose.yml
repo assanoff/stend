@@ -1,0 +1,9 @@
+# The application, written by stend init. Paths are relative to the project
+# directory; STEND_SOURCE is the directory of the sources.
+services:
+  orders:
+    build:
+      context: ${STEND_SOURCE:-.}
+    ports: ["8080"]
+    # TODO: set the environment of orders, such as the address of its database
+  # TODO: add the services orders needs, such as its database

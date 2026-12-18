@@ -1,0 +1,44 @@
+{
+  "name": "orders-api",
+  "networks": {
+    "default": {
+      "name": "orders-api_default"
+    }
+  },
+  "services": {
+    "api": {
+      "build": {
+        "context": "/src/orders-api",
+        "dockerfile": "Dockerfile"
+      },
+      "networks": {
+        "default": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "protocol": "tcp",
+          "target": 8080
+        }
+      ]
+    },
+    "postgres": {
+      "environment": {
+        "POSTGRES_PASSWORD": "${PG_PASS:?set PG_PASS}"
+      },
+      "image": "postgres",
+      "networks": {
+        "default": null
+      }
+    },
+    "worker": {
+      "build": {
+        "context": "/src/orders-api",
+        "dockerfile": "Dockerfile.worker"
+      },
+      "networks": {
+        "default": null
+      }
+    }
+  }
+}

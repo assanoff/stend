@@ -30,6 +30,7 @@ type Opts struct {
 	Report   reportCommand   `command:"report"   description:"HTML report: open"`
 	Coverage coverageCommand `command:"coverage" description:"service code coverage from e2e tests: report|open"`
 	Version  versionCommand  `command:"version"  description:"print the version"`
+	Init     initCommand     `command:"init"     description:"write .stend/ of the project here: the manifest of its stand, found out from its compose files, and a smoke test when it has no tests"`
 	Up       upCommand       `command:"up"       description:"build and start the stand of the project (.stend/stend.yaml), wait for its health and print its addresses"`
 	Down     downCommand     `command:"down"     description:"stop and remove the stand of the project"`
 	PS       psCommand       `command:"ps"       description:"list the stands of the project with their addresses; in a workspace root, of all its projects"`

@@ -119,10 +119,15 @@ func (h *Hurl) Run(ctx context.Context, args []string, stdout,
 	go func() {
 		select {
 		case <-ctx.Done():
-			stopped <- h.stop(ctx, n)
 		case <-done:
-			stopped <- nil
+			// a run that ends with its context is stopped too: select
+			// picks either case when both are ready
+			if ctx.Err() == nil {
+				stopped <- nil
+				return
+			}
 		}
+		stopped <- h.stop(ctx, n)
 	}()
 	code, err := h.driver.Exec(ctx, h.env, h.service(), cmd,
 		environ.Stdio{Stdout: stdout, Stderr: stderr})

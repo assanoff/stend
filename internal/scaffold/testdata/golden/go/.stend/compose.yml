@@ -1,0 +1,10 @@
+# The application, written by stend init. Paths are relative to the project
+# directory; STEND_SOURCE is the directory of the sources.
+services:
+  app:
+    build:
+      context: ${STEND_SOURCE:-.}
+      dockerfile: .stend/Dockerfile  # copies the binary of build.run
+    ports: ["8080"]
+    # TODO: set the environment of app, such as the address of its database
+  # TODO: add the services app needs, such as its database

@@ -166,6 +166,13 @@ func (x *expander) expand(s, key string) (string, bool) {
 	return s, true
 }
 
+// CheckVars reports a variable in s that a value of the manifest cannot
+// hold: only ${NAME} and ${NAME:-default} are expanded.
+func CheckVars(s string) error {
+	_, err := expand(s, func(string) (string, bool) { return "", true })
+	return err
+}
+
 var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // expand replaces ${NAME} and ${NAME:-default} in s with values of lookup;

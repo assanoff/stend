@@ -1,0 +1,20 @@
+# The stand of orders-api, written by stend init: stend up starts it,
+# stend suite runs the tests in it and stend down removes it.
+project: orders-api
+dir: .  # holds tests/, mocks/ and scenarios/
+source: { git: git@git.example.org:shop/orders-api.git }  # its directory here: see ~/.stend/config.yaml
+compose:
+  files: [docker-compose.yml]
+app:
+  service: orders-api
+  port: 8080
+  # health: /health  # answers 2xx once the application is ready
+stend:
+  service: e2e-stend  # described in the compose files
+  # TODO: stend.port: e2e-stend does not publish port 9000: add it to its ports in the compose files, stend reaches the sidecar there
+  port: 9000
+vars:  # variables of the hurl files, inside the stand
+  host: orders-api:8080
+# reset:  # what remigrate of suite.conf runs
+#   remigrate:
+#     - { service: orders-api, run: <a command that recreates the database> }

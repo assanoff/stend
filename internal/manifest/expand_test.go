@@ -71,6 +71,32 @@ func TestExpand_Errors(t *testing.T) {
 	}
 }
 
+func TestCheckVars(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string // in the error; empty for none
+	}{
+		{in: "plain"},
+		{in: "${DB_PASS}"},
+		{in: "p$$w ${A:-x${B}y} $HOME"},
+		{in: "${A:?required}", want: "${A:?required}: want ${NAME}"},
+		{in: "${A-x}", want: "${A-x}: want ${NAME}"},
+		{in: "${A:-${B?x}}", want: "${B?x}: want ${NAME}"},
+		{in: "${A", want: "no closing }"},
+	}
+	for _, tt := range tests {
+		err := CheckVars(tt.in)
+		switch {
+		case tt.want == "" && err != nil:
+			t.Errorf("CheckVars(%q) = %v", tt.in, err)
+		case tt.want != "" && (err == nil ||
+			!strings.Contains(err.Error(), tt.want)):
+			t.Errorf("CheckVars(%q) = %v, want an error with %q",
+				tt.in, err, tt.want)
+		}
+	}
+}
+
 func TestEnvParse(t *testing.T) {
 	tests := []struct {
 		name string

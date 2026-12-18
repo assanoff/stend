@@ -94,12 +94,22 @@ func SidecarImage(m *manifest.Manifest, version string) (string, error) {
 	if m.Stend.Image != "" {
 		return m.Stend.Image, nil
 	}
-	if !release.MatchString(version) {
+	image, ok := ReleaseImage(version)
+	if !ok {
 		return "", m.Problem("stend.image", "required: this stend is %s, "+
 			"not a release, and has no image of its own; set it to an "+
 			"image of stend", version)
 	}
-	return ImageRepo + ":" + strings.TrimPrefix(version, "v"), nil
+	return image, nil
+}
+
+// ReleaseImage returns the image of stend version: only a release vX.Y.Z
+// has one, not a (devel) build, nor a pseudo-version.
+func ReleaseImage(version string) (string, bool) {
+	if !release.MatchString(version) {
+		return "", false
+	}
+	return ImageRepo + ":" + strings.TrimPrefix(version, "v"), true
 }
 
 // WriteSidecar adds the stend sidecar to the stand env, whose compose files

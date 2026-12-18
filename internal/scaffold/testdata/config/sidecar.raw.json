@@ -1,0 +1,58 @@
+{
+  "name": "orders-api",
+  "networks": {
+    "default": {
+      "name": "orders-api_default"
+    }
+  },
+  "services": {
+    "e2e-stend": {
+      "depends_on": {
+        "orders-api": {
+          "condition": "service_started",
+          "required": true
+        }
+      },
+      "environment": {
+        "STEND_PORT": "9000"
+      },
+      "image": "ghcr.io/assanoff/stend:1.2.0",
+      "networks": {
+        "default": null
+      }
+    },
+    "orders-api": {
+      "build": {
+        "context": "/src/orders-api/${STEND_SOURCE:-.}",
+        "dockerfile": "Dockerfile"
+      },
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "expose": [
+        "8080"
+      ],
+      "networks": {
+        "default": null
+      }
+    },
+    "postgres": {
+      "environment": {
+        "POSTGRES_PASSWORD": "orders"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "pg_isready"
+        ]
+      },
+      "image": "postgres:16",
+      "networks": {
+        "default": null
+      }
+    }
+  }
+}

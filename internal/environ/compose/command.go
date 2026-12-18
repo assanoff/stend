@@ -169,17 +169,28 @@ func composeFiles(m *manifest.Manifest) ([]string, error) {
 		}
 		return files, nil
 	}
-	base, ok := firstFile(m.Paths.Root, defaultFiles)
-	if !ok {
+	files := DefaultFiles(m.Paths.Root)
+	if len(files) == 0 {
 		return nil, fmt.Errorf("%s: compose.files: not set, and %s has none of %s",
 			filepath.Join(".stend", "stend.yaml"), m.Paths.Root,
 			strings.Join(defaultFiles, ", "))
 	}
+	return files, nil
+}
+
+// DefaultFiles returns the compose files compose itself takes in dir when
+// it is given none, as absolute paths: the first of its usual names, then
+// the first override file. It is nil when dir has none of the usual names.
+func DefaultFiles(dir string) []string {
+	base, ok := firstFile(dir, defaultFiles)
+	if !ok {
+		return nil
+	}
 	files := []string{base}
-	if o, ok := firstFile(m.Paths.Root, overrideFiles); ok {
+	if o, ok := firstFile(dir, overrideFiles); ok {
 		files = append(files, o)
 	}
-	return files, nil
+	return files
 }
 
 // firstFile returns the first of names that is a file in dir.
@@ -383,6 +394,7 @@ type Service struct {
 	Build         *Build                 `json:"build"`
 	ContainerName string                 `json:"container_name"`
 	Ports         []Port                 `json:"ports"`
+	Expose        []string               `json:"expose"`
 	NetworkMode   string                 `json:"network_mode"`
 	Networks      map[string]*Attachment `json:"networks"`
 	DependsOn     map[string]Dependency  `json:"depends_on"`

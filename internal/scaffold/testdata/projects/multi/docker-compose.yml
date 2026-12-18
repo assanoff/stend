@@ -1,0 +1,13 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8080"
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+  postgres:
+    image: postgres
+    environment:
+      POSTGRES_PASSWORD: ${PG_PASS:?set PG_PASS}
