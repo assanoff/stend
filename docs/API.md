@@ -658,7 +658,9 @@ when there is only one):
 | `GET /api/hurl/case`, `POST /api/hurl/case` | case of a test, `<name>.json` beside it (`path=<file.hurl>`), or of a suite, its `suite.json` (`suite=<name>`): its card, with `edit=1` the form; write it |
 | `GET /api/hurl/overview` | overview of a suite (`suite=<name>`): its case, then its tests with theirs |
 | `GET /api/hurl/edit` | plain-text editor |
-| `GET /api/hurl/report/` | latest HTML report (`<workspace>/report`), including `coverage/` when built |
+| `GET /api/hurl/report/` | latest HTML report, including `coverage/` when built: of the newer `index.html` of `<workspace>/report` (runs from the UI) and `<workspace>/host-report` (the report of the stand or of the project, mounted read-only) |
+| `POST /api/hurl/progress` | a step of a run on the host (`stend suite` posts each one): paths relative to the project; the stend takes the service of that name or its only service, 404 for another; 204 |
+| `GET /api/hurl/live` | every run, live, as server-sent events: the state of every file first, then each change as out-of-band swaps |
 
 Scenario builder, `/api/scenario`:
 

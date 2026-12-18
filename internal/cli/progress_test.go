@@ -58,7 +58,7 @@ func (s *stend) posted() []hurl.Progress {
 func TestReporterRun(t *testing.T) {
 	s := newStend(t, http.StatusNoContent, http.StatusOK)
 	var warn strings.Builder
-	root := "/home/u/e2e/notifications"
+	root := "/home/u/e2e/orders-api"
 	a, b := root+"/tests/01.s/01.a.hurl", root+"/tests/01.s/02.b.hurl"
 	ok := hurl.Outcome{OK: true, TimeMS: 13, AssertsOK: 65, AssertsTotal: 65, Requests: 5, Counted: true}
 
@@ -79,7 +79,7 @@ func TestReporterRun(t *testing.T) {
 		t.Fatalf("posted %d steps, want %d: %+v", len(got), len(want), got)
 	}
 	for i := range want {
-		want[i].Run, want[i].Service = got[0].Run, "notifications"
+		want[i].Run, want[i].Service = got[0].Run, "orders-api"
 		if !progressEqual(got[i], want[i]) {
 			t.Errorf("step %d = %+v, want %+v", i, got[i], want[i])
 		}

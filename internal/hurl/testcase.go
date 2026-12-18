@@ -15,8 +15,7 @@ import (
 // reader who has never seen the API can follow. It is <name>.json beside
 // <name>.hurl in the suite directory; the hurl file is how the test checks it.
 // The runs never read it (they take *.hurl only): it is for the people who
-// read the suite, and the e2e-writer agent of the feature workflow writes it
-// with the test.
+// read the suite, and it is written with the test.
 //
 // Steps are what a user or another service does and what they see after it,
 // in the words of the domain: no paths, methods or status codes. Context is
