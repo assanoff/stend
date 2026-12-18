@@ -42,7 +42,8 @@ func (p Paths) rel(file string) string {
 // Find returns the project of dir: the nearest directory from dir upwards
 // that holds .stend/stend.yaml. It looks for the file, not for .stend/,
 // because ~/.stend/ is not a project. The workspace file is the nearest
-// .stend/workspace.yaml at the project or above it.
+// .stend/workspace.yaml at the project or above it. Files of another user
+// are passed over (see trusted).
 func Find(dir string) (Paths, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -63,11 +64,10 @@ func Find(dir string) (Paths, error) {
 }
 
 // findUp returns the nearest directory from dir upwards whose .stend/ holds
-// the file name.
+// the file name, and both belong to the user or to root (see trusted).
 func findUp(dir, name string) (string, bool) {
 	for {
-		fi, err := os.Stat(filepath.Join(dir, ".stend", name))
-		if err == nil && !fi.IsDir() {
+		if owned(filepath.Join(dir, ".stend"), name) {
 			return dir, true
 		}
 		parent := filepath.Dir(dir)
@@ -76,4 +76,15 @@ func findUp(dir, name string) (string, bool) {
 		}
 		dir = parent
 	}
+}
+
+// owned tells whether the directory dir holds the file name and both are
+// trusted.
+func owned(dir, name string) bool {
+	di, err := os.Stat(dir)
+	if err != nil || !trusted(di) {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(dir, name))
+	return err == nil && !fi.IsDir() && trusted(fi)
 }
