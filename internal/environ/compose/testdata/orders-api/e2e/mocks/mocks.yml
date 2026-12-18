@@ -1,0 +1,10 @@
+# payments, where orders-api charges a new order. In the stand PAYMENTS_URL
+# leads to the mock engine of stend, which answers with this mock.
+- request:
+    method: POST
+    path: /v1/payments
+  response:
+    status: 201
+    headers:
+      Content-Type: application/json
+    body: '{"payment_id": "pay-1"}'

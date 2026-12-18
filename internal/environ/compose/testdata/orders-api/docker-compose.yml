@@ -1,0 +1,50 @@
+# orders-api with its database, as one would start it by hand. The fixed
+# host ports, container names and network and volume names are on purpose:
+# stend replaces them in its override file, so copies of the stand run side by
+# side. There is no stend service: stend adds its sidecar itself.
+services:
+  app:
+    build:
+      # STEND_SOURCE is the directory of the sources, also when they are in
+      # another repository than this file.
+      context: ${STEND_SOURCE:-.}
+      dockerfile: .stend/Dockerfile
+    container_name: orders-app
+    environment:
+      # The container name of the database: stend keeps it as an alias
+      # inside each copy of the stand.
+      DATABASE_URL: postgres://orders:orders@orders-postgres:5432/orders?sslmode=disable
+      # payments is a name of the stend sidecar (stend.aliases).
+      PAYMENTS_URL: http://payments:8080
+    ports:
+      - "48080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [orders]
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: orders-postgres
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders
+      POSTGRES_DB: orders
+    ports:
+      - "45432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orders -d orders"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [orders]
+
+networks:
+  orders:
+    name: orders-net
+
+volumes:
+  pgdata:
+    name: orders-pgdata

@@ -80,6 +80,15 @@ test:
 	mkdir -p coverage
 	go test -v -race -coverprofile=coverage/test-cover.out ./internal/... ./cmd/...
 
+# test-docker runs the integration tests with real Docker: stands of the
+# service in internal/environ/compose/testdata/orders-api, with an image of
+# stend built from this checkout (stend-test:<random>, removed afterwards).
+# It needs Docker with compose 2.24 or later, Go and git; make test does not
+# run them.
+.PHONY: test-docker
+test-docker:
+	go test -tags docker -count=1 -timeout 30m -v -run '^TestIntegration' ./internal/environ/compose/
+
 .PHONY: clean
 clean:
 	rm -rf ./build ./coverage

@@ -1,0 +1,20 @@
+# The stand of orders-api: stend up builds and starts it, stend suite runs
+# the tests of e2e/ inside it, stend down removes it.
+project: orders-api
+dir: e2e
+source: .
+build:
+  run:
+    - go build -trimpath ${STEND_COVER_FLAGS} -o bin/orders-api .
+  env: { GOOS: linux, CGO_ENABLED: "0" }
+compose:
+  files: [docker-compose.yml]
+app: { service: app, port: 8080, health: /health }
+stend:
+  aliases: [payments]
+  postgres: { DB_HOST: postgres, DB_USER: orders, DB_PASS: orders, DB_NAME: orders }
+vars: { host: "app:8080", stend_host: "localhost:8081" }
+reset:
+  remigrate:
+    - { service: app, run: /orders-api migrate }
+coverage: { packages: ./... }

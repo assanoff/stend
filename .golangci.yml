@@ -1,4 +1,8 @@
 version: "2"
+run:
+  # the integration test of internal/environ/compose (make test-docker)
+  build-tags:
+    - docker
 linters:
   exclusions:
     generated: lax
