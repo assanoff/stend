@@ -33,12 +33,31 @@ Principles:
   editors for `vars.env` and service `.env` files, suite descriptions.
 - Suite orchestration: discovery, reset strategies, matrix runs, service environment variants.
 - Scenario builder: bundles of referenced and inline Hurl steps compiled into one `.hurl`.
-- CLI: `serve`, `run`, `suite`, `mocks`, `db`, `publish`, `scenario`, `report`, `coverage`,
-  `version`.
+- Stands (phase 1 of [the server design](docs/design/server.md)): a project describes its stand
+  in `.stend/stend.yaml`; `stend up` builds the application on the host, starts its compose files
+  with ephemeral ports of `127.0.0.1` and a generated stend sidecar, and `stend suite` runs hurl
+  inside the stand. Stands of different applications, and named copies of one, run side by side.
+- CLI: `init`, `check`, `config`, `up`, `down`, `ps`, `logs`, `exec`, `open`, `prune`, `serve`,
+  `run`, `suite`, `mocks`, `db`, `publish`, `scenario`, `report`, `coverage`, `version`.
 - Code coverage reports for the service under test from `go build -cover` binaries.
 - API reference page built from the module route metadata.
 
 ## Directions
+
+### stend as a server
+
+[docs/design/server.md](docs/design/server.md): many parallel runs, of one application or of
+different ones, locally, on a shared server and as checks of merge requests. In phases, each
+useful on its own:
+
+- [x] 0: hurl's `retry` in place of fixed sleeps in suites; no change in stend.
+- [x] 1: `.stend/`, `stend init`, the compose driver, the generated sidecar, `up`/`down`/`suite`,
+  the host build.
+- [ ] 2: `stend server --agent`: history in `~/.stend/`, a page per run, holding a stand, a proxy.
+- [ ] 3: `parallel: N`, a warm pool, reruns of failed suites, test history, coverage trend.
+- [ ] 4: a gRPC bridge for hurl tests; independent of 2 and 3.
+- [ ] 5: separate agents, Postgres, S3, authentication, GitLab/GitHub, `stend submit`.
+- [ ] 6: a k8s driver, BuildKit builds, a helm chart.
 
 ### First public release
 
