@@ -158,6 +158,14 @@ func TestLoad_Minimal(t *testing.T) {
 	if got := m.Path("/abs/report"); got != "/abs/report" {
 		t.Errorf("Path(/abs/report) = %s", got)
 	}
+
+	m = load(t, map[string]string{
+		".stend/stend.yaml": "project: orders-api\n" +
+			"app: { service: app, port: 8080 }\ncoverage: { packages: ./... }\n",
+	})
+	if m.Coverage == nil || m.Coverage.Dir != DefaultCoverDir {
+		t.Errorf("coverage = %+v, want the default dir", m.Coverage)
+	}
 }
 
 func TestLoad_MergeOrder(t *testing.T) {

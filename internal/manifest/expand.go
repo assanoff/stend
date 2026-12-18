@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -86,6 +87,11 @@ func (m *Manifest) Expand(environ func(string) (string, bool)) (*Env, error) {
 	x.walk(reflect.ValueOf(m).Elem(), "")
 	if len(x.errs) > 0 {
 		return nil, errors.Join(x.errs...)
+	}
+	// checks of values that may hold ${VAR}
+	if c := m.Coverage; c != nil && !path.IsAbs(c.Dir) {
+		return nil, m.problem("coverage.dir",
+			"%q: want an absolute path in the application's container", c.Dir)
 	}
 	return e, nil
 }

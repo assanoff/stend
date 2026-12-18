@@ -4,13 +4,23 @@
 package environ
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 
 	"github.com/assanoff/stend/internal/manifest"
 )
+
+// ManagedLabel marks every service of a stand, with the value "true": prune
+// touches nothing without it.
+const ManagedLabel = "stend.io/managed"
+
+// DefaultName names the default stand in the state directory. A copy cannot
+// take it.
+const DefaultName = "default"
 
 // Env is one environment: a copy of the stand of a project. A project has a
 // default stand and any number of named copies, which run side by side.
@@ -46,14 +56,44 @@ func (e *Env) ID() string {
 	return e.Manifest.Project + "_" + e.Name
 }
 
+// StateDir returns the directory of the stand's own files on this machine,
+// .stend/state/envs/<name>/ of the project, DefaultName for the default
+// stand. It holds the generated files, the coverage counters and the report
+// of a copy.
+func (e *Env) StateDir() string {
+	name := cmp.Or(e.Name, DefaultName)
+	return filepath.Join(e.Manifest.Paths.Root, ".stend", "state", "envs", name)
+}
+
+// ReportDir returns the directory of the latest report of the stand: the
+// manifest's report for the default stand, report/ in StateDir for a copy.
+// Its coverage/ holds the coverage report.
+func (e *Env) ReportDir() string {
+	if e.Name == "" {
+		return e.Manifest.Path(e.Manifest.Report)
+	}
+	return filepath.Join(e.StateDir(), "report")
+}
+
+// CoverDir returns the directory of the coverage counters, which the
+// application writes through GOCOVERDIR.
+func (e *Env) CoverDir() string {
+	return filepath.Join(e.StateDir(), "covdata")
+}
+
 var copyName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // CheckName checks the name of a copy of a stand (--name): the rule of
-// project names, so that it can be a part of the compose project name.
+// project names, so that it can be a part of the compose project name, and
+// not DefaultName, which the default stand's files take.
 func CheckName(name string) error {
-	if !copyName.MatchString(name) {
+	switch {
+	case !copyName.MatchString(name):
 		return fmt.Errorf("--name %q: use lowercase letters, digits and "+
 			"hyphens, and start with a letter or a digit", name)
+	case name == DefaultName:
+		return fmt.Errorf("--name %q is the default stand: leave --name out",
+			name)
 	}
 	return nil
 }

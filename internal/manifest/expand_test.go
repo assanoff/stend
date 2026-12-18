@@ -323,6 +323,13 @@ func TestManifestExpand_Errors(t *testing.T) {
 			},
 		},
 		{
+			name: "a relative coverage dir, once expanded",
+			files: map[string]string{
+				".stend/stend.yaml": head + "coverage:\n  dir: ${COVER_DIR:-covdata}\n",
+			},
+			want: []string{`.stend/stend.yaml:4: coverage.dir: "covdata": want an absolute path`},
+		},
+		{
 			name: "a bad variable",
 			files: map[string]string{
 				".stend/stend.yaml": head + "report: \"${REPORT\"\n",

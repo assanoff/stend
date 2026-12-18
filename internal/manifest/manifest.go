@@ -23,6 +23,7 @@ const (
 	DefaultReport       = ".stend/state/report"
 	DefaultStendService = "stend"
 	DefaultStendPort    = 8081
+	DefaultCoverDir     = "/covdata"
 )
 
 // Manifest is the merged content of a project's files. Values are as
@@ -126,7 +127,9 @@ type Step struct {
 // Coverage turns on coverage of the application.
 type Coverage struct {
 	Packages string `yaml:"packages"`
-	Dir      string `yaml:"dir"`
+	// Dir is the directory of the coverage counters in the application's
+	// container, its GOCOVERDIR.
+	Dir string `yaml:"dir"`
 }
 
 // Origin is where a value was written. A default value has no file.
@@ -439,6 +442,9 @@ func (m *Manifest) setDefaults() {
 	}
 	if m.Stend.Port == 0 {
 		m.Stend.Port = DefaultStendPort
+	}
+	if m.Coverage != nil && m.Coverage.Dir == "" {
+		m.Coverage.Dir = DefaultCoverDir
 	}
 }
 

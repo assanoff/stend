@@ -1,0 +1,21 @@
+# Included by ../docker-compose.yml.
+services:
+  postgres:
+    image: postgres:16
+    container_name: orders-pg
+    ports: ["5432:5432"]
+    networks:
+      backend:
+        aliases: [db]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+  rabbitmq:
+    image: rabbitmq:3
+    container_name: rabbitmq # the service name: dropped, no alias needed
+    ports: ["5672:5672", "15672:15672"]
+networks:
+  backend:
+    name: orders-net
+volumes:
+  pgdata:
+    name: orders-pgdata
