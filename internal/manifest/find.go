@@ -3,9 +3,11 @@ package manifest
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // ErrNotFound means that neither the directory nor any directory above it
@@ -13,13 +15,15 @@ import (
 var ErrNotFound = errors.New("no .stend/stend.yaml here or above")
 
 // ErrUntrusted means that the nearest .stend/ that holds the file looked
-// for belongs, or its file belongs, to another user (see trusted), and
-// safeDirsVar does not name its directory.
+// for belongs, or its file belongs, to another user (see trusted), outside
+// a directory anyone can write to, and safeDirsVar does not name its
+// directory (see checkOwner).
 var ErrUntrusted = errors.New("dubious ownership")
 
 // safeDirsVar names the variable that lists the directories whose .stend/
 // stend reads whoever owns it, as git's safe.directory: absolute paths
-// joined by the list separator of the system (: on unix), or * for all.
+// joined by the list separator of the system (: on unix), or * for all but
+// those in a directory anyone can write to (see safeDir).
 const safeDirsVar = "STEND_SAFE_DIRS"
 
 // Paths locate the files of one project.
@@ -54,8 +58,9 @@ func (p Paths) Rel(file string) string {
 // Find returns the project of dir: the nearest directory from dir upwards
 // that holds .stend/stend.yaml. It looks for the file, not for .stend/,
 // because ~/.stend/ is not a project. The workspace file is the nearest
-// .stend/workspace.yaml at the project or above it. The nearest file of
-// another user is an ErrUntrusted (see trusted).
+// .stend/workspace.yaml at the project or above it. A file of another user
+// is passed over in /tmp and the like, and an ErrUntrusted elsewhere (see
+// checkOwner).
 func Find(dir string) (Paths, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -83,9 +88,9 @@ func Find(dir string) (Paths, error) {
 }
 
 // findUp returns the nearest directory from dir upwards whose .stend/ holds
-// the file name; "" when there is none. When the .stend/ or the file there
-// belongs to another user, findUp does not pass over it, which would take
-// a project for none, nor read it: it is an ErrUntrusted.
+// the file name; "" when there is none. A .stend/ or file of another user
+// is passed over when it lies in a directory anyone can write to, and an
+// ErrUntrusted anywhere else (see checkOwner).
 func findUp(dir, name string) (string, error) {
 	for {
 		ok, err := hasFile(dir, name)
@@ -103,47 +108,120 @@ func findUp(dir, name string) (string, error) {
 	}
 }
 
-// hasFile tells whether the .stend/ of dir holds the file name; an error
-// when one of the two belongs to another user (see checkOwner).
+// hasFile tells whether the .stend/ of dir holds the file name that stend
+// may read. A symbolic link, as .stend/ or as the file, counts as two
+// files: the link and the file it leads to, and both must pass checkOwner.
 func hasFile(dir, name string) (bool, error) {
-	sd := filepath.Join(dir, ".stend")
-	di, err := os.Stat(sd)
-	if err != nil {
+	sd := lookup(filepath.Join(dir, ".stend"))
+	if sd == nil || !sd[len(sd)-1].fi.IsDir() {
 		return false, nil
 	}
-	file := filepath.Join(sd, name)
-	fi, err := os.Stat(file)
-	if err != nil || fi.IsDir() {
+	file := lookup(filepath.Join(sd[len(sd)-1].path, name))
+	if file == nil || file[len(file)-1].fi.IsDir() {
 		return false, nil
 	}
-	if err := checkOwner(dir, sd, di); err != nil {
-		return false, err
-	}
-	if err := checkOwner(dir, file, fi); err != nil {
-		return false, err
+	for _, f := range append(sd, file...) {
+		ok, err := checkOwner(dir, f.path, f.fi)
+		if !ok || err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }
 
-// checkOwner returns an ErrUntrusted that names path, a .stend/ in dir or
-// a file of it with the info fi, and its owner, when it belongs to another
-// user and safeDirsVar names neither dir nor *.
-func checkOwner(dir, path string, fi fs.FileInfo) error {
-	if trusted(fi) || safeDir(dir) {
+// step is a file on the way to a file of .stend/, with the info of Lstat.
+type step struct {
+	path string
+	fi   fs.FileInfo
+}
+
+// lookup returns the file at path, and, when it is a symbolic link, the
+// file the link leads to after it; nil when nothing is there.
+func lookup(path string) []step {
+	fi, err := os.Lstat(path)
+	if err != nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %s belongs to %s, not to you or root, and stend "+
-		"reads no .stend/ of another user: chown it, or add %s to %s to "+
-		"read it anyway", ErrUntrusted, path, owner(fi), dir, safeDirsVar)
+	steps := []step{{path, fi}}
+	if fi.Mode()&fs.ModeSymlink == 0 {
+		return steps
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil
+	}
+	if fi, err = os.Lstat(target); err != nil {
+		return nil
+	}
+	return append(steps, step{target, fi})
+}
+
+// checkOwner tells whether stend reads path, with the info fi: the .stend/
+// of the project directory dir, a file of it, or the file a link of the two
+// leads to. A file of the user or root is read (see trusted). One of
+// another user is read when safeDirsVar names dir. Without that it is
+// passed over, with a warning, when it lies in a sticky directory anyone
+// can write to, as /tmp: anyone could have put it there, and it must not
+// stop the projects below. Anywhere else, as in a checkout another user
+// shares, it is an ErrUntrusted.
+func checkOwner(dir, path string, fi fs.FileInfo) (bool, error) {
+	if trusted(path, fi) {
+		return true, nil
+	}
+	sticky := stickyDir(filepath.Dir(path))
+	if safeDir(dir, sticky) {
+		return true, nil
+	}
+	who := owner(path, fi)
+	if sticky {
+		warn(path, who)
+		return false, nil
+	}
+	return false, fmt.Errorf("%w: %s belongs to %s, not to you or root, "+
+		"and stend reads a .stend/ of another user only in a directory "+
+		"that %s lists: add %s to it if you trust the checkout, as one you "+
+		"share", ErrUntrusted, path, who, safeDirsVar, dir)
+}
+
+// stickyDir tells whether anyone can write to dir and only the owner of a
+// file there can remove it, as /tmp, /var/tmp and /dev/shm: o+w and the
+// sticky bit.
+func stickyDir(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	mode := fi.Mode()
+	return mode&fs.ModeSticky != 0 && mode.Perm()&0o002 != 0
 }
 
 // safeDir tells whether safeDirsVar names dir, an absolute clean path, or
-// holds *.
-func safeDir(dir string) bool {
+// holds *. With exact, as for a directory in /tmp, only the path counts:
+// * is not meant for a file anyone could have put there.
+func safeDir(dir string, exact bool) bool {
 	for _, d := range filepath.SplitList(os.Getenv(safeDirsVar)) {
-		if d == "*" || filepath.IsAbs(d) && filepath.Clean(d) == dir {
+		if d == "*" && !exact ||
+			filepath.IsAbs(d) && filepath.Clean(d) == dir {
 			return true
 		}
 	}
 	return false
+}
+
+// warnOut takes the warnings of Find about the files it passes over; a
+// variable for the tests.
+var warnOut io.Writer = os.Stderr
+
+// warned holds the files Find has warned about, to warn once a command.
+var warned sync.Map
+
+// warn tells, once a command, that Find passes over path, which belongs to
+// who.
+func warn(path, who string) {
+	if _, ok := warned.LoadOrStore(path, true); ok {
+		return
+	}
+	fmt.Fprintf(warnOut, "[WARN] %s belongs to %s, not to you or root, and "+
+		"anyone can write to %s: stend passes it over\n", path, who,
+		filepath.Dir(path))
 }

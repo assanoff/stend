@@ -22,6 +22,7 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/hurl"
+	"github.com/assanoff/stend/internal/manifest"
 )
 
 // events is the log of what a test of a stand did, in order: the commands
@@ -1391,6 +1392,45 @@ func TestFindTarget(t *testing.T) {
 					d.calls)
 			}
 		})
+	}
+}
+
+// TestFindTarget_Untrusted: a manifest of another user that Find refuses
+// stops suite, run, report and coverage with an error that also names
+// STEND_MANIFEST=0, which tests the project without it.
+func TestFindTarget_Untrusted(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	untrusted := fmt.Errorf("%w: /srv/shared/.stend/stend.yaml belongs to "+
+		"bob (uid 1001), not to you or root", manifest.ErrUntrusted)
+	orig := findPaths
+	t.Cleanup(func() { findPaths = orig })
+	calls := 0
+	findPaths = func(string) (manifest.Paths, error) {
+		calls++
+		return manifest.Paths{}, untrusted
+	}
+
+	t.Setenv(manifestVar, "")
+	_, err := findTarget("", noStands(t))
+	if !errors.Is(err, manifest.ErrUntrusted) {
+		t.Fatalf("err = %v, want ErrUntrusted", err)
+	}
+	want := untrusted.Error() + "; or set STEND_MANIFEST=0 to test the " +
+		"project without .stend/stend.yaml"
+	if err.Error() != want {
+		t.Errorf("err = %q, want %q", err, want)
+	}
+
+	t.Setenv(manifestVar, "0")
+	calls = 0
+	tg, err := findTarget("", noStands(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 || tg.env != nil || tg.root != dir {
+		t.Errorf("STEND_MANIFEST=0: %d finds, stand %v, root %s; want the "+
+			"directory without a manifest", calls, tg.env, tg.root)
 	}
 }
 

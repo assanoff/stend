@@ -109,9 +109,13 @@ func findTarget(name string,
 	return t, nil
 }
 
+// findPaths finds the project of a directory; a variable for the tests.
+var findPaths = manifest.Find
+
 // findManifest returns the files of the manifest of the project in dir; ok
 // is false without one, or with STEND_MANIFEST=0. name, --name, needs the
-// manifest.
+// manifest. A manifest of another user names STEND_MANIFEST=0 too: these
+// commands also test a project without one.
 func findManifest(dir, name string) (manifest.Paths, bool, error) {
 	off, err := manifestOff()
 	if err != nil {
@@ -125,13 +129,16 @@ func findManifest(dir, name string) (manifest.Paths, bool, error) {
 		}
 		return manifest.Paths{}, false, nil
 	}
-	paths, err := manifest.Find(dir)
+	paths, err := findPaths(dir)
 	switch {
 	case errors.Is(err, manifest.ErrNotFound) && name != "":
 		return manifest.Paths{}, false, fmt.Errorf("--name %s: %w: only "+
 			"the stand of a manifest has copies", name, err)
 	case errors.Is(err, manifest.ErrNotFound):
 		return manifest.Paths{}, false, nil
+	case errors.Is(err, manifest.ErrUntrusted):
+		return manifest.Paths{}, false, fmt.Errorf("%w; or set %s=0 to "+
+			"test the project without .stend/stend.yaml", err, manifestVar)
 	case err != nil:
 		return manifest.Paths{}, false, err
 	}
