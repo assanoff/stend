@@ -1557,6 +1557,51 @@ func TestReportOpen(t *testing.T) {
 	}
 }
 
+// TestOpenInBrowser: without a manifest report open and coverage open give
+// the opener the path of the report itself, as they did before manifests,
+// not a file:// URL, which xdg-open would cut at # and ?.
+func TestOpenInBrowser(t *testing.T) {
+	t.Setenv("STEND_HOME", t.TempDir())
+	t.Setenv(manifestVar, "")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	dir := filepath.Join(t.TempDir(), "run #1 ?a=b %s 100%")
+	writeProject(t, dir, map[string]string{"report/index.html": ""})
+	t.Chdir(dir)
+	var opened [][2]string
+	start := startOpener
+	t.Cleanup(func() { startOpener = start })
+	startOpener = func(opener, arg string) error {
+		opened = append(opened, [2]string{opener, arg})
+		return nil
+	}
+	report := filepath.Join(dir, "report", "index.html")
+
+	// no opener installed
+	err := (&reportOpenCmd{}).Execute(nil)
+	want := fmt.Sprintf("%q not found for opening the report; open it "+
+		"manually: file://%s", browser(), report)
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
+	}
+
+	opener := filepath.Join(bin, browser())
+	if err := os.WriteFile(opener, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&reportOpenCmd{}).Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&coverageOpenCmd{}).Execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	wantOpened := [][2]string{{browser(), report},
+		{browser(), filepath.Join(dir, "report", "coverage", "index.html")}}
+	if !slices.Equal(opened, wantOpened) {
+		t.Errorf("opened %q, want %q", opened, wantOpened)
+	}
+}
+
 func TestManifestOff(t *testing.T) {
 	tests := []struct {
 		value string

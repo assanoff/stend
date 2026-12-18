@@ -80,7 +80,7 @@ type stands struct {
 	build func(ctx context.Context, env *environ.Env) error
 	// cover builds the coverage report of a stand; nil is coverage.Build.
 	cover func(coverage.Options) (coverage.Summary, error)
-	// browse opens a URL in a browser; nil is openURL.
+	// browse opens a URL or a file path in a browser; nil is openURL.
 	browse func(url string) error
 	stdin  io.Reader // the answers to questions, the input of exec
 	stdout io.Writer // what the command shows

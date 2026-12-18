@@ -154,7 +154,8 @@ func (c *openCommand) run(ctx context.Context, s *stands) error {
 	return browse(url)
 }
 
-// url returns the URL of what to open of the stand env.
+// url returns the URL of what to open of the stand env, or the path of a
+// report.
 func (c *openCommand) url(ctx context.Context, s *stands,
 	env *environ.Env) (string, error) {
 	m := env.Manifest
@@ -165,10 +166,10 @@ func (c *openCommand) url(ctx context.Context, s *stands,
 		if env.Name != "" {
 			suite += " --name " + env.Name
 		}
-		return fileURL(env, "the report", filepath.Join(env.ReportDir(),
+		return filePath(env, "the report", filepath.Join(env.ReportDir(),
 			"index.html"), suite+" writes it")
 	case "coverage":
-		return fileURL(env, "the coverage report", filepath.Join(
+		return filePath(env, "the coverage report", filepath.Join(
 			env.ReportDir(), "coverage", "index.html"),
 			"stend suite writes it when the manifest has coverage")
 	case "app":
@@ -181,12 +182,13 @@ func (c *openCommand) url(ctx context.Context, s *stands,
 	return serviceURL(env, services, name, port)
 }
 
-// fileURL returns the file:// URL of the file path of the stand env, what
-// it is, and an error that says how to get it when it is not there.
-func fileURL(env *environ.Env, what, path, how string) (string, error) {
+// filePath returns the file path of the stand env, what it is, and an
+// error that says how to get it when it is not there. The browser gets the
+// path itself, not a file:// URL, as stend report open gives it.
+func filePath(env *environ.Env, what, path, how string) (string, error) {
 	if !hurl.FileExists(path) {
 		return "", fmt.Errorf("%s of the stand %s is not there: %s (%s)",
 			what, env.ID(), path, how)
 	}
-	return "file://" + path, nil
+	return path, nil
 }

@@ -33,18 +33,36 @@ func (c *reportOpenCmd) Execute(_ []string) error {
 		return fmt.Errorf("report not found: %s (run `stend suite --report` first)", abs)
 	}
 	fmt.Printf("[REPORT] Opening file://%s\n", abs)
-	return openURL("file://" + abs)
+	return openInBrowser(abs)
 }
 
-// openURL opens url, http:// or file://, with the default application of
-// the system.
-func openURL(url string) error {
+// openInBrowser opens the file path with the default application of the
+// system. The opener gets the path itself, not a file:// URL: openers take
+// such a URL apart each in its own way (xdg-open cuts it at # and ?).
+func openInBrowser(path string) error {
+	return openWith(path, "the report; open it manually: file://"+path)
+}
+
+// openURL opens target, an http:// URL or a file path, with the default
+// application of the system.
+func openURL(target string) error {
+	return openWith(target, target+": open it by hand")
+}
+
+// openWith opens arg with the default application of the system; what
+// says in the error what it is when there is no such application.
+func openWith(arg, what string) error {
 	opener := browser()
 	if _, err := exec.LookPath(opener); err != nil {
-		return fmt.Errorf("%q not found for opening %s: open it by hand",
-			opener, url)
+		return fmt.Errorf("%q not found for opening %s", opener, what)
 	}
-	return exec.Command(opener, url).Start()
+	return startOpener(opener, arg)
+}
+
+// startOpener starts the program opener with arg and does not wait for it;
+// a variable for the tests.
+var startOpener = func(opener, arg string) error {
+	return exec.Command(opener, arg).Start()
 }
 
 // browser returns the program that opens a file or a URL with the default

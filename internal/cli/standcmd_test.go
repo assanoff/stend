@@ -334,7 +334,8 @@ func openCmd(name, what string) *openCommand {
 	return c
 }
 
-// fakeBrowser records the URLs stend opens, in place of a browser.
+// fakeBrowser records the URLs and paths stend opens, in place of a
+// browser.
 type fakeBrowser struct {
 	urls []string
 	err  error
@@ -359,11 +360,11 @@ func TestOpen(t *testing.T) {
 		{"UI of a copy", openCmd("b", ""), "http://127.0.0.1:49153",
 			[]string{"Services stend-orders-api_b"}},
 		{"report", openCmd("", "report"),
-			"file://{root}/.stend/state/report/index.html", nil},
+			"{root}/.stend/state/report/index.html", nil},
 		{"coverage", openCmd("", "coverage"),
-			"file://{root}/.stend/state/report/coverage/index.html", nil},
+			"{root}/.stend/state/report/coverage/index.html", nil},
 		{"report of a copy", openCmd("b", "report"),
-			"file://{root}/.stend/state/envs/b/report/index.html", nil},
+			"{root}/.stend/state/envs/b/report/index.html", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
