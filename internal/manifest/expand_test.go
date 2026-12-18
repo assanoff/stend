@@ -285,6 +285,22 @@ coverage: { packages: ./..., dir: "${COVER_DIR}" }
 	if s, err := e.Expand("${DB_PASS}@${MISSING:-x}"); err != nil || s != "from env@x" {
 		t.Errorf("Env.Expand = %q, %v", s, err)
 	}
+
+	// the env files alone, a later file over an earlier one
+	wantVars := map[string]string{
+		"DB_PASS": "from env", "DOCKERFILE": "Dockerfile.local",
+		"STEND_VERSION": "1.0.0", "EXCHANGE": "orders",
+		"UPSTREAM": "payments.internal", "COVER_DIR": "/app/covdata",
+		"LOCAL_ENV": "ignored", "TESTS_DIR": "from-file",
+	}
+	vars := e.FileVars()
+	if !reflect.DeepEqual(vars, wantVars) {
+		t.Errorf("FileVars:\n got %v\nwant %v", vars, wantVars)
+	}
+	vars["DB_PASS"] = "changed"
+	if v, _ := e.Lookup("DB_PASS"); v != "from env" {
+		t.Errorf("FileVars returned the env's own map: Lookup = %q", v)
+	}
 }
 
 func TestManifestExpand_GitSource(t *testing.T) {

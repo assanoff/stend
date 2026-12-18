@@ -94,8 +94,8 @@ type Command struct {
 	// a later one wins. Without them compose does not read .env either, so
 	// the compose files see the variables the manifest sees.
 	EnvFiles []string
-	// Vars are extra variables for the compose files: SourceVar and
-	// compose.env. They win over the environment and the env files.
+	// Vars are extra variables for the compose files: environ.SourceVar
+	// and compose.env. They win over the environment and the env files.
 	Vars map[string]string
 	// Environ is the environment of the command; nil is the environment of
 	// this process.
@@ -103,12 +103,6 @@ type Command struct {
 	// Runner runs the command; nil is Exec.
 	Runner Runner
 }
-
-// SourceVar is the variable that gives the compose files the directory of
-// the application's sources, env.Source: in a repository of tests of many
-// applications a build context such as ${STEND_SOURCE:-.} finds them,
-// while relative paths start at the test project. compose.env may set it.
-const SourceVar = "STEND_SOURCE"
 
 // New returns the docker compose command of the stand env. Without
 // compose.files in the manifest the files are those compose itself would
@@ -133,8 +127,8 @@ func New(env *environ.Env, run Runner) (*Command, error) {
 		if vars == nil {
 			vars = map[string]string{}
 		}
-		if _, ok := vars[SourceVar]; !ok {
-			vars[SourceVar] = env.Source
+		if _, ok := vars[environ.SourceVar]; !ok {
+			vars[environ.SourceVar] = env.Source
 		}
 	}
 	return &Command{
@@ -322,6 +316,25 @@ func (c *Command) Version(ctx context.Context) (string, error) {
 			"compose %s or later", v, MinVersion)
 	}
 	return v, nil
+}
+
+// ServerArch returns the architecture of the Docker server as Go names it
+// (amd64, arm64): the stand runs there, and with it the binaries a build on
+// this machine writes for it. It needs a running Docker daemon.
+func (c *Command) ServerArch(ctx context.Context) (string, error) {
+	var out bytes.Buffer
+	err := c.run(ctx, "docker version",
+		[]string{"version", "--format", "{{.Server.Arch}}"},
+		environ.Stdio{Stdout: &out})
+	if err != nil {
+		return "", err
+	}
+	arch := strings.TrimSpace(out.String())
+	if arch == "" {
+		return "", errors.New("docker version: the Docker server did not " +
+			"name its architecture")
+	}
+	return arch, nil
 }
 
 // parseVersion reads the major and minor numbers of a version: 2.24.6,

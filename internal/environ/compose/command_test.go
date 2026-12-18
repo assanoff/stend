@@ -225,17 +225,17 @@ func TestEnv_Source(t *testing.T) {
 	if got := c.Env(); !slices.Contains(got, "STEND_SOURCE=/src/orders-api") {
 		t.Errorf("Env lacks the source: %q", got)
 	}
-	if _, ok := env.Manifest.Compose.Env[SourceVar]; ok {
+	if _, ok := env.Manifest.Compose.Env[environ.SourceVar]; ok {
 		t.Errorf("New changed compose.env of the manifest")
 	}
 
 	// compose.env wins
-	env.Manifest.Compose.Env = map[string]string{SourceVar: "/elsewhere"}
+	env.Manifest.Compose.Env = map[string]string{environ.SourceVar: "/elsewhere"}
 	if c, err = New(env, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := c.Env(); !slices.Contains(got, "STEND_SOURCE=/elsewhere") {
-		t.Errorf("Env with compose.env %s: %q", SourceVar, got)
+		t.Errorf("Env with compose.env %s: %q", environ.SourceVar, got)
 	}
 
 	// without a source, and without compose.env
@@ -244,7 +244,7 @@ func TestEnv_Source(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kv := range c.Env() {
-		if strings.HasPrefix(kv, SourceVar+"=") {
+		if strings.HasPrefix(kv, environ.SourceVar+"=") {
 			t.Errorf("Env without a source has %s", kv)
 		}
 	}
@@ -567,6 +567,57 @@ func TestVersion_NoDocker(t *testing.T) {
 	_, err = c.Version(context.Background())
 	if !errors.Is(err, ErrNoDocker) || err.Error() != ErrNoDocker.Error() {
 		t.Errorf("err = %v, want ErrNoDocker alone", err)
+	}
+}
+
+func TestServerArch(t *testing.T) {
+	tests := []struct {
+		name    string
+		reply   reply
+		want    string
+		wantErr string
+	}{
+		{name: "amd64", reply: reply{stdout: "amd64\n"}, want: "amd64"},
+		{name: "arm64", reply: reply{stdout: "arm64"}, want: "arm64"},
+		{
+			name:    "empty",
+			reply:   reply{stdout: "\n"},
+			wantErr: "docker version: the Docker server did not name its architecture",
+		},
+		{
+			name: "no daemon",
+			reply: reply{code: 1, stderr: "Cannot connect to the Docker " +
+				"daemon at unix:///var/run/docker.sock.\n"},
+			wantErr: "docker version: Cannot connect to the Docker daemon at " +
+				"unix:///var/run/docker.sock.",
+		},
+		{
+			name:    "no docker",
+			reply:   reply{code: -1, err: exec.ErrNotFound},
+			wantErr: "docker version: " + ErrNoDocker.Error(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &recorder{reply: tt.reply}
+			c, err := New(stand("/project"), r.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.ServerArch(context.Background())
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Errorf("err = %v\nwant %s", err, tt.wantErr)
+				}
+			} else if err != nil || got != tt.want {
+				t.Errorf("ServerArch = %q, %v; want %q", got, err, tt.want)
+			}
+			want := []string{"version", "--format", "{{.Server.Arch}}"}
+			if r.cmds[0].Name != "docker" || !slices.Equal(r.cmds[0].Args, want) {
+				t.Errorf("command = %s %q, want docker %q",
+					r.cmds[0].Name, r.cmds[0].Args, want)
+			}
+		})
 	}
 }
 

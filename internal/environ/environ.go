@@ -22,6 +22,13 @@ const ManagedLabel = "stend.io/managed"
 // take it.
 const DefaultName = "default"
 
+// SourceVar is the variable that gives the compose files and the build the
+// directory of the application's sources, Env.Source: in a repository of
+// tests of many applications a build context such as ${STEND_SOURCE:-.}
+// finds them, while relative paths start at the test project. compose.env
+// and build.env may set it.
+const SourceVar = "STEND_SOURCE"
+
 // Env is one environment: a copy of the stand of a project. A project has a
 // default stand and any number of named copies, which run side by side.
 type Env struct {

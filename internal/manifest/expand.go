@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"reflect"
@@ -27,6 +28,13 @@ func (e *Env) Lookup(name string) (string, bool) {
 	}
 	v, ok := e.vars[name]
 	return v, ok
+}
+
+// FileVars returns the variables of the env files alone, a later file over
+// an earlier one. The commands stend runs get them, under the variables of
+// the process environment.
+func (e *Env) FileVars() map[string]string {
+	return maps.Clone(e.vars)
 }
 
 // Expand replaces ${NAME} and ${NAME:-default} in s. The default is taken
