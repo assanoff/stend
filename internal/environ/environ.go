@@ -1,0 +1,105 @@
+// Package environ describes the environments the tests run against, the
+// stands of a project, and the drivers that start, change and remove them.
+// compose (internal/environ/compose) is the only driver in this phase.
+package environ
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"regexp"
+
+	"github.com/assanoff/stend/internal/manifest"
+)
+
+// Env is one environment: a copy of the stand of a project. A project has a
+// default stand and any number of named copies, which run side by side.
+type Env struct {
+	// Manifest is the manifest of the project, its variables expanded.
+	Manifest *manifest.Manifest
+	// Vars are the variables of the manifest's env files, for the commands
+	// stend runs.
+	Vars *manifest.Env
+	// Name names a copy of the stand; empty for the default stand.
+	Name string
+	// Source is the directory of the application's sources.
+	Source string
+	// FixedPorts keeps the published ports of the compose files as written.
+	FixedPorts bool
+	// Cover builds and runs the application with coverage.
+	Cover bool
+	// Environ is the environment of the commands stend runs for the stand,
+	// docker and the build: the environment stend was started with, before
+	// it loaded ./.env. A variable from there would win over the env files
+	// of the manifest, as every variable of the environment does. Nil is the
+	// environment of this process.
+	Environ []string
+}
+
+// ID returns the name of the stand among all stands of the machine, the
+// compose project: the project, or <project>_<name> for a named copy. A
+// project name holds no _, so copy b of project a never meets project a-b.
+func (e *Env) ID() string {
+	if e.Name == "" {
+		return e.Manifest.Project
+	}
+	return e.Manifest.Project + "_" + e.Name
+}
+
+var copyName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// CheckName checks the name of a copy of a stand (--name): the rule of
+// project names, so that it can be a part of the compose project name.
+func CheckName(name string) error {
+	if !copyName.MatchString(name) {
+		return fmt.Errorf("--name %q: use lowercase letters, digits and "+
+			"hyphens, and start with a letter or a digit", name)
+	}
+	return nil
+}
+
+// Stdio connects the streams of a command. A nil reader reads nothing; a nil
+// writer drops the output, unless a method says otherwise.
+type Stdio struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// LogsOptions selects the part of a log.
+type LogsOptions struct {
+	// Follow keeps writing new lines until the context ends.
+	Follow bool
+	// Tail keeps only the last Tail lines; 0 keeps all of them.
+	Tail int
+}
+
+// Driver starts, changes and removes environments. Every method takes the
+// environment it works on, so one driver serves many of them.
+type Driver interface {
+	// Provision builds and starts env and waits until the application and
+	// the sidecar are healthy. On a running env it applies what changed and
+	// leaves the rest running.
+	Provision(ctx context.Context, env *Env) error
+	// Destroy stops and removes env; volumes also removes its volumes.
+	Destroy(ctx context.Context, env *Env, volumes bool) error
+	// Restart recreates a service with vars added to its environment; nil
+	// vars recreate it with the environment of the compose files.
+	Restart(ctx context.Context, env *Env, service string,
+		vars map[string]string) error
+	// Stop stops a service and keeps its container.
+	Stop(ctx context.Context, env *Env, service string) error
+	// Start starts a stopped service again.
+	Start(ctx context.Context, env *Env, service string) error
+	// Exec runs cmd in a running service and returns its exit code; the
+	// error is for a command that could not run.
+	Exec(ctx context.Context, env *Env, service string, cmd []string,
+		s Stdio) (int, error)
+	// Logs writes the log of a service, of all services when service is "".
+	Logs(ctx context.Context, env *Env, service string, w io.Writer,
+		opts LogsOptions) error
+	// Addr returns the address on this machine of a port of a service, as
+	// host:port. It stands in for a tunnel through the sidecar. A published
+	// port may change when its container restarts: look it up each time.
+	Addr(ctx context.Context, env *Env, service string, port int) (string, error)
+}
