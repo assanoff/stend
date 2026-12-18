@@ -106,11 +106,11 @@ type Stend struct {
 
 // Consumer is one entry of the sidecar's consumer-config.yml.
 type Consumer struct {
-	Name         string `yaml:"name"`
-	Exchange     string `yaml:"exchange"`
-	RoutingKey   string `yaml:"routing_key"`
-	Queue        string `yaml:"queue"`
-	ExchangeType string `yaml:"exchange_type"`
+	Name         string `yaml:"name,omitempty"`
+	Exchange     string `yaml:"exchange,omitempty"`
+	ExchangeType string `yaml:"exchange_type,omitempty"`
+	RoutingKey   string `yaml:"routing_key,omitempty"`
+	Queue        string `yaml:"queue,omitempty"`
 }
 
 // Reset holds the commands of the reset strategies of suite.conf.
@@ -189,13 +189,13 @@ func Load(p Paths) (*Manifest, error) {
 			continue
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", p.rel(file), err))
+			errs = append(errs, fmt.Errorf("%s: %w", p.Rel(file), err))
 			continue
 		}
 		if root == nil {
 			continue
 		}
-		c := checker{file: p.rel(file)}
+		c := checker{file: p.Rel(file)}
 		c.check(root, reflect.TypeFor[Manifest](), "")
 		errs = append(errs, c.errs...)
 		l.file = file
@@ -208,7 +208,7 @@ func Load(p Paths) (*Manifest, error) {
 	m := &Manifest{Paths: p, origins: l.origins}
 	if merged != nil {
 		if err := merged.Decode(m); err != nil {
-			return nil, fmt.Errorf("%s: %w", p.rel(p.Manifest()), err)
+			return nil, fmt.Errorf("%s: %w", p.Rel(p.Manifest()), err)
 		}
 	}
 	m.setDefaults()
@@ -249,17 +249,18 @@ func deref(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-// joinKey appends a map key to a key path.
-func joinKey(key, name string) string {
+// JoinKey appends a map key to a key path, as stend config and the errors
+// of the manifest name its values.
+func JoinKey(key, name string) string {
 	if key == "" {
 		return name
 	}
 	return key + "." + name
 }
 
-// atomic keys hold one value even when it is written as a map: a path or
+// atomicKey holds one value even when it is written as a map: a path or
 // { git: <url> } replaces the whole value of the file before.
-var atomic = map[string]bool{"source": true}
+const atomicKey = "source"
 
 // loader merges the files of a project and remembers where every value
 // comes from.
@@ -276,7 +277,7 @@ func (l *loader) overlay(dst, src *yaml.Node, key string) *yaml.Node {
 		dst = deref(dst)
 	}
 	if dst == nil || dst.Kind != yaml.MappingNode ||
-		src.Kind != yaml.MappingNode || atomic[key] {
+		src.Kind != yaml.MappingNode || key == atomicKey {
 		l.forget(key)
 		l.record(src, key)
 		return src
@@ -285,7 +286,7 @@ func (l *loader) overlay(dst, src *yaml.Node, key string) *yaml.Node {
 	out.Content = slices.Clone(dst.Content)
 	for i := 0; i+1 < len(src.Content); i += 2 {
 		k, v := src.Content[i], src.Content[i+1]
-		sub := joinKey(key, k.Value)
+		sub := JoinKey(key, k.Value)
 		if j := keyIndex(&out, k.Value); j >= 0 {
 			out.Content[j+1] = l.overlay(out.Content[j+1], v, sub)
 			continue
@@ -308,9 +309,9 @@ func keyIndex(n *yaml.Node, name string) int {
 // record remembers the file of every value under key.
 func (l *loader) record(n *yaml.Node, key string) {
 	n = deref(n)
-	if n.Kind == yaml.MappingNode && !atomic[key] {
+	if n.Kind == yaml.MappingNode && key != atomicKey {
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			l.record(n.Content[i+1], joinKey(key, n.Content[i].Value))
+			l.record(n.Content[i+1], JoinKey(key, n.Content[i].Value))
 		}
 		return
 	}
@@ -404,7 +405,7 @@ func (c *checker) eachKey(n *yaml.Node, key string,
 	seen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
-		sub := joinKey(key, k.Value)
+		sub := JoinKey(key, k.Value)
 		if seen[k.Value] {
 			c.fail(k, "duplicate key %q", sub)
 			continue
@@ -509,9 +510,9 @@ func (m *Manifest) checkPort(key string, port int) error {
 // A value that is missing belongs in stend.yaml.
 func (m *Manifest) Problem(key, format string, args ...any) error {
 	o := m.Origin(key)
-	loc := m.Paths.rel(m.Paths.Manifest())
+	loc := m.Paths.Rel(m.Paths.Manifest())
 	if o.File != "" {
-		loc = m.Paths.rel(o.File)
+		loc = m.Paths.Rel(o.File)
 	}
 	if o.Line > 0 {
 		loc += ":" + strconv.Itoa(o.Line)

@@ -1106,8 +1106,7 @@ func TestFindPort(t *testing.T) {
 		todo string
 	}{
 		{name: "published", want: 9000,
-			sv: compose.Service{Ports: []compose.Port{{Target: 9000,
-				Published: "9000", Protocol: "tcp"}}}},
+			sv: compose.Service{Ports: []compose.Port{{Target: 9000, Protocol: "tcp"}}}},
 		{name: "exposed", sv: compose.Service{Expose: []string{"8000-8010"}},
 			want: 8000},
 		{name: "udp only", sv: compose.Service{

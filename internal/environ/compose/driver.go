@@ -56,10 +56,6 @@ const (
 	envFileSuffix = ".yml"
 )
 
-// ErrNotPublished means that a port of a service has no port on this
-// machine: the compose files do not publish it.
-var ErrNotPublished = errors.New("not published on this machine")
-
 // serviceName is the rule of compose for service names, without a leading
 // hyphen: docker would read such a name as an option.
 var serviceName = regexp.MustCompile(`^[a-zA-Z0-9._][a-zA-Z0-9._-]*$`)
@@ -161,7 +157,7 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 				"writes there, as this copy does\n", m)
 		}
 	}
-	if _, err := WriteSidecar(env, cfg, d.Version); err != nil {
+	if err := WriteSidecar(env, cfg, d.Version); err != nil {
 		return err
 	}
 	if err := removeEnvFiles(env); err != nil {
@@ -495,17 +491,6 @@ func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
 	return err
 }
 
-// Addr returns the address on this machine of port of service, by
-// `docker compose port`. A port that is not published is ErrNotPublished.
-func (d *Driver) Addr(ctx context.Context, env *environ.Env, service string,
-	port int) (string, error) {
-	c, err := d.command(env)
-	if err != nil {
-		return "", err
-	}
-	return addr(ctx, c, service, port)
-}
-
 // Services returns the services of the stand env that have a container,
 // running or not, with the ports they publish on this machine, sorted by
 // name; by `docker compose ps`. It refuses a stand of another directory.
@@ -582,33 +567,6 @@ func localHost(host string) string {
 		return "::1"
 	}
 	return host
-}
-
-// addr returns the address of port of service as host:port. A port
-// published on every address of the machine is given as 127.0.0.1 or ::1.
-func addr(ctx context.Context, c *Command, service string,
-	port int) (string, error) {
-	notPublished := fmt.Errorf("port %d of %s: %w", port, service,
-		ErrNotPublished)
-	out, err := c.Output(ctx, "port", service, strconv.Itoa(port))
-	var e *Error
-	if errors.As(err, &e) && strings.HasPrefix(e.Stderr, "no port ") {
-		// the container does not even expose the port
-		return "", notPublished
-	}
-	if err != nil {
-		return "", err
-	}
-	line := firstLine(string(out), "")
-	host, p, err := net.SplitHostPort(line)
-	if err != nil {
-		return "", fmt.Errorf("docker compose port %s %d: %q: want "+
-			"host:port", service, port, line)
-	}
-	if p == "0" {
-		return "", notPublished
-	}
-	return net.JoinHostPort(localHost(host), p), nil
 }
 
 // command returns the docker compose command of the stand env with the
@@ -745,30 +703,20 @@ func (c *Command) ps(ctx context.Context,
 }
 
 // parsePS reads the output of `docker compose ps --format json`: a JSON
-// object a line, or an array from compose before 2.21.
+// object a line, as compose 2.21 and later write it.
 func parsePS(data []byte) ([]container, error) {
 	var all []container
 	dec := json.NewDecoder(bytes.NewReader(data))
 	for {
-		var raw json.RawMessage
-		err := dec.Decode(&raw)
+		var c container
+		err := dec.Decode(&c)
 		if errors.Is(err, io.EOF) {
 			return all, nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("docker compose ps: %w", err)
 		}
-		var cs []container
-		if raw[0] == '[' {
-			err = json.Unmarshal(raw, &cs)
-		} else {
-			cs = make([]container, 1)
-			err = json.Unmarshal(raw, &cs[0])
-		}
-		if err != nil {
-			return nil, fmt.Errorf("docker compose ps: %w", err)
-		}
-		all = append(all, cs...)
+		all = append(all, c)
 	}
 }
 
@@ -831,18 +779,18 @@ func (d *Driver) wait(ctx context.Context, c *Command, env *environ.Env,
 
 // ready returns why service is not ready yet, or "" when it is: its
 // containers run and pass their health check of the compose files, and the
-// health check of the manifest answers 2xx: app.health of the application,
-// the API of the sidecar. The error is for a service that will not get
-// ready: it exited, or the health check of the manifest has no port to go
-// to.
+// health check of the manifest answers 2xx at the port that the ps of all
+// shows published: app.health of the application, the API of the sidecar.
+// The error is for a service that will not get ready: it exited, or the
+// health check of the manifest has no port to go to.
 func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
 	service string, all []container) (string, error) {
-	n := 0
+	var last *container
 	for _, ct := range all {
 		if ct.Service != service {
 			continue
 		}
-		n++
+		last = &ct
 		switch {
 		case ct.State == "exited" || ct.State == "dead":
 			return "", failed(ctx, c, service,
@@ -853,7 +801,7 @@ func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
 			return "its health check is " + ct.Health, nil
 		}
 	}
-	if n == 0 {
+	if last == nil {
 		return "no container", nil
 	}
 
@@ -869,15 +817,24 @@ func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
 	if path == "" {
 		return "", nil
 	}
-	a, err := addr(ctx, c, service, port)
-	switch {
-	case errors.Is(err, ErrNotPublished):
-		return "", fmt.Errorf("%s: %w; stend checks it from this machine: "+
-			"publish the port in the compose files", key, err)
-	case err != nil:
-		return err.Error(), nil
+	a := portAddr(published(last.Publishers), port)
+	if a == "" {
+		return "", fmt.Errorf("%s: port %d of %s is not published on this "+
+			"machine; stend checks it from this machine: publish the port "+
+			"in the compose files", key, port, service)
 	}
 	return d.get(ctx, "http://"+a+"/"+strings.TrimPrefix(path, "/")), nil
+}
+
+// portAddr returns the address on this machine of the TCP port target of
+// ports, or "" when it is not published.
+func portAddr(ports []environ.Port, target int) string {
+	for _, p := range ports {
+		if p.Target == target && p.Protocol == "tcp" {
+			return p.Addr
+		}
+	}
+	return ""
 }
 
 // get returns why a GET of url does not answer 2xx, or "" when it does.

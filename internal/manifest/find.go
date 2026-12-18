@@ -31,8 +31,9 @@ func (p Paths) Local() string {
 	return filepath.Join(p.Root, ".stend", "local.yaml")
 }
 
-// rel returns file relative to the project directory, for messages.
-func (p Paths) rel(file string) string {
+// Rel returns file relative to the project directory, for messages; file
+// itself when it has no such path.
+func (p Paths) Rel(file string) string {
 	if r, err := filepath.Rel(p.Root, file); err == nil {
 		return r
 	}

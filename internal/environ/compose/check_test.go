@@ -36,7 +36,7 @@ func TestCheck(t *testing.T) {
 	app := Service{Ports: []Port{{Target: 8080, Protocol: "tcp"}},
 		Networks: onDefault}
 	db := Service{Image: "postgres:17"}
-	sidecar := Service{Ports: []Port{{Target: 8081, Published: "8081",
+	sidecar := Service{Ports: []Port{{Target: 8081,
 		Protocol: "tcp"}}}
 	tests := []struct {
 		name     string

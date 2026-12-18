@@ -268,11 +268,9 @@ type Driver interface {
 	// Logs writes the log of a service, of all services when service is "".
 	Logs(ctx context.Context, env *Env, service string, w io.Writer,
 		opts LogsOptions) error
-	// Addr returns the address on this machine of a port of a service, as
-	// host:port. It stands in for a tunnel through the sidecar. A published
-	// port may change when its container restarts: look it up each time.
-	Addr(ctx context.Context, env *Env, service string, port int) (string, error)
 	// Services returns the services of env that have a container, running
-	// or not, sorted by name. A stand that is not up has none.
+	// or not, sorted by name, with the ports they publish on this machine.
+	// A stand that is not up has none. A published port may change when its
+	// container restarts: look it up each time.
 	Services(ctx context.Context, env *Env) ([]Service, error)
 }

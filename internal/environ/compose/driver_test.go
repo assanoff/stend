@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,10 +15,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/manifest"
@@ -114,10 +119,24 @@ const ownerCheck = `ps --all --filter label=com.docker.compose.project=` +
 // psLines returns the output of docker compose ps for containers of the
 // services, each with state and health.
 func psLines(state, health string, services ...string) string {
+	return psLinesAt(state, health, "", services...)
+}
+
+// psLinesAt is psLines with the ports 8080 and 8081 of every service
+// published at addr, host:port; none for an empty addr.
+func psLinesAt(state, health, addr string, services ...string) string {
+	var pubs []publisher
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		p, _ := strconv.Atoi(port)
+		for _, target := range []int{8080, 8081} {
+			pubs = append(pubs, publisher{URL: host, TargetPort: target,
+				PublishedPort: p, Protocol: "tcp"})
+		}
+	}
 	var b strings.Builder
 	for _, s := range services {
 		data, _ := json.Marshal(container{Name: "orders-api-" + s + "-1",
-			Service: s, State: state, Health: health})
+			Service: s, State: state, Health: health, Publishers: pubs})
 		b.Write(data)
 		b.WriteByte('\n')
 	}
@@ -137,9 +156,8 @@ func healthy(cfg, addr string) func(line string) reply {
 		case strings.HasPrefix(line, "compose ps "):
 			services := strings.Fields(strings.TrimPrefix(line,
 				"compose ps --all --format json"))
-			return reply{stdout: psLines("running", "healthy", services...)}
-		case strings.HasPrefix(line, "compose port "):
-			return reply{stdout: addr + "\n"}
+			return reply{stdout: psLinesAt("running", "healthy", addr,
+				services...)}
 		}
 		return reply{}
 	}
@@ -240,8 +258,6 @@ func TestDriver_Provision(t *testing.T) {
 		"compose build",
 		"compose up -d",
 		"compose ps --all --format json app stend",
-		"compose port app 8080",
-		"compose port stend 8081",
 	}
 	if got := s.lines(); !slices.Equal(got, want) {
 		t.Errorf("commands:\n got %q\nwant %q", got, want)
@@ -258,7 +274,7 @@ func TestDriver_Provision(t *testing.T) {
 		t.Errorf("config environment lacks STEND_SOURCE: %q", config.env)
 	}
 	for _, prefix := range []string{"compose build", "compose up",
-		"compose ps", "compose port"} {
+		"compose ps"} {
 		got := s.find(t, prefix).files
 		if want := []string{project, override, sidecarFile}; !slices.Equal(got,
 			want) {
@@ -341,8 +357,7 @@ func TestDriver_Provision_Counters(t *testing.T) {
 			}
 			after := slices.DeleteFunc(slices.Clone(lines[i+1:]),
 				func(l string) bool {
-					return strings.HasPrefix(l, "compose port ") ||
-						l == "compose ps --all --format json app stend"
+					return l == "compose ps --all --format json app stend"
 				})
 			if !slices.Equal(after, want) {
 				t.Errorf("commands after up %q, want %q", lines[i+1:], want)
@@ -638,11 +653,18 @@ func TestDriver_Foreign_CheckFails(t *testing.T) {
 }
 
 func TestDriver_Wait(t *testing.T) {
+	// at answers ps with services in state and health whose ports are
+	// published at the address of the health checks
+	at := func(state, health string, services ...string) func(string) string {
+		return func(addr string) string {
+			return psLinesAt(state, health, addr, services...)
+		}
+	}
 	tests := []struct {
 		name string
-		// answers of ps and port, the status of the health checks
-		ps     string
-		port   reply
+		// the answer of ps, given the address of the health checks; the
+		// status of the health checks
+		ps     func(addr string) string
 		status int
 		health string // app.health
 		// in the error; "" for none
@@ -651,20 +673,18 @@ func TestDriver_Wait(t *testing.T) {
 		lines []string
 	}{
 		{
-			name: "ready",
-			ps:   psLines("running", "", "app", "stend"),
-			lines: []string{"compose ps --all --format json app stend",
-				"compose port app 8080", "compose port stend 8081"},
+			name:  "ready",
+			ps:    at("running", "", "app", "stend"),
+			lines: []string{"compose ps --all --format json app stend"},
 		},
 		{
 			name: "application without a health check",
-			ps:   psLines("running", "", "app", "stend"), health: "-",
-			lines: []string{"compose ps --all --format json app stend",
-				"compose port stend 8081"},
+			ps:   at("running", "", "app", "stend"), health: "-",
+			lines: []string{"compose ps --all --format json app stend"},
 		},
 		{
 			name:   "health check fails",
-			ps:     psLines("running", "", "app", "stend"),
+			ps:     at("running", "", "app", "stend"),
 			status: http.StatusServiceUnavailable,
 			want: []string{
 				"app is not ready after 30ms: GET http://",
@@ -676,28 +696,23 @@ func TestDriver_Wait(t *testing.T) {
 		},
 		{
 			name: "health check of compose",
-			ps: psLines("running", "starting", "app") +
-				psLines("running", "healthy", "stend"),
+			ps: func(addr string) string {
+				return psLinesAt("running", "starting", addr, "app") +
+					psLinesAt("running", "healthy", addr, "stend")
+			},
 			want: []string{"app is not ready after 30ms: its health check " +
 				"is starting"},
 		},
 		{
 			name: "created",
-			ps:   psLines("created", "", "app", "stend"),
+			ps:   at("created", "", "app", "stend"),
 			want: []string{"app is not ready after 30ms: the container is " +
 				"created", "stend is not ready"},
 		},
 		{
 			name: "no container",
-			ps:   psLines("running", "", "app"),
+			ps:   at("running", "", "app"),
 			want: []string{"stend is not ready after 30ms: no container"},
-		},
-		{
-			name: "port not reached",
-			ps:   psLines("running", "", "app", "stend"),
-			port: reply{code: 1, stderr: `service "app" is not running`},
-			want: []string{"app is not ready after 30ms: docker compose " +
-				`port: service "app" is not running`},
 		},
 	}
 	for _, tt := range tests {
@@ -706,16 +721,10 @@ func TestDriver_Wait(t *testing.T) {
 			if tt.status != 0 {
 				h.status = tt.status
 			}
-			port := tt.port
-			if port == (reply{}) {
-				port = reply{stdout: h.addr() + "\n"}
-			}
 			s := &script{answer: func(line string) reply {
 				switch {
 				case strings.HasPrefix(line, "compose ps"):
-					return reply{stdout: tt.ps}
-				case strings.HasPrefix(line, "compose port"):
-					return port
+					return reply{stdout: tt.ps(h.addr())}
 				case strings.HasPrefix(line, "compose logs"):
 					return reply{stdout: "app | starting\napp | no database\n"}
 				}
@@ -759,7 +768,6 @@ func TestDriver_Wait_Fails(t *testing.T) {
 	tests := []struct {
 		name string
 		ps   string
-		port func(line string) reply
 		logs reply
 		want string
 	}{
@@ -773,8 +781,7 @@ func TestDriver_Wait_Fails(t *testing.T) {
 		},
 		{
 			name: "dead with an empty log",
-			ps: `[{"Service": "app", "State": "dead", "ExitCode": 137}]` +
-				"\n",
+			ps:   `{"Service": "app", "State": "dead", "ExitCode": 137}` + "\n",
 			want: "app exited with code 137; the last lines of its log:\n" +
 				"  (the log is empty)",
 		},
@@ -789,22 +796,15 @@ func TestDriver_Wait_Fails(t *testing.T) {
 		{
 			name: "application port not published",
 			ps:   psLines("running", "", "app", "stend"),
-			port: func(string) reply { return reply{stdout: ":0\n"} },
-			want: "app.health: port 8080 of app: not published on this " +
+			want: "app.health: port 8080 of app is not published on this " +
 				"machine; stend checks it from this machine: publish the " +
 				"port in the compose files",
 		},
 		{
-			name: "sidecar port not exposed",
-			ps:   psLines("running", "", "app", "stend"),
-			port: func(line string) reply {
-				if strings.Contains(line, "stend") {
-					return reply{code: 1, stderr: "no port 8081/tcp for " +
-						"container orders-api-stend-1: 8080/tcp"}
-				}
-				return reply{stdout: "127.0.0.1:1\n"}
-			},
-			want: "stend.port: port 8081 of stend: not published",
+			name: "sidecar port not published",
+			ps: psLinesAt("running", "", "127.0.0.1:1", "app") +
+				psLines("running", "", "stend"),
+			want: "stend.port: port 8081 of stend is not published",
 		},
 		{
 			name: "bad ps",
@@ -818,8 +818,6 @@ func TestDriver_Wait_Fails(t *testing.T) {
 				switch {
 				case strings.HasPrefix(line, "compose ps"):
 					return reply{stdout: tt.ps}
-				case strings.HasPrefix(line, "compose port"):
-					return tt.port(line)
 				case strings.HasPrefix(line, "compose logs"):
 					return tt.logs
 				}
@@ -860,11 +858,11 @@ func TestDriver_Wait_Becomes(t *testing.T) {
 		case strings.HasPrefix(line, "compose ps"):
 			n++
 			if n < 3 {
-				return reply{stdout: psLines("running", "starting", "app")}
+				return reply{stdout: psLinesAt("running", "starting",
+					h.addr(), "app")}
 			}
-			return reply{stdout: psLines("running", "healthy", "app")}
-		case strings.HasPrefix(line, "compose port"):
-			return reply{stdout: h.addr()}
+			return reply{stdout: psLinesAt("running", "healthy", h.addr(),
+				"app")}
 		}
 		return reply{}
 	}}
@@ -1041,7 +1039,6 @@ func TestDriver_Restart(t *testing.T) {
 		ownerCheck,
 		"compose up -d --no-deps --force-recreate app",
 		"compose ps --all --format json app",
-		"compose port app 8080",
 	}
 	if got := s.lines(); !slices.Equal(got, lines) {
 		t.Errorf("commands:\n got %q\nwant %q", got, lines)
@@ -1066,6 +1063,43 @@ func TestDriver_Restart(t *testing.T) {
 	// again: nothing to remove
 	if err := d.Restart(ctx, env, "app", map[string]string{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestDriver_Restart_Values reads the environment file of Restart back as
+// compose does: every value is the string given, also one that YAML would
+// take for null, a bool or a number, or that holds a newline or a #.
+func TestDriver_Restart_Values(t *testing.T) {
+	values := []string{"null", "~", "", "true", "no", "on", "007", "1e3",
+		"0x1F", "a\nb", "# not a comment", "a #b", "a: b", "- x", "'q'",
+		`"dq"`, "a$b", "$$", "${HOME}", " lead", "trail ", "привет"}
+	vars := map[string]string{}
+	for i, v := range values {
+		vars[fmt.Sprintf("V%02d", i)] = v
+	}
+	env := driverStand(t.TempDir())
+	if err := writeEnvFile(env, "app", vars); err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Services map[string]struct {
+			Environment map[string]any `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	data := mustRead(t, filepath.Join(env.StateDir(), "env-app.yml"))
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	got := file.Services["app"].Environment
+	for k, want := range vars {
+		v, ok := got[k].(string)
+		// compose reads $$ as $
+		if v = strings.ReplaceAll(v, "$$", "$"); !ok || v != want {
+			t.Errorf("%s = %#v, want %q", k, got[k], want)
+		}
+	}
+	if len(got) != len(vars) {
+		t.Errorf("%d variables, want %d:\n%s", len(got), len(vars), data)
 	}
 }
 
@@ -1103,7 +1137,6 @@ func TestDriver_StopStart(t *testing.T) {
 		"compose stop app",
 		"compose start app",
 		"compose ps --all --format json app",
-		"compose port app 8080",
 		"compose start postgres",
 		"compose ps --all --format json postgres",
 	}
@@ -1322,54 +1355,37 @@ func TestDriver_Logs_End(t *testing.T) {
 	}
 }
 
-func TestDriver_Addr(t *testing.T) {
+// TestPortAddr: the address on this machine of a port that ps shows
+// published, as the health checks of ready reach it.
+func TestPortAddr(t *testing.T) {
+	pub := func(url string, target, port int, proto string) publisher {
+		return publisher{URL: url, TargetPort: target, PublishedPort: port,
+			Protocol: proto}
+	}
 	tests := []struct {
 		name string
-		r    reply
+		pubs []publisher
 		want string
-		err  string
 	}{
-		{"loopback", reply{stdout: "127.0.0.1:49153\n"}, "127.0.0.1:49153", ""},
-		{"any IPv4", reply{stdout: "0.0.0.0:28080\n"}, "127.0.0.1:28080", ""},
-		{"any IPv6", reply{stdout: "[::]:28080\n"}, "[::1]:28080", ""},
-		{"host", reply{stdout: "192.168.1.5:8080"}, "192.168.1.5:8080", ""},
-		{"not published", reply{stdout: ":0\n"}, "",
-			"port 8080 of app: not published on this machine"},
-		{"not exposed", reply{code: 1, stderr: "no port 8080/tcp for " +
-			"container orders-api-app-1: 9000/tcp"}, "",
-			"port 8080 of app: not published on this machine"},
-		{"not running", reply{code: 1,
-			stderr: `service "app" is not running`}, "",
-			`docker compose port: service "app" is not running`},
-		{"bad output", reply{stdout: "nothing\n"}, "",
-			`docker compose port app 8080: "nothing": want host:port`},
-		{"no output", reply{}, "",
-			`docker compose port app 8080: "": want host:port`},
+		{"loopback", []publisher{pub("127.0.0.1", 8080, 49153, "tcp")},
+			"127.0.0.1:49153"},
+		{"any IPv4", []publisher{pub("0.0.0.0", 8080, 28080, "tcp")},
+			"127.0.0.1:28080"},
+		{"any IPv6", []publisher{pub("::", 8080, 28080, "tcp")},
+			"[::1]:28080"},
+		{"both, IPv4 first", []publisher{pub("::", 8080, 28080, "tcp"),
+			pub("0.0.0.0", 8080, 28080, "tcp")}, "127.0.0.1:28080"},
+		{"host", []publisher{pub("192.168.1.5", 8080, 8080, "tcp")},
+			"192.168.1.5:8080"},
+		{"exposed, not published", []publisher{pub("", 8080, 0, "tcp")}, ""},
+		{"udp", []publisher{pub("0.0.0.0", 8080, 28080, "udp")}, ""},
+		{"another port", []publisher{pub("0.0.0.0", 9000, 29000, "tcp")}, ""},
+		{"none", nil, ""},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := &script{answer: func(string) reply { return tt.r }}
-			d := &Driver{Runner: s.run}
-			got, err := d.Addr(context.Background(), driverStand(t.TempDir()),
-				"app", 8080)
-			if tt.err != "" {
-				if err == nil || err.Error() != tt.err {
-					t.Fatalf("err = %v, want %q", err, tt.err)
-				}
-				published := !strings.Contains(tt.err, "not published")
-				if errors.Is(err, ErrNotPublished) == published {
-					t.Errorf("errors.Is(err, ErrNotPublished) = %v",
-						!published)
-				}
-				return
-			}
-			if err != nil || got != tt.want {
-				t.Fatalf("Addr = %q, %v; want %q", got, err, tt.want)
-			}
-			if l := s.lines(); !slices.Equal(l, []string{"compose port app 8080"}) {
-				t.Errorf("commands %q", l)
-			}
-		})
+		if got := portAddr(published(tt.pubs), 8080); got != tt.want {
+			t.Errorf("%s: portAddr = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
 
@@ -1465,7 +1481,6 @@ func TestDriver_BadStand(t *testing.T) {
 	d := &Driver{Runner: s.run}
 	ctx := context.Background()
 	_, execErr := d.Exec(ctx, env, "app", []string{"true"}, environ.Stdio{})
-	_, addrErr := d.Addr(ctx, env, "app", 8080)
 	_, servicesErr := d.Services(ctx, env)
 	for i, err := range []error{
 		d.Provision(ctx, env),
@@ -1475,7 +1490,6 @@ func TestDriver_BadStand(t *testing.T) {
 		d.Start(ctx, env, "app"),
 		execErr,
 		d.Logs(ctx, env, "app", io.Discard, environ.LogsOptions{}),
-		addrErr,
 		servicesErr,
 	} {
 		if err == nil || !strings.Contains(err.Error(), "--name") {
@@ -1535,15 +1549,6 @@ func TestParsePS(t *testing.T) {
 			},
 		},
 		{
-			name: "array",
-			data: `[{"Service": "app", "State": "running"},` +
-				` {"Service": "db", "State": "created"}]`,
-			want: []container{
-				{Service: "app", State: "running"},
-				{Service: "db", State: "created"},
-			},
-		},
-		{
 			name: "ports",
 			data: `{"Service": "app", "State": "running", "Publishers": [` +
 				`{"URL": "0.0.0.0", "TargetPort": 8080,` +
@@ -1552,9 +1557,10 @@ func TestParsePS(t *testing.T) {
 				Publishers: []publisher{{URL: "0.0.0.0", TargetPort: 8080,
 					PublishedPort: 18080, Protocol: "tcp"}}}},
 		},
-		{name: "empty array", data: "[]\n"},
+		{name: "empty", data: ""},
 		{name: "bad", data: `{"Service": 1}`, err: true},
-		{name: "bad array", data: `[{"State": []}]`, err: true},
+		{name: "array of compose before 2.21",
+			data: `[{"Service": "app", "State": "running"}]`, err: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

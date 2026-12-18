@@ -340,24 +340,20 @@ func TestConfig(t *testing.T) {
 		t.Errorf("Args = %q, want %q", r.cmds[0].Args, want)
 	}
 
-	if cfg.Name != "orders-api" {
-		t.Errorf("Name = %q", cfg.Name)
+	ingress := func(target int, protocol string) Port {
+		return Port{Target: target, Protocol: protocol}
 	}
-	ingress := func(target int, published, hostIP, protocol string) Port {
-		return Port{Target: target, Published: published, HostIP: hostIP,
-			Protocol: protocol, Mode: "ingress"}
-	}
-	started := Dependency{Condition: "service_started", Restart: true, Required: true}
+	started := Dependency{Condition: "service_started", Required: true}
 	services := map[string]Service{
 		"app": {
-			Build:         &Build{Context: "/project", Dockerfile: "Dockerfile"},
+			Build:         &Build{},
 			ContainerName: "orders-app",
 			Ports: []Port{
-				ingress(8080, "8080", "", "tcp"),
-				ingress(9000, "9000", "127.0.0.1", "udp"),
-				ingress(9001, "9001", "127.0.0.1", "udp"),
-				ingress(3000, "", "", "tcp"),
-				ingress(80, "8000-8002", "", "tcp"),
+				ingress(8080, "tcp"),
+				ingress(9000, "udp"),
+				ingress(9001, "udp"),
+				ingress(3000, "tcp"),
+				ingress(80, "tcp"),
 			},
 			Networks: map[string]*Attachment{"backend": nil, "ext": nil},
 			DependsOn: map[string]Dependency{
@@ -365,9 +361,9 @@ func TestConfig(t *testing.T) {
 				"rabbitmq": started,
 			},
 			Volumes: []Mount{
-				{Type: "volume", Source: "data", Target: "/data"},
-				{Type: "bind", Source: "/project/x", Target: "/x", ReadOnly: true},
-				{Type: "volume", Source: "extvol", Target: "/e"},
+				{Type: "volume", Source: "data"},
+				{Type: "bind", Source: "/project/x", ReadOnly: true},
+				{Type: "volume", Source: "extvol"},
 			},
 			Environment: map[string]string{
 				"DB_HOST": "postgres", "EMPTY": "", "SECRET": "s3",
@@ -379,14 +375,12 @@ func TestConfig(t *testing.T) {
 			Networks: map[string]*Attachment{
 				"backend": {Aliases: []string{"db"}},
 			},
-			Volumes: []Mount{{Type: "volume", Source: "pgdata",
-				Target: "/var/lib/postgresql/data"}},
-			Labels:      map[string]string{"a": "b"},
-			Healthcheck: &Healthcheck{Test: []string{"CMD", "pg_isready"}},
+			Volumes:     []Mount{{Type: "volume", Source: "pgdata"}},
+			Healthcheck: &Healthcheck{},
 		},
 		"rabbitmq": {
 			Image:    "rabbitmq:3",
-			Ports:    []Port{ingress(5672, "5672", "", "tcp")},
+			Ports:    []Port{ingress(5672, "tcp")},
 			Networks: map[string]*Attachment{"default": nil},
 		},
 		"worker": {

@@ -126,12 +126,9 @@ func TestWriteSidecar_Golden(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			env := tt.setup(t, root)
-			path, err := WriteSidecar(env, sidecarConfig(t), "v1.4.0")
-			if err != nil {
+			if err := WriteSidecar(env, sidecarConfig(t),
+				"v1.4.0"); err != nil {
 				t.Fatal(err)
-			}
-			if want := filepath.Join(env.StateDir(), SidecarFile); path != want {
-				t.Errorf("path = %s, want %s", path, want)
 			}
 			dir := filepath.Join("testdata", "sidecar", tt.name)
 			want, err := os.ReadDir(dir)
@@ -181,7 +178,7 @@ func TestWriteSidecar_EnvFiles(t *testing.T) {
 		"DB_NAME": "orders"}
 	m.Stend.Rabbitmq = map[string]string{"EVENTSOURCE_HOST": "rabbitmq",
 		"EVENTSOURCE_PASSWORD": `p"`}
-	if _, err := WriteSidecar(env, sidecarConfig(t), "v1.4.0"); err != nil {
+	if err := WriteSidecar(env, sidecarConfig(t), "v1.4.0"); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
@@ -261,12 +258,9 @@ func TestWriteSidecar_Described(t *testing.T) {
 	}
 	// default.json describes the sidecar: nothing is generated, and the
 	// manifest's modules are not read
-	path, err := WriteSidecar(env, readConfig(t, "default.json"), "(devel)")
-	if err != nil {
+	if err := WriteSidecar(env, readConfig(t, "default.json"),
+		"(devel)"); err != nil {
 		t.Fatal(err)
-	}
-	if path != "" {
-		t.Errorf("path = %q, want none", path)
 	}
 	got, want := stateFiles(t, env), []string{"override.yml"}
 	if !slices.Equal(got, want) {
@@ -275,9 +269,9 @@ func TestWriteSidecar_Described(t *testing.T) {
 
 	// no state directory yet
 	env = sidecarStand(t.TempDir(), "")
-	path, err = WriteSidecar(env, readConfig(t, "default.json"), "(devel)")
-	if err != nil || path != "" {
-		t.Errorf("WriteSidecar = %q, %v; want none", path, err)
+	if err := WriteSidecar(env, readConfig(t, "default.json"),
+		"(devel)"); err != nil {
+		t.Errorf("WriteSidecar = %v", err)
 	}
 	if _, err := os.Stat(env.StateDir()); !os.IsNotExist(err) {
 		t.Errorf("state directory: %v, want none", err)
@@ -290,7 +284,7 @@ func TestWriteSidecar_Rewrite(t *testing.T) {
 	m.Stend.Rabbitmq = map[string]string{"EVENTSOURCE_HOST": "rabbitmq"}
 	m.Stend.Consumers = []manifest.Consumer{{Queue: "stend.orders"}}
 	cfg := sidecarConfig(t)
-	if _, err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
+	if err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
 		t.Fatal(err)
 	}
 	// a file widened by hand is private again
@@ -301,7 +295,7 @@ func TestWriteSidecar_Rewrite(t *testing.T) {
 	m.Stend.Consumers = nil
 	m.Stend.Postgres = map[string]string{"DB_HOST": "postgres",
 		"DB_USER": "u", "DB_PASS": "p", "DB_NAME": "n"}
-	if _, err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
+	if err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"postgres.env", "rabbitmq.env", SidecarFile}
@@ -351,7 +345,7 @@ stend:
 		t.Fatal(err)
 	}
 	env := &environ.Env{Manifest: m}
-	_, err = WriteSidecar(env, sidecarConfig(t), "(devel)")
+	err = WriteSidecar(env, sidecarConfig(t), "(devel)")
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -390,7 +384,7 @@ func TestWriteSidecar_StateDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := sidecarStand(root, "")
-	_, err := WriteSidecar(env, sidecarConfig(t), "v1.4.0")
+	err := WriteSidecar(env, sidecarConfig(t), "v1.4.0")
 	if err == nil || !strings.Contains(err.Error(), ".stend") {
 		t.Errorf("error = %v, want one about the state directory", err)
 	}
@@ -433,7 +427,7 @@ func TestDependencies(t *testing.T) {
 	app := Service{DependsOn: map[string]Dependency{
 		"postgres": {Condition: "service_healthy", Required: true},
 		"migrate": {Condition: "service_completed_successfully",
-			Required: true, Restart: true},
+			Required: true},
 		"cache": {Required: false},
 	}}
 	got, err := yaml.Marshal(dependencies(app))

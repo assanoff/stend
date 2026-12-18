@@ -118,7 +118,7 @@ func newStands() (*stands, error) {
 		home:    home,
 		driver:  &compose.Driver{Version: v, Progress: os.Stderr},
 		version: v,
-		build:   hostBuild(os.Stderr),
+		build:   hostBuild(os.Stderr, nil),
 		stdin:   os.Stdin,
 		stdout:  os.Stdout,
 		stderr:  os.Stderr,
@@ -126,17 +126,13 @@ func newStands() (*stands, error) {
 }
 
 // hostBuild returns the build of a stand on this machine, whose output goes
-// to progress. GOARCH defaults to the architecture of the Docker server.
-func hostBuild(progress io.Writer) func(context.Context, *environ.Env) error {
+// to progress. GOARCH defaults to the architecture of the Docker server,
+// which docker version, run by run, names; nil run is compose.Exec.
+func hostBuild(progress io.Writer,
+	run compose.Runner) func(context.Context, *environ.Env) error {
 	return func(ctx context.Context, env *environ.Env) error {
-		arch := func(ctx context.Context) (string, error) {
-			c, err := compose.New(env, nil)
-			if err != nil {
-				return "", err
-			}
-			return c.ServerArch(ctx)
-		}
-		b := environ.Builder{Arch: arch, Progress: progress}
+		docker := &compose.Command{Environ: env.Environ, Runner: run}
+		b := environ.Builder{Arch: docker.ServerArch, Progress: progress}
 		return b.Build(ctx, env)
 	}
 }

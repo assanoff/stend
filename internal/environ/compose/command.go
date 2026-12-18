@@ -396,7 +396,6 @@ func firstLine(s, def string) string {
 // `docker compose config --format json`: the compose files merged, with
 // their variables expanded and their paths absolute.
 type Config struct {
-	Name     string             `json:"name"`
 	Services map[string]Service `json:"services"`
 	Networks map[string]Network `json:"networks"`
 	Volumes  map[string]Volume  `json:"volumes"`
@@ -414,24 +413,18 @@ type Service struct {
 	DependsOn     map[string]Dependency  `json:"depends_on"`
 	Volumes       []Mount                `json:"volumes"`
 	Environment   map[string]string      `json:"environment"`
-	Labels        map[string]string      `json:"labels"`
 	Healthcheck   *Healthcheck           `json:"healthcheck"`
 }
 
-// Build is how compose builds the image of a service.
-type Build struct {
-	Context    string `json:"context"`
-	Dockerfile string `json:"dockerfile"`
-}
+// Build is how compose builds the image of a service: stend needs only to
+// know that it does.
+type Build struct{}
 
-// Port is a port of a service. Published is empty for a port compose
-// publishes on a port of its choice, and may be a range: 8000-8010.
+// Port is a port of a service that the compose files publish; stend
+// publishes it again on a port Docker chooses (see ephemeral).
 type Port struct {
-	Target    int    `json:"target"`
-	Published string `json:"published"`
-	HostIP    string `json:"host_ip"`
-	Protocol  string `json:"protocol"`
-	Mode      string `json:"mode"`
+	Target   int    `json:"target"`
+	Protocol string `json:"protocol"`
 }
 
 // Attachment is how a service joins a network. It is nil when the files
@@ -444,21 +437,18 @@ type Attachment struct {
 type Dependency struct {
 	Condition string `json:"condition"`
 	Required  bool   `json:"required"`
-	Restart   bool   `json:"restart"`
 }
 
 // Mount is an entry of the volumes of a service.
 type Mount struct {
 	Type     string `json:"type"`
 	Source   string `json:"source"`
-	Target   string `json:"target"`
 	ReadOnly bool   `json:"read_only"`
 }
 
 // Healthcheck is the health check of a service.
 type Healthcheck struct {
-	Test    []string `json:"test"`
-	Disable bool     `json:"disable"`
+	Disable bool `json:"disable"`
 }
 
 // Network is a network of the compose files. Name is the name it gets in

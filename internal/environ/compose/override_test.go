@@ -237,48 +237,39 @@ func TestEphemeral(t *testing.T) {
 		want  []string
 	}{
 		{
-			name:  "fixed port",
-			ports: []Port{{Target: 8080, Published: "8080", Protocol: "tcp"}},
+			name:  "TCP",
+			ports: []Port{{Target: 8080, Protocol: "tcp"}},
 			want:  []string{"127.0.0.1::8080"},
 		},
 		{
 			name:  "no protocol is tcp",
-			ports: []Port{{Target: 8080, Published: "8080"}},
+			ports: []Port{{Target: 8080}},
 			want:  []string{"127.0.0.1::8080"},
 		},
 		{
-			name:  "range of host ports",
-			ports: []Port{{Target: 80, Published: "8000-8002", Protocol: "tcp"}},
-			want:  []string{"127.0.0.1::80"},
-		},
-		{
-			name: "UDP on an address",
+			name: "UDP",
 			ports: []Port{
-				{Target: 9000, Published: "9000", HostIP: "0.0.0.0", Protocol: "udp"},
-				{Target: 9001, Published: "9001", HostIP: "0.0.0.0", Protocol: "udp"},
+				{Target: 9000, Protocol: "udp"},
+				{Target: 9001, Protocol: "udp"},
 			},
 			want: []string{"127.0.0.1::9000/udp", "127.0.0.1::9001/udp"},
 		},
 		{
 			name: "one target on TCP and UDP",
 			ports: []Port{
-				{Target: 53, Published: "53", Protocol: "tcp"},
-				{Target: 53, Published: "53", Protocol: "udp"},
+				{Target: 53, Protocol: "tcp"},
+				{Target: 53, Protocol: "udp"},
 			},
 			want: []string{"127.0.0.1::53", "127.0.0.1::53/udp"},
 		},
 		{
+			// on several host ports, or on a range of them
 			name: "one target twice",
 			ports: []Port{
-				{Target: 8080, Published: "8080", Protocol: "tcp"},
-				{Target: 8080, Published: "18080", Protocol: "tcp"},
+				{Target: 8080, Protocol: "tcp"},
+				{Target: 8080, Protocol: "tcp"},
 			},
 			want: []string{"127.0.0.1::8080"},
-		},
-		{
-			name:  "not published on a fixed port",
-			ports: []Port{{Target: 3000, Protocol: "tcp"}},
-			want:  []string{"127.0.0.1::3000"},
 		},
 	}
 	for _, tt := range tests {

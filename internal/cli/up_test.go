@@ -109,11 +109,6 @@ func (d *fakeDriver) Logs(_ context.Context, env *environ.Env, service string,
 	return err
 }
 
-func (d *fakeDriver) Addr(_ context.Context, env *environ.Env, service string,
-	_ int) (string, error) {
-	return "127.0.0.1:1", d.record("Addr", env, service)
-}
-
 func (d *fakeDriver) Services(_ context.Context,
 	env *environ.Env) ([]environ.Service, error) {
 	if err := d.record("Services", env); err != nil {
@@ -1025,7 +1020,8 @@ func TestHostBuild(t *testing.T) {
 		Environ: []string{"PATH=" + os.Getenv("PATH")},
 	}
 	var progress bytes.Buffer
-	if err := hostBuild(&progress)(context.Background(), env); err != nil {
+	if err := hostBuild(&progress, nil)(context.Background(),
+		env); err != nil {
 		t.Fatal(err)
 	}
 	if want := "riscv64 in " + src + "\n"; progress.String() != want {
@@ -1034,14 +1030,33 @@ func TestHostBuild(t *testing.T) {
 	// without build.run nothing runs, and no compose file is needed
 	env.Manifest.Build = manifest.Build{}
 	progress.Reset()
-	if err := hostBuild(&progress)(context.Background(), env); err != nil ||
-		progress.Len() != 0 {
+	if err := hostBuild(&progress, nil)(context.Background(),
+		env); err != nil || progress.Len() != 0 {
 		t.Errorf("err %v, output %q", err, progress.String())
 	}
-	// without GOARCH the architecture of Docker is asked through compose,
-	// which needs the compose files
-	env.Manifest.Build = manifest.Build{Run: []string{"true"}}
-	err := hostBuild(&progress)(context.Background(), env)
+	// without GOARCH it is the architecture of the Docker server, which
+	// docker version names: no compose file is needed
+	env.Manifest.Build = manifest.Build{Run: []string{"echo $GOARCH"}}
+	var asked []string
+	run := func(_ context.Context, c compose.Cmd) (int, error) {
+		asked = append(asked, strings.Join(c.Args, " "))
+		_, err := io.WriteString(c.Stdout, "arm64\n")
+		return 0, err
+	}
+	if err := hostBuild(&progress, run)(context.Background(),
+		env); err != nil || progress.String() != "arm64\n" {
+		t.Errorf("err %v, output %q; want arm64", err, progress.String())
+	}
+	want := []string{"version --format {{.Server.Arch}}"}
+	if !slices.Equal(asked, want) {
+		t.Errorf("docker %q, want %q", asked, want)
+	}
+	// a Docker that does not answer stops the build
+	progress.Reset()
+	fail := func(context.Context, compose.Cmd) (int, error) {
+		return -1, errors.New("no docker")
+	}
+	err := hostBuild(&progress, fail)(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "GOARCH") {
 		t.Errorf("err = %v, want one about GOARCH", err)
 	}

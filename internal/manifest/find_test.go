@@ -156,7 +156,7 @@ func TestPaths(t *testing.T) {
 	if got := p.Local(); got != "/src/orders-api/.stend/local.yaml" {
 		t.Errorf("Local() = %s", got)
 	}
-	if got := p.rel("/src/.stend/workspace.yaml"); got != "../.stend/workspace.yaml" {
+	if got := p.Rel("/src/.stend/workspace.yaml"); got != "../.stend/workspace.yaml" {
 		t.Errorf("rel() = %s", got)
 	}
 }

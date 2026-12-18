@@ -149,11 +149,11 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 		return "", m.Problem("source.git",
 			"%s has no directory on this machine: set sources_dir or "+
 				"sources.%s in %s, or source in %s", m.Source.Git, m.Project,
-			cfg.name(), m.Paths.rel(m.Paths.Local()))
+			cfg.name(), m.Paths.Rel(m.Paths.Local()))
 	default:
 		return "", m.Problem("source", "not set: set sources.%s in %s, "+
 			"or source in %s", m.Project, cfg.name(),
-			m.Paths.rel(m.Paths.Local()))
+			m.Paths.Rel(m.Paths.Local()))
 	}
 	if err != nil {
 		return "", fail("%v", err)

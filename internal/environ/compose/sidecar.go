@@ -117,13 +117,12 @@ func ReleaseImage(version string) (string, bool) {
 
 // WriteSidecar adds the stend sidecar to the stand env, whose compose files
 // give cfg, when they do not describe it (service stend.service). It writes
-// the module files of the sidecar and its compose file into env.StateDir()
-// and returns the path of the compose file, to be given after the override
-// file. A described sidecar is used as is: WriteSidecar returns "" and
-// removes what an earlier generated sidecar left. version is the version of
-// this binary, for the image.
-func WriteSidecar(env *environ.Env, cfg *Config,
-	version string) (string, error) {
+// the module files of the sidecar and its compose file, SidecarFile, into
+// env.StateDir(); the commands of the stand take that file after the
+// override file. A described sidecar is used as is: WriteSidecar removes
+// what an earlier generated sidecar left. version is the version of this
+// binary, for the image.
+func WriteSidecar(env *environ.Env, cfg *Config, version string) error {
 	m, dir := env.Manifest, env.StateDir()
 	names := []string{SidecarFile, consumerFile}
 	for _, md := range modules {
@@ -135,16 +134,16 @@ func WriteSidecar(env *environ.Env, cfg *Config,
 		mods, modErr := moduleFiles(m)
 		err := errors.Join(imageErr, modErr, sidecarProblems(m, cfg))
 		if err != nil {
-			return "", err
+			return err
 		}
 		data, err := sidecar(env, cfg, image, slices.Sorted(maps.Keys(mods)))
 		if err != nil {
-			return "", err
+			return err
 		}
 		files = mods
 		files[SidecarFile] = data
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return "", err
+			return err
 		}
 	}
 	for _, name := range names {
@@ -153,18 +152,15 @@ func WriteSidecar(env *environ.Env, cfg *Config,
 		if !ok {
 			err := os.Remove(path)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return "", err
+				return err
 			}
 			continue
 		}
 		if err := writePrivate(path, data); err != nil {
-			return "", err
+			return err
 		}
 	}
-	if len(files) == 0 {
-		return "", nil
-	}
-	return filepath.Join(dir, SidecarFile), nil
+	return nil
 }
 
 // writePrivate writes a file only its owner may read: module files hold
@@ -431,27 +427,13 @@ func envValue(v string) (_ string, ok bool) {
 	return strings.ReplaceAll(v, "$", `\$`), true
 }
 
-// consumer is an entry of consumer-config.yml; the consumer module fills
-// what is left out.
-type consumer struct {
-	Name         string `yaml:"name,omitempty"`
-	Exchange     string `yaml:"exchange,omitempty"`
-	ExchangeType string `yaml:"exchange_type,omitempty"`
-	RoutingKey   string `yaml:"routing_key,omitempty"`
-	Queue        string `yaml:"queue,omitempty"`
-}
-
-// consumers returns consumer-config.yml with the consumers cs.
+// consumers returns consumer-config.yml with the consumers cs, the keys
+// of the manifest as the consumer module reads them; it fills what is left
+// out.
 func consumers(cs []manifest.Consumer) ([]byte, error) {
-	var file struct {
-		Consumers []consumer `yaml:"consumers"`
-	}
-	for _, c := range cs {
-		file.Consumers = append(file.Consumers, consumer{
-			Name: c.Name, Exchange: c.Exchange, ExchangeType: c.ExchangeType,
-			RoutingKey: c.RoutingKey, Queue: c.Queue,
-		})
-	}
+	file := struct {
+		Consumers []manifest.Consumer `yaml:"consumers"`
+	}{cs}
 	var buf bytes.Buffer
 	buf.WriteString("# Written by stend from stend.consumers of the " +
 		"manifest on every up: edits are lost.\n")

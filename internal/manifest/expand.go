@@ -86,7 +86,7 @@ func (m *Manifest) Expand(environ func(string) (string, bool)) (*Env, error) {
 			continue
 		}
 		if err := e.parse(string(data)); err != nil {
-			errs = append(errs, fmt.Errorf("%s:%w", m.Paths.rel(m.Path(f)), err))
+			errs = append(errs, fmt.Errorf("%s:%w", m.Paths.Rel(m.Path(f)), err))
 		}
 	}
 	if len(errs) > 0 {
@@ -159,14 +159,14 @@ func (x *expander) walk(v reflect.Value, key string) {
 	case reflect.Struct:
 		if v.Type() == reflect.TypeFor[Source]() {
 			x.walk(v.FieldByName("Path"), key)
-			x.walk(v.FieldByName("Git"), joinKey(key, "git"))
+			x.walk(v.FieldByName("Git"), JoinKey(key, "git"))
 			return
 		}
 		t := v.Type()
 		for i := range t.NumField() {
 			name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
 			if t.Field(i).IsExported() && name != "" && name != "-" {
-				x.walk(v.Field(i), joinKey(key, name))
+				x.walk(v.Field(i), JoinKey(key, name))
 			}
 		}
 	case reflect.Map:
@@ -175,7 +175,7 @@ func (x *expander) walk(v reflect.Value, key string) {
 			return strings.Compare(a.String(), b.String())
 		})
 		for _, k := range keys {
-			s, ok := x.expand(v.MapIndex(k).String(), joinKey(key, k.String()))
+			s, ok := x.expand(v.MapIndex(k).String(), JoinKey(key, k.String()))
 			if ok {
 				v.SetMapIndex(k, reflect.ValueOf(s))
 			}
