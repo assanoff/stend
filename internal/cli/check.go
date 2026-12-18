@@ -27,11 +27,17 @@ type checkCommand struct{}
 // configCommand is `stend config`.
 type configCommand struct{}
 
-func (c *checkCommand) Execute(_ []string) error {
+func (c *checkCommand) Execute(args []string) error {
+	if err := noMore("check", args); err != nil {
+		return err
+	}
 	return runStands(c.run)
 }
 
-func (c *configCommand) Execute(_ []string) error {
+func (c *configCommand) Execute(args []string) error {
+	if err := noMore("config", args); err != nil {
+		return err
+	}
 	return runStands(c.run)
 }
 

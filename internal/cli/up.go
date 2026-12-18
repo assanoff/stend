@@ -47,15 +47,24 @@ type downCommand struct {
 // psCommand is `stend ps`.
 type psCommand struct{}
 
-func (c *upCommand) Execute(_ []string) error {
+func (c *upCommand) Execute(args []string) error {
+	if err := noMore("up", args); err != nil {
+		return err
+	}
 	return runStands(c.run)
 }
 
-func (c *downCommand) Execute(_ []string) error {
+func (c *downCommand) Execute(args []string) error {
+	if err := noMore("down", args); err != nil {
+		return err
+	}
 	return runStands(c.run)
 }
 
-func (c *psCommand) Execute(_ []string) error {
+func (c *psCommand) Execute(args []string) error {
+	if err := noMore("ps", args); err != nil {
+		return err
+	}
 	return runStands(c.run)
 }
 

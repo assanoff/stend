@@ -20,7 +20,10 @@ type initCommand struct {
 
 // Execute writes .stend/ of the project in the working directory and
 // prints what it wrote and what is left to fill in.
-func (c *initCommand) Execute(_ []string) error {
+func (c *initCommand) Execute(args []string) error {
+	if err := noMore("init", args); err != nil {
+		return err
+	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return err

@@ -89,6 +89,40 @@ func TestExecute_Exit(t *testing.T) {
 	}
 }
 
+// TestExecute_TooManyArguments: the commands that take no argument refuse
+// one before they look for the project, so that `stend down -v b`, typed
+// for --name b, does not remove the default stand, nor `stend init b`
+// write a project here.
+func TestExecute_TooManyArguments(t *testing.T) {
+	tests := [][]string{
+		{"up", "b"},
+		{"down", "-v", "b"},
+		{"ps", "b"},
+		{"check", "b"},
+		{"config", "b"},
+		{"prune", "-y", "b"},
+		{"init", "b"},
+	}
+	for _, args := range tests {
+		t.Run(args[0], func(t *testing.T) {
+			dir := t.TempDir()
+			r := runStend(t, dir, nil, args...)
+			want := args[0] + ": too many arguments: b"
+			if r.code != 1 || !strings.Contains(r.stderr, want) {
+				t.Errorf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s",
+					r.code, want, r.stdout, r.stderr)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) > 0 {
+				t.Errorf("%s wrote %s", args[0], entries[0].Name())
+			}
+		})
+	}
+}
+
 // TestExecute_Environment: ${VAR} of the manifest takes the environment
 // stend started with, then env_files; the ./.env that every command loads
 // is not part of it. -C runs stend in the project from elsewhere.

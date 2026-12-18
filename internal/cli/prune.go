@@ -22,7 +22,10 @@ type pruneCommand struct {
 	Yes bool `short:"y" long:"yes" description:"remove them without asking"`
 }
 
-func (c *pruneCommand) Execute(_ []string) error {
+func (c *pruneCommand) Execute(args []string) error {
+	if err := noMore("prune", args); err != nil {
+		return err
+	}
 	return runStands(c.run)
 }
 
