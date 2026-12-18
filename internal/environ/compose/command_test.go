@@ -66,7 +66,7 @@ func TestNew_Args(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"compose",
-		"--project-name", "orders-api",
+		"--project-name", "stend-orders-api",
 		"--project-directory", "/src/orders-api",
 		"--file", "/src/orders-api/docker-compose.yml",
 		"--file", "/src/orders-api/.stend/compose.yml",
@@ -83,11 +83,11 @@ func TestNew_Args(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Project != "orders-api_copy-2" {
-		t.Errorf("project of a copy = %q, want orders-api_copy-2", c.Project)
+	if c.Project != "stend-orders-api_copy-2" {
+		t.Errorf("project of a copy = %q, want stend-orders-api_copy-2", c.Project)
 	}
-	if got := c.Args()[2]; got != "orders-api_copy-2" {
-		t.Errorf("--project-name %q, want orders-api_copy-2", got)
+	if got := c.Args()[2]; got != "stend-orders-api_copy-2" {
+		t.Errorf("--project-name %q, want stend-orders-api_copy-2", got)
 	}
 }
 
@@ -191,7 +191,7 @@ func TestEnv(t *testing.T) {
 		"PATH=/usr/bin",
 		"COMPOSE_PROFILES=debug",
 		"HOME=/home/user",
-		"COMPOSE_PROJECT_NAME=orders-api",
+		"COMPOSE_PROJECT_NAME=stend-orders-api",
 		"DOCKERFILE=Dockerfile.local",
 	}
 	if got := c.Env(); !slices.Equal(got, want) {
@@ -205,7 +205,7 @@ func TestEnv(t *testing.T) {
 		"COMPOSE_PROFILES=debug",
 		"HOME=/home/user",
 		"COMPOSE_DISABLE_ENV_FILE=1",
-		"COMPOSE_PROJECT_NAME=orders-api",
+		"COMPOSE_PROJECT_NAME=stend-orders-api",
 		"DOCKERFILE=Dockerfile.local",
 	}
 	if got := c.Env(); !slices.Equal(got, want) {
@@ -264,7 +264,7 @@ func TestEnv_ProcessEnvironment(t *testing.T) {
 	if !slices.Contains(got, "STEND_COMPOSE_TEST=yes") {
 		t.Errorf("Env without Environ lacks the process environment: %q", got)
 	}
-	if !slices.Contains(got, "COMPOSE_PROJECT_NAME=orders-api") {
+	if !slices.Contains(got, "COMPOSE_PROJECT_NAME=stend-orders-api") {
 		t.Errorf("Env lacks COMPOSE_PROJECT_NAME: %q", got)
 	}
 }

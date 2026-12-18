@@ -37,6 +37,9 @@ const (
 	dockerSocket = "/var/run/docker.sock"
 	// consumerFile lists the consumers of the consumer module.
 	consumerFile = "consumer-config.yml"
+	// mockPort is the port of the mock engine of stend serve: the stubbed
+	// services are reached there, by the names of stend.aliases.
+	mockPort = 8080
 )
 
 // module is a module of the sidecar that a file in its working directory
@@ -130,7 +133,8 @@ func WriteSidecar(env *environ.Env, cfg *Config,
 	if _, ok := cfg.Services[m.Stend.Service]; !ok {
 		image, imageErr := SidecarImage(m, version)
 		mods, modErr := moduleFiles(m)
-		if err := errors.Join(imageErr, modErr); err != nil {
+		err := errors.Join(imageErr, modErr, sidecarProblems(m, cfg))
+		if err != nil {
 			return "", err
 		}
 		data, err := sidecar(env, cfg, image, slices.Sorted(maps.Keys(mods)))
@@ -177,7 +181,7 @@ func writePrivate(path string, data []byte) error {
 // files, from the state directory. The sidecar
 //
 //   - runs image with the API on stend.port, published like the ports of
-//     the override file, and the mock engine on 8080 inside the stand;
+//     the override file, and the mock engine on mockPort inside the stand;
 //   - mounts tests/, mocks/ and scenarios/ of dir that exist, the reports
 //     of the stand, the module files and, with stend.docker, the Docker
 //     socket;
@@ -240,7 +244,7 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 	}
 
 	mounts := seq()
-	for _, sub := range []string{"tests", "mocks", "scenarios"} {
+	for _, sub := range sidecarDirs {
 		src := filepath.Join(dir, sub)
 		if fi, err := os.Stat(src); err == nil && fi.IsDir() {
 			mounts.Content = append(mounts.Content,
@@ -286,6 +290,34 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 	doc := mapping()
 	add(doc, "services", services)
 	return encode(doc, env.ID(), "sidecar file")
+}
+
+// sidecarProblems reports what keeps a generated sidecar of the project m,
+// whose compose files give cfg, from serving the stand: its API on
+// stend.port, where its mock engine is, or no network of the application
+// to join, so that the application and the tests would not reach it.
+func sidecarProblems(m *manifest.Manifest, cfg *Config) error {
+	var errs []error
+	if m.Stend.Port == mockPort {
+		errs = append(errs, m.Problem("stend.port", "%d is the port of the "+
+			"mock engine of a generated sidecar: choose another, such as %d",
+			mockPort, manifest.DefaultStendPort))
+	}
+	app, ok := cfg.Services[m.App.Service]
+	own := slices.ContainsFunc(slices.Collect(maps.Keys(app.Networks)),
+		func(n string) bool { return !cfg.Networks[n].External })
+	if ok && !own {
+		has := "only external networks"
+		if app.NetworkMode != "" {
+			has = "network_mode " + app.NetworkMode
+		}
+		errs = append(errs, m.Problem("app.service", "%s has %s in the "+
+			"compose files, and a generated sidecar joins the networks of "+
+			"the application that are not external: give it a network of "+
+			"the stand, or describe the sidecar in the compose files",
+			m.App.Service, has))
+	}
+	return errors.Join(errs...)
 }
 
 // dependencies returns the depends_on of the sidecar: the services the

@@ -372,6 +372,35 @@ func TestManifestExpand_Errors(t *testing.T) {
 			want: []string{`.stend/stend.yaml:4: coverage.dir: "covdata": want an absolute path`},
 		},
 		{
+			name: "a report that holds the project",
+			files: map[string]string{
+				".stend/stend.yaml": head + "report: ..\n",
+			},
+			want: []string{`.stend/stend.yaml:3: report: ".." holds the project`},
+		},
+		{
+			name: "a report that is the project",
+			files: map[string]string{
+				".stend/stend.yaml": head + "report: .\n",
+			},
+			want: []string{`.stend/stend.yaml:3: report: "." holds the project`},
+		},
+		{
+			name: "a report that is dir",
+			files: map[string]string{
+				".stend/stend.yaml": head + "dir: e2e\nreport: e2e/\n",
+			},
+			want: []string{`.stend/stend.yaml:4: report: "e2e/" holds dir, the tests`},
+		},
+		{
+			name: "a report that holds the state of the stands, once expanded",
+			files: map[string]string{
+				".stend/stend.yaml": head + "report: ${REPORT:-.stend/state}\n",
+			},
+			want: []string{`.stend/stend.yaml:3: report: ".stend/state" holds ` +
+				"the state of the stands"},
+		},
+		{
 			name: "a bad variable",
 			files: map[string]string{
 				".stend/stend.yaml": head + "report: \"${REPORT\"\n",

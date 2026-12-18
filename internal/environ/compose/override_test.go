@@ -23,9 +23,9 @@ var update = flag.Bool("update", false, "write the golden files of the tests")
 // directory:
 //
 //	export COMPOSE_DISABLE_ENV_FILE=1
-//	docker compose -p orders-api config --format json |
+//	docker compose -p stend-orders-api config --format json |
 //		sed "s|$PWD|/src/orders-api|g" >../default.json
-//	docker compose -p orders-api_b config --format json |
+//	docker compose -p stend-orders-api_b config --format json |
 //		sed "s|$PWD|/src/orders-api|g" >../copy.json
 
 // overrideStand returns a stand of the project of the golden tests.

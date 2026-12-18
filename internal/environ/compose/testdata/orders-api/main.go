@@ -5,7 +5,8 @@
 //	orders-api           serve the API on :8080
 //	orders-api migrate   drop the orders and create the table again
 //
-// DATABASE_URL names the database, PAYMENTS_URL the payments service.
+// DATABASE_URL names the database, PAYMENTS_URL the payments service;
+// GET /feature answers FEATURE.
 package main
 
 import (
@@ -73,6 +74,7 @@ func run() error {
 	mux.HandleFunc("POST /orders", a.create)
 	mux.HandleFunc("GET /orders", a.list)
 	mux.HandleFunc("GET /orders/{id}", a.get)
+	mux.HandleFunc("GET /feature", feature)
 	srv := &http.Server{Addr: ":8080", Handler: mux,
 		ReadHeaderTimeout: 5 * time.Second}
 
@@ -100,6 +102,13 @@ type api struct {
 	db       *sql.DB
 	payments string
 	client   *http.Client
+}
+
+// feature answers FEATURE of the environment: a suite with a matrix of it
+// starts the application again with each value.
+func feature(w http.ResponseWriter, _ *http.Request) {
+	reply(w, http.StatusOK,
+		map[string]string{"feature": os.Getenv("FEATURE")})
 }
 
 func (a *api) health(w http.ResponseWriter, r *http.Request) {

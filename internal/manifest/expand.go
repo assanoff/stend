@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -98,10 +99,43 @@ func (m *Manifest) Expand(environ func(string) (string, bool)) (*Env, error) {
 	}
 	// checks of values that may hold ${VAR}
 	if c := m.Coverage; c != nil && !path.IsAbs(c.Dir) {
-		return nil, m.Problem("coverage.dir",
-			"%q: want an absolute path in the application's container", c.Dir)
+		errs = append(errs, m.Problem("coverage.dir",
+			"%q: want an absolute path in the application's container", c.Dir))
+	}
+	if err := m.checkReport(); err != nil {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	return e, nil
+}
+
+// checkReport refuses a report directory that holds the project: every
+// report replaces the entries of the directory with its own, so it must
+// not be the project directory or one above it, nor hold dir, the tests,
+// or the state of the stands.
+func (m *Manifest) checkReport() error {
+	report := m.Path(m.Report)
+	for _, p := range []struct{ dir, what string }{
+		{m.Paths.Root, "the project"},
+		{m.Path(m.Dir), "dir, the tests"},
+		{filepath.Join(m.Paths.Root, ".stend", "state", "envs"),
+			"the state of the stands"},
+	} {
+		if holds(report, p.dir) {
+			return m.Problem("report", "%q holds %s: every report replaces "+
+				"what it finds there; name a directory of its own, such as %s",
+				m.Report, p.what, DefaultReport)
+		}
+	}
+	return nil
+}
+
+// holds tells whether the directory dir is p or a directory above it.
+func holds(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // expander replaces ${VAR} in the string values of a manifest.

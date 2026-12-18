@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -30,6 +31,9 @@ const (
 	// coverage writes it on this machine, and a copy of the report leaves
 	// it alone.
 	reportCoverage = "coverage"
+	// copyPrefix starts the name of the directory a copy of a report goes
+	// into first, in the report directory.
+	copyPrefix = ".copy-"
 )
 
 var _ hurl.Remote = (*Hurl)(nil)
@@ -62,10 +66,14 @@ func NewHurl(d environ.Driver, env *environ.Env) *Hurl {
 	}
 }
 
+// sidecarDirs are the directories of the manifest's dir that the sidecar
+// mounts in its working directory.
+var sidecarDirs = []string{"tests", "mocks", "scenarios"}
+
 // Path returns the path at which hurl in the sidecar finds the file p of
-// this machine: p relative to the manifest's dir, which is mounted in the
-// working directory of the sidecar. A file outside dir is an error: the
-// sidecar does not see it.
+// this machine: p relative to the manifest's dir, whose tests/, mocks/ and
+// scenarios/ are mounted in the working directory of the sidecar. A file
+// outside them is an error: the sidecar does not see it.
 func (h *Hurl) Path(p string) (string, error) {
 	m := h.env.Manifest
 	dir := m.Path(m.Dir)
@@ -86,7 +94,13 @@ func (h *Hurl) Path(p string) (string, error) {
 		return "", fmt.Errorf("%s is not in %s, the dir of the manifest: "+
 			"the sidecar sees only the files there", p, dir)
 	}
-	return filepath.ToSlash(rel), nil
+	rel = filepath.ToSlash(rel)
+	if top, _, _ := strings.Cut(rel, "/"); !slices.Contains(sidecarDirs, top) {
+		return "", fmt.Errorf("%s is not in tests/, mocks/ or scenarios/ of "+
+			"%s, the dir of the manifest: the sidecar sees only the files "+
+			"there", p, dir)
+	}
+	return rel, nil
 }
 
 // within returns the path p relative to dir, when p is in dir.
@@ -114,27 +128,22 @@ func (h *Hurl) Run(ctx context.Context, args []string, stdout,
 	n := h.runs.Add(1)
 	cmd := append([]string{"sh", "-c", h.runScript(n), "hurl"}, args...)
 
-	done := make(chan struct{})
+	// The end of ctx during the run stops it at once; after the run the
+	// stop is decided here: a run that ends with its context is stopped too.
 	stopped := make(chan error, 1)
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-done:
-			// a run that ends with its context is stopped too: select
-			// picks either case when both are ready
-			if ctx.Err() == nil {
-				stopped <- nil
-				return
-			}
-		}
-		stopped <- h.stop(ctx, n)
-	}()
+	cancelStop := context.AfterFunc(ctx, func() { stopped <- h.stop(ctx, n) })
 	code, err := h.driver.Exec(ctx, h.env, h.service(), cmd,
 		environ.Stdio{Stdout: stdout, Stderr: stderr})
-	close(done)
-	if err := <-stopped; err != nil {
+	stopErr := error(nil)
+	switch {
+	case !cancelStop():
+		stopErr = <-stopped
+	case ctx.Err() != nil:
+		stopErr = h.stop(ctx, n)
+	}
+	if stopErr != nil {
 		return -1, fmt.Errorf("stop hurl in %s of the stand %s: %w",
-			h.service(), h.env.ID(), err)
+			h.service(), h.env.ID(), stopErr)
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -201,16 +210,16 @@ func (h *Hurl) stop(ctx context.Context, n int64) error {
 }
 
 // CopyReport copies the report of the runs of h out of the sidecar into dir,
-// in place of the report there. It comes as a tar stream that stend writes
-// out, so its files belong to the user, not to root of the container. The
-// coverage report dir/coverage stays as it is, and coverage/ of the stream
-// is left out. The entries of dir change, not dir itself: the sidecar of a
-// stand mounts it.
+// in place of the report there (see replace). It comes as a tar stream that
+// stend writes out, so its files belong to the user, not to root of the
+// container. The coverage report dir/coverage stays as it is, and coverage/
+// of the stream is left out. The entries of dir change, not dir itself: the
+// sidecar of a stand mounts it.
 func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(dir, ".copy-")
+	tmp, err := os.MkdirTemp(dir, copyPrefix)
 	if err != nil {
 		return err
 	}
@@ -298,29 +307,34 @@ func writeOut(path string, r io.Reader) error {
 }
 
 // replace puts the entries of the directory src, which is in dir, in place
-// of those of dir, except coverage/ of dir.
+// of the entries of dir with the same names, and removes what copies that
+// were stopped left, .copy-*. Nothing else of dir goes: the manifest's
+// report key may name a directory that holds more than reports, and
+// coverage/ there is the coverage report.
 func replace(dir, src string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
 	old, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range old {
 		p := filepath.Join(dir, e.Name())
-		if e.Name() == reportCoverage || p == src {
+		if p == src || !strings.HasPrefix(e.Name(), copyPrefix) {
 			continue
 		}
 		if err := os.RemoveAll(p); err != nil {
 			return err
 		}
 	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
 	for _, e := range entries {
-		err := os.Rename(filepath.Join(src, e.Name()),
-			filepath.Join(dir, e.Name()))
-		if err != nil {
+		p := filepath.Join(dir, e.Name())
+		if err := os.RemoveAll(p); err != nil {
+			return err
+		}
+		if err := os.Rename(filepath.Join(src, e.Name()), p); err != nil {
 			return err
 		}
 	}

@@ -1,6 +1,7 @@
-# Written by stend for the stand orders-api on every up: edits are lost.
+# Written by stend for the stand stend-orders-api on every up: edits are lost.
 services:
   app:
+    image: orders-api:stend-orders-api
     container_name: !reset null
     ports: !override
       - 127.0.0.1::8080
@@ -21,6 +22,11 @@ services:
         source: /src/orders-api/.stend/state/envs/default/covdata
         target: /covdata
   cache:
+    container_name: !reset null
+    networks:
+      default:
+        aliases:
+          - orders-api-cache
     labels:
       stend.io/managed: "true"
   postgres:
@@ -55,6 +61,7 @@ services:
         target: /opt/stend/report/coverage
         read_only: true
   worker:
+    image: orders-api:stend-orders-api
     container_name: !reset null
     labels:
       stend.io/managed: "true"

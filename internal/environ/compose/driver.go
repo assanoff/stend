@@ -89,17 +89,27 @@ type Driver struct {
 }
 
 // ForeignError is a stand whose compose project was started in another
-// project directory, as by another checkout of the same test repository.
-// The driver leaves such a stand alone: down here would remove the stand
-// of the other checkout.
+// project directory, as by another checkout of the same test repository,
+// or holds containers that stend did not start. The driver leaves such a
+// stand alone: down here would remove the stand of the other checkout, or
+// containers and volumes that are not stend's.
 type ForeignError struct {
 	ID  string // of the stand
 	Dir string // the project directory it was started in
 	// Gone means that Dir no longer exists.
 	Gone bool
+	// Unmanaged means that a container of the compose project lacks
+	// environ.ManagedLabel: it was started by hand or by another tool.
+	Unmanaged bool
 }
 
 func (e *ForeignError) Error() string {
+	if e.Unmanaged {
+		return fmt.Sprintf("the compose project %s has containers that "+
+			"stend did not start (no label %s): stend leaves them alone; "+
+			"remove them, or start a copy here with --name", e.ID,
+			environ.ManagedLabel)
+	}
 	if e.Gone {
 		return fmt.Sprintf("the stand %s was started in %s, which is gone: "+
 			"remove it with stend prune, or start a copy here with --name",
@@ -115,7 +125,8 @@ func (e *ForeignError) Error() string {
 // file and, when the files do not describe the sidecar, the sidecar's files
 // into the state directory, and runs `build` and `up -d` with them. On a
 // running stand compose recreates only what changed. The environment of
-// Restart is dropped: up gives the stand of the files.
+// Restart is dropped: up gives the stand of the files. With env.Cover the
+// counters of an earlier binary go (see freshCounters).
 func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 	c, err := New(env, d.Runner)
 	if err != nil {
@@ -144,6 +155,12 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 	if err := os.WriteFile(path, override, 0o644); err != nil {
 		return err
 	}
+	if env.Name != "" && d.Progress != nil {
+		for _, m := range sharedMounts(env, cfg) {
+			fmt.Fprintf(d.Progress, "[WARN] %s: every stand of the project "+
+				"writes there, as this copy does\n", m)
+		}
+	}
 	if _, err := WriteSidecar(env, cfg, d.Version); err != nil {
 		return err
 	}
@@ -160,7 +177,75 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 		return err
 	}
 	m := env.Manifest
-	return d.wait(ctx, c, env, m.App.Service, m.Stend.Service)
+	if err := d.wait(ctx, c, env, m.App.Service, m.Stend.Service); err != nil {
+		return err
+	}
+	if !env.Cover {
+		return nil
+	}
+	return d.freshCounters(ctx, c, env)
+}
+
+// freshCounters starts the application of the stand env again on an empty
+// directory of coverage counters when it holds those of another binary, as
+// the one before the last build: they would go into the next coverage
+// report, with blocks of sources that changed since. A binary writes its
+// meta-data file, covmeta.<hash>, when it starts, and its counters when it
+// stops; the counters of the binary that runs stay.
+func (d *Driver) freshCounters(ctx context.Context, c *Command,
+	env *environ.Env) error {
+	meta, err := filepath.Glob(filepath.Join(env.CoverDir(), "covmeta.*"))
+	if err != nil || len(meta) < 2 {
+		return err
+	}
+	app := env.Manifest.App.Service
+	if err := c.Run(ctx, d.progress(), "stop", app); err != nil {
+		return err
+	}
+	if err := clearDir(env.CoverDir()); err != nil {
+		return err
+	}
+	if err := c.Run(ctx, d.progress(), "start", app); err != nil {
+		return err
+	}
+	return d.wait(ctx, c, env, app)
+}
+
+// clearDir removes the entries of the directory dir and keeps dir: a
+// container mounts it.
+func clearDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sharedMounts returns the directories of this machine that services of
+// the stand env other than the application mount writable, as "<service>
+// mounts <dir>": the override file leaves them as they are, so the copies of
+// a stand share them, as two databases on one data directory would.
+func sharedMounts(env *environ.Env, cfg *Config) []string {
+	var shared []string
+	for _, name := range slices.Sorted(maps.Keys(cfg.Services)) {
+		if name == env.Manifest.App.Service {
+			continue
+		}
+		for _, v := range cfg.Services[name].Volumes {
+			if v.Type != "bind" || v.ReadOnly {
+				continue
+			}
+			if fi, err := os.Stat(v.Source); err == nil && fi.IsDir() {
+				shared = append(shared, name+" mounts "+v.Source)
+			}
+		}
+	}
+	return shared
 }
 
 // makeDirs creates the directories the stand mounts: compose does not
@@ -188,7 +273,10 @@ func makeDirs(env *environ.Env) error {
 
 // Destroy stops and removes the stand env, its volumes too with volumes.
 // It refuses a stand of another directory. The files of the state
-// directory stay.
+// directory stay. When compose fails with the files of the stand, as after
+// a service of the stand was renamed in them or a variable they need was
+// unset, Destroy removes the stand by its project name alone, as prune
+// does: compose finds its containers, networks and volumes by their label.
 func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	volumes bool) error {
 	c, err := d.command(env)
@@ -202,7 +290,22 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	if volumes {
 		args = append(args, "--volumes")
 	}
-	return c.Run(ctx, d.progress(), args...)
+	err = c.Run(ctx, d.progress(), args...)
+	var e *Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	if d.Progress != nil {
+		fmt.Fprintf(d.Progress, "stend: compose failed with the files of "+
+			"the stand %s; removing it by its project name\n", c.Project)
+	}
+	bare := &Command{Project: c.Project, Environ: c.Environ, Runner: c.Runner}
+	err2 := bare.run(ctx, "docker compose down", append([]string{"compose",
+		"--project-name", c.Project}, args...), d.progress())
+	if err2 != nil {
+		return errors.Join(err, err2)
+	}
+	return nil
 }
 
 // Restart recreates service with vars added to its environment, by an
@@ -552,8 +655,14 @@ func (d *Driver) progress() environ.Stdio {
 	return environ.Stdio{Stdout: d.Progress, Stderr: d.Progress}
 }
 
+// IsServiceName tells whether name is a name of a service of compose that
+// docker does not take for an option.
+func IsServiceName(name string) bool {
+	return serviceName.MatchString(name)
+}
+
 func checkService(service string) error {
-	if !serviceName.MatchString(service) {
+	if !IsServiceName(service) {
 		return fmt.Errorf("service %q: want the name of a service of the "+
 			"stand", service)
 	}
@@ -561,27 +670,37 @@ func checkService(service string) error {
 }
 
 // checkOwner returns a *ForeignError when containers of the compose project
-// of env were started in another project directory.
+// of env lack environ.ManagedLabel, or were started in another project
+// directory.
 func checkOwner(ctx context.Context, c *Command, env *environ.Env) error {
 	var out bytes.Buffer
 	err := c.run(ctx, "docker ps", []string{"ps", "--all",
 		"--filter", "label=" + projectLabel + "=" + c.Project,
-		"--format", `{{.Label "` + workingDirLabel + `"}}`,
+		"--format", `{{.Label "` + environ.ManagedLabel + `"}}` + "\t" +
+			`{{.Label "` + workingDirLabel + `"}}`,
 	}, environ.Stdio{Stdout: &out})
 	if err != nil {
 		return err
 	}
 	root := env.Manifest.Paths.Root
+	var foreign error
 	for line := range strings.Lines(out.String()) {
-		dir := strings.TrimSpace(line)
-		if dir == "" || sameDir(dir, root) {
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			continue
+		}
+		managed, dir, _ := strings.Cut(line, "\t")
+		switch {
+		case managed != "true":
+			return &ForeignError{ID: c.Project, Dir: dir, Unmanaged: true}
+		case foreign != nil, dir == "", sameDir(dir, root):
 			continue
 		}
 		_, err := os.Stat(dir)
-		return &ForeignError{ID: c.Project, Dir: dir,
+		foreign = &ForeignError{ID: c.Project, Dir: dir,
 			Gone: errors.Is(err, fs.ErrNotExist)}
 	}
-	return nil
+	return foreign
 }
 
 // sameDir tells whether the paths a and b name one directory, also through

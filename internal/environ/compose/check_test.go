@@ -31,7 +31,10 @@ func checkStand(t *testing.T, yaml string) *environ.Env {
 func TestCheck(t *testing.T) {
 	const base = "project: orders-api\n" + // line 1
 		"app: { service: app, port: 8080, health: /health }\n" // line 2
-	app := Service{Ports: []Port{{Target: 8080, Protocol: "tcp"}}}
+	// compose puts a service without networks on the network default
+	onDefault := map[string]*Attachment{"default": nil}
+	app := Service{Ports: []Port{{Target: 8080, Protocol: "tcp"}},
+		Networks: onDefault}
 	db := Service{Image: "postgres:17"}
 	sidecar := Service{Ports: []Port{{Target: 8081, Published: "8081",
 		Protocol: "tcp"}}}
@@ -39,6 +42,7 @@ func TestCheck(t *testing.T) {
 		name     string
 		yaml     string
 		services map[string]Service
+		networks map[string]Network
 		version  string // "": a release
 		want     []string
 	}{
@@ -57,13 +61,13 @@ func TestCheck(t *testing.T) {
 		{
 			name:     "application without health publishes nothing",
 			yaml:     "project: orders-api\napp: { service: app, port: 8080 }\n",
-			services: map[string]Service{"app": {}},
+			services: map[string]Service{"app": {Networks: onDefault}},
 		},
 		{
 			name: "port without a protocol",
 			yaml: base,
 			services: map[string]Service{
-				"app": {Ports: []Port{{Target: 8080}}}},
+				"app": {Ports: []Port{{Target: 8080}}, Networks: onDefault}},
 		},
 		{
 			name:     "remigrate in the generated sidecar",
@@ -89,7 +93,8 @@ func TestCheck(t *testing.T) {
 			services: map[string]Service{"app": {
 				Expose: []string{"8080"},
 				Ports: []Port{{Target: 8080, Protocol: "udp"},
-					{Target: 9090, Protocol: "tcp"}}}},
+					{Target: 9090, Protocol: "tcp"}},
+				Networks: onDefault}},
 			want: []string{`.stend/stend.yaml:2: app.port: 8080 is not ` +
 				`published by app in the compose files, and stend up checks ` +
 				`app.health there: publish it, as ports: ["8080"]`},
@@ -120,6 +125,43 @@ func TestCheck(t *testing.T) {
 				".stend/stend.yaml: stend.postgres.DB_PASS: required",
 				".stend/stend.yaml: stend.postgres.DB_NAME: required",
 			},
+		},
+		{
+			name:     "generated sidecar on the port of its mock engine",
+			yaml:     base + "stend: { port: 8080 }\n",
+			services: map[string]Service{"app": app},
+			want: []string{`.stend/stend.yaml:3: stend.port: 8080 is the ` +
+				`port of the mock engine of a generated sidecar: choose ` +
+				`another, such as 8081`},
+		},
+		{
+			name: "generated sidecar of an application in another's network",
+			yaml: base,
+			services: map[string]Service{"app": {
+				Ports: app.Ports, NetworkMode: "service:vpn"}},
+			want: []string{`.stend/stend.yaml:2: app.service: app has ` +
+				`network_mode service:vpn in the compose files, and a ` +
+				`generated sidecar joins the networks of the application ` +
+				`that are not external: give it a network of the stand, or ` +
+				`describe the sidecar in the compose files`},
+		},
+		{
+			name: "generated sidecar of an application on external networks",
+			yaml: base,
+			services: map[string]Service{"app": {Ports: app.Ports,
+				Networks: map[string]*Attachment{"shared": nil}}},
+			networks: map[string]Network{"shared": {External: true}},
+			want: []string{`.stend/stend.yaml:2: app.service: app has only ` +
+				`external networks in the compose files, and a generated ` +
+				`sidecar joins the networks of the application that are not ` +
+				`external: give it a network of the stand, or describe the ` +
+				`sidecar in the compose files`},
+		},
+		{
+			name: "described sidecar of an application in another's network",
+			yaml: base,
+			services: map[string]Service{"stend": sidecar, "app": {
+				Ports: app.Ports, NetworkMode: "host"}},
 		},
 		{
 			name: "remigrate in a service the compose files lack",
@@ -153,7 +195,8 @@ func TestCheck(t *testing.T) {
 			if version == "" {
 				version = "v1.4.0"
 			}
-			err := Check(env, &Config{Services: tt.services}, version)
+			err := Check(env, &Config{Services: tt.services,
+				Networks: tt.networks}, version)
 			var got []string
 			if err != nil {
 				got = strings.Split(err.Error(), "\n")

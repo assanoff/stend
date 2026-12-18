@@ -5,6 +5,7 @@ include:
 services:
   app:
     build: .
+    image: orders-api:local # built: each stand tags its own
     container_name: orders-app # fixed: dropped, an alias on backend only
     ports:
       - "8080:8080"
@@ -28,11 +29,11 @@ services:
         aliases: [payments.internal]
   cache:
     image: redis:7
-    container_name: orders-api-cache # owned by the default stand only
+    container_name: orders-api-cache # the project's, not the stand's: dropped
     volumes:
       - cache:/data
   worker:
-    image: busybox
+    image: orders-api:local # the image app builds: the tag of the stand
     container_name: orders-worker # dropped, no alias: no networks of its own
     network_mode: service:app
 networks:

@@ -106,9 +106,10 @@ func commandLine(args []string) (string, []string) {
 	return strings.Join(append([]string{"compose"}, args[i:]...), " "), files
 }
 
-// ownerCheck is the line of the check of the stand's directory.
+// ownerCheck is the line of the check of the stand's containers.
 const ownerCheck = `ps --all --filter label=com.docker.compose.project=` +
-	`orders-api --format {{.Label "com.docker.compose.project.working_dir"}}`
+	`stend-orders-api --format {{.Label "stend.io/managed"}}` + "\t" +
+	`{{.Label "com.docker.compose.project.working_dir"}}`
 
 // psLines returns the output of docker compose ps for containers of the
 // services, each with state and health.
@@ -302,6 +303,102 @@ func TestDriver_Provision(t *testing.T) {
 	}
 }
 
+// TestDriver_Provision_Counters checks that up drops the coverage counters
+// of another binary, and keeps those of the binary that runs.
+func TestDriver_Provision_Counters(t *testing.T) {
+	tests := []struct {
+		name  string
+		files []string // in the directory of the counters
+		fresh bool
+	}{
+		{name: "none"},
+		{name: "of the binary that runs",
+			files: []string{"covmeta.a", "covcounters.a.1.1"}},
+		{name: "of an earlier binary", fresh: true,
+			files: []string{"covmeta.a", "covcounters.a.1.1", "covmeta.b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := driverStand(t.TempDir())
+			env.Cover = true
+			env.Manifest.Coverage = &manifest.Coverage{Dir: "/covdata"}
+			for _, f := range tt.files {
+				writeFile(t, filepath.Join(env.CoverDir(), f), "x")
+			}
+			h := newHealthServer(t)
+			s := &script{answer: healthy(testConfig(t), h.addr())}
+			d := &Driver{Runner: s.run, Version: "v1.4.0",
+				poll: time.Millisecond}
+			if err := d.Provision(context.Background(), env); err != nil {
+				t.Fatal(err)
+			}
+			lines := s.lines()
+			i := slices.Index(lines, "compose up -d")
+			var want []string
+			if tt.fresh {
+				want = []string{"compose stop app", "compose start app",
+					"compose ps --all --format json app"}
+			}
+			after := slices.DeleteFunc(slices.Clone(lines[i+1:]),
+				func(l string) bool {
+					return strings.HasPrefix(l, "compose port ") ||
+						l == "compose ps --all --format json app stend"
+				})
+			if !slices.Equal(after, want) {
+				t.Errorf("commands after up %q, want %q", lines[i+1:], want)
+			}
+			entries, err := os.ReadDir(env.CoverDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if left := len(entries); tt.fresh && left != 0 ||
+				!tt.fresh && left != len(tt.files) {
+				t.Errorf("%d files left of %q", left, tt.files)
+			}
+		})
+	}
+}
+
+// TestDriver_Provision_SharedMounts checks the warning of a copy whose
+// services, other than the application, write to directories of this
+// machine: every copy writes there.
+func TestDriver_Provision_SharedMounts(t *testing.T) {
+	data := t.TempDir()
+	file := filepath.Join(t.TempDir(), "init.sql")
+	writeFile(t, file, "")
+	cfg := `{"services": {
+		"app": {"build": {}, "ports": [{"target": 8080}],
+			"networks": {"default": null},
+			"volumes": [{"type": "bind", "source": "` + data + `",
+				"target": "/data"}]},
+		"postgres": {"image": "postgres:17", "volumes": [
+			{"type": "bind", "source": "` + data + `", "target": "/pg"},
+			{"type": "bind", "source": "` + data + `", "target": "/ro",
+				"read_only": true},
+			{"type": "bind", "source": "` + file + `", "target": "/i.sql"},
+			{"type": "volume", "source": "pgdata", "target": "/v"}]}}}`
+	for _, name := range []string{"", "b"} {
+		env := driverStand(t.TempDir())
+		env.Name = name
+		h := newHealthServer(t)
+		s := &script{answer: healthy(cfg, h.addr())}
+		var progress bytes.Buffer
+		d := &Driver{Runner: s.run, Version: "v1.4.0", Progress: &progress,
+			poll: time.Millisecond}
+		if err := d.Provision(context.Background(), env); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if name != "" {
+			want = "[WARN] postgres mounts " + data + ": every stand of " +
+				"the project writes there, as this copy does\n"
+		}
+		if got := progress.String(); got != want {
+			t.Errorf("stand %q: progress %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestDriver_Provision_DescribedSidecar(t *testing.T) {
 	root := t.TempDir()
 	env := driverStand(root)
@@ -420,25 +517,43 @@ func TestDriver_Foreign(t *testing.T) {
 	}
 	gone := filepath.Join(t.TempDir(), "gone")
 
+	// the label stend.io/managed and the working directory of each
+	// container
+	stend := func(dirs ...string) string {
+		var b strings.Builder
+		for _, d := range dirs {
+			b.WriteString("true\t" + d + "\n")
+		}
+		return b.String()
+	}
 	tests := []struct {
-		name string
-		dirs string // the working directories of the containers
-		want string // in the error; "" for none
-		gone bool
+		name      string
+		dirs      string // the output of the check
+		want      string // in the error; "" for none
+		gone      bool
+		unmanaged bool
 	}{
 		{name: "no containers"},
-		{name: "this directory", dirs: root + "\n" + root + "\n"},
-		{name: "through a link", dirs: link + "\n"},
+		{name: "this directory", dirs: stend(root, root)},
+		{name: "through a link", dirs: stend(link)},
 		{
-			name: "another checkout", dirs: root + "\n" + other + "\n",
-			want: "the stand orders-api belongs to " + other +
+			name: "another checkout", dirs: stend(root, other),
+			want: "the stand stend-orders-api belongs to " + other +
 				": run stend there, or start a copy here with --name",
 		},
 		{
-			name: "gone", dirs: gone + "\n", gone: true,
-			want: "the stand orders-api was started in " + gone +
+			name: "gone", dirs: stend(gone), gone: true,
+			want: "the stand stend-orders-api was started in " + gone +
 				", which is gone: remove it with stend prune, or start a " +
 				"copy here with --name",
+		},
+		{
+			name: "started by hand", unmanaged: true,
+			dirs: stend(other) + "\t" + root + "\n",
+			want: "the compose project stend-orders-api has containers " +
+				"that stend did not start (no label stend.io/managed): " +
+				"stend leaves them alone; remove them, or start a copy " +
+				"here with --name",
 		},
 	}
 	methods := []struct {
@@ -490,7 +605,8 @@ func TestDriver_Foreign(t *testing.T) {
 				if err.Error() != tt.want {
 					t.Errorf("err:\n got %s\nwant %s", err, tt.want)
 				}
-				if fe.ID != "orders-api" || fe.Gone != tt.gone {
+				if fe.ID != "stend-orders-api" || fe.Gone != tt.gone ||
+					fe.Unmanaged != tt.unmanaged {
 					t.Errorf("err = %+v", fe)
 				}
 				if changed {
@@ -832,8 +948,64 @@ func TestDriver_Destroy_Fails(t *testing.T) {
 	}}
 	d := &Driver{Runner: s.run}
 	err := d.Destroy(context.Background(), driverStand(t.TempDir()), false)
-	if err == nil || err.Error() != "docker compose down: network in use" {
-		t.Fatalf("err = %v", err)
+	want := "docker compose down: network in use\n" +
+		"docker compose down: network in use"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+
+	// docker itself fails: nothing to try without the files
+	s = &script{answer: func(line string) reply {
+		if strings.HasPrefix(line, "compose down") {
+			return reply{code: -1, err: errors.New("no docker")}
+		}
+		return reply{}
+	}}
+	d = &Driver{Runner: s.run}
+	err = d.Destroy(context.Background(), driverStand(t.TempDir()), false)
+	if err == nil || !strings.Contains(err.Error(), "no docker") ||
+		len(s.lines()) != 2 {
+		t.Fatalf("err = %v, commands %q", err, s.lines())
+	}
+}
+
+// TestDriver_Destroy_BrokenFiles removes a stand whose compose files compose
+// no longer takes: by its project name alone.
+func TestDriver_Destroy_BrokenFiles(t *testing.T) {
+	root := t.TempDir()
+	env := driverStand(root)
+	writeFile(t, filepath.Join(env.StateDir(), OverrideFile), "services: {}\n")
+	n := 0
+	s := &script{answer: func(line string) reply {
+		if strings.HasPrefix(line, "compose down") {
+			if n++; n == 1 {
+				return reply{code: 15, stderr: `service "app" has neither ` +
+					`an image nor a build context specified`}
+			}
+		}
+		return reply{}
+	}}
+	var progress bytes.Buffer
+	d := &Driver{Runner: s.run, Progress: &progress}
+	if err := d.Destroy(context.Background(), env, true); err != nil {
+		t.Fatal(err)
+	}
+	down := "compose down --remove-orphans --volumes"
+	if got := s.lines(); !slices.Equal(got, []string{ownerCheck, down, down}) {
+		t.Fatalf("commands %q", got)
+	}
+	s.mu.Lock()
+	bare := s.calls[2]
+	s.mu.Unlock()
+	if len(bare.files) != 0 || !slices.Contains(bare.cmd.Args,
+		"stend-orders-api") {
+		t.Errorf("second down: %q, want the project name without files",
+			bare.cmd.Args)
+	}
+	want := "stend: compose failed with the files of the stand " +
+		"stend-orders-api; removing it by its project name\n"
+	if !strings.Contains(progress.String(), want) {
+		t.Errorf("progress %q, want %q", progress.String(), want)
 	}
 }
 
@@ -851,7 +1023,7 @@ func TestDriver_Restart(t *testing.T) {
 	}
 	file := filepath.Join(env.StateDir(), "env-app.yml")
 	// compose reads on as the string, as every value written so
-	want := "# Written by stend for the stand orders-api when it restarted " +
+	want := "# Written by stend for the stand stend-orders-api when it restarted " +
 		"app with this environment; up removes it.\n" +
 		"services:\n  app:\n    environment:\n      EMPTY: \"\"\n" +
 		"      FEATURE_X: on\n      TOKEN: a$$b\n"
@@ -1049,11 +1221,11 @@ func TestDriver_Exec_Fails(t *testing.T) {
 			answer: func(string) reply {
 				return reply{stdout: psLines("exited", "", "app")}
 			},
-			want: "app of the stand orders-api is not running",
+			want: "app of the stand stend-orders-api is not running",
 		},
 		{
 			name: "no container", cmd: []string{"true"},
-			want: "app of the stand orders-api is not running",
+			want: "app of the stand stend-orders-api is not running",
 		},
 		{
 			name: "ps fails", cmd: []string{"true"},

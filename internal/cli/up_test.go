@@ -177,7 +177,7 @@ vars:
 	// the process has it, the environment stend was started with does not
 	t.Setenv("STEND_TEST_ONLY", "from the process")
 	d := &fakeDriver{services: map[string][]environ.Service{
-		"orders-api_b": upServices}}
+		"stend-orders-api_b": upServices}}
 	// started in a subdirectory of the project
 	s, out, errOut := testStands(t, filepath.Join(root, "e2e", "tests"), d)
 	s.environ = []string{"PATH=/usr/bin", "HOST=gateway"}
@@ -187,8 +187,8 @@ vars:
 		t.Fatal(err)
 	}
 
-	want := []string{"build orders-api_b", "Provision orders-api_b",
-		"Services orders-api_b"}
+	want := []string{"build stend-orders-api_b", "Provision stend-orders-api_b",
+		"Services stend-orders-api_b"}
 	if !slices.Equal(d.calls, want) {
 		t.Fatalf("calls %q, want %q", d.calls, want)
 	}
@@ -216,7 +216,7 @@ vars:
 			"started with", vars)
 	}
 
-	wantOut := `orders-api_b is up
+	wantOut := `stend-orders-api_b is up
   UI        http://127.0.0.1:49153
   app       http://127.0.0.1:49154
   postgres  127.0.0.1:49155 (5432)
@@ -263,7 +263,7 @@ func TestUp_Flags(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := d.envs[0]
-			if env.Name != "" || env.ID() != "orders-api" || env.FixedPorts {
+			if env.Name != "" || env.ID() != "stend-orders-api" || env.FixedPorts {
 				t.Errorf("stand %q, fixed ports %v", env.ID(), env.FixedPorts)
 			}
 			if env.Cover != tt.cover || env.Source != tt.source {
@@ -274,10 +274,74 @@ func TestUp_Flags(t *testing.T) {
 				t.Errorf("stderr without sources: %q", errOut)
 			}
 			// a stand without services shows its head only
-			if out.String() != "orders-api is up\n" {
+			if out.String() != "stend-orders-api is up\n" {
 				t.Errorf("output %q", out)
 			}
 		})
+	}
+}
+
+// TestUp_Started checks that the commands after stend up work on the stand
+// as up started it, with its flags, not with what the manifest says.
+func TestUp_Started(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, map[string]string{
+		".stend/stend.yaml": minimal + "source: .\ncoverage: {}\n",
+		"e2e/tests/.keep":   "",
+	})
+	src := t.TempDir()
+	d := &fakeDriver{services: map[string][]environ.Service{
+		"stend-orders-api": upServices}}
+	s, _, _ := testStands(t, root, d)
+
+	// before up: the manifest
+	env, err := s.find("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Source != root || !env.Cover || env.FixedPorts {
+		t.Fatalf("before up: Source %q, Cover %v, FixedPorts %v",
+			env.Source, env.Cover, env.FixedPorts)
+	}
+
+	cmd := &upCommand{Source: src, NoCover: true, FixedPorts: true}
+	if err := cmd.run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string, env *environ.Env) {
+		t.Helper()
+		if env.Source != src || env.Cover || !env.FixedPorts {
+			t.Errorf("%s: Source %q, Cover %v, FixedPorts %v; want those "+
+				"of up", what, env.Source, env.Cover, env.FixedPorts)
+		}
+	}
+	env, err = s.find("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("down, logs, exec and open", env)
+
+	t.Chdir(root)
+	tg, err := findTarget("", func() (*stands, error) { return s, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("suite and run", tg.env)
+
+	d.envs = nil
+	if err := (&psCommand{}).run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	check("ps", d.envs[0])
+
+	// a copy has its own
+	env, err = s.find("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Source != root || !env.Cover {
+		t.Errorf("copy b: Source %q, Cover %v; want the manifest's",
+			env.Source, env.Cover)
 	}
 }
 
@@ -390,17 +454,17 @@ func TestUp_Errors(t *testing.T) {
 		},
 		{
 			name: "build", errs: map[string]error{"build": boom},
-			want: "boom", calls: []string{"build orders-api"},
+			want: "boom", calls: []string{"build stend-orders-api"},
 		},
 		{
 			name: "provision", errs: map[string]error{"Provision": boom},
-			want: "boom", calls: []string{"build orders-api",
-				"Provision orders-api"},
+			want: "boom", calls: []string{"build stend-orders-api",
+				"Provision stend-orders-api"},
 		},
 		{
 			name: "services", errs: map[string]error{"Services": boom},
-			want: "boom", calls: []string{"build orders-api",
-				"Provision orders-api", "Services orders-api"},
+			want: "boom", calls: []string{"build stend-orders-api",
+				"Provision stend-orders-api", "Services stend-orders-api"},
 		},
 	}
 	for _, tt := range tests {
@@ -470,27 +534,27 @@ func TestDown(t *testing.T) {
 	}{
 		{
 			name:  "default",
-			calls: []string{"Destroy orders-api"},
-			out:   "orders-api is down\n",
+			calls: []string{"Destroy stend-orders-api"},
+			out:   "stend-orders-api is down\n",
 		},
 		{
 			name:  "copy",
 			cmd:   downCommand{Name: "b"},
-			calls: []string{"Destroy orders-api_b"},
-			out:   "orders-api_b is down\n",
+			calls: []string{"Destroy stend-orders-api_b"},
+			out:   "stend-orders-api_b is down\n",
 		},
 		{
 			name:  "default -v",
 			cmd:   downCommand{Volumes: true},
-			calls: []string{"Destroy orders-api volumes"},
-			out:   "orders-api is down, its volumes and state removed\n",
+			calls: []string{"Destroy stend-orders-api volumes"},
+			out:   "stend-orders-api is down, its volumes and state removed\n",
 			gone:  true,
 		},
 		{
 			name:  "copy -v",
 			cmd:   downCommand{Name: "b", Volumes: true},
-			calls: []string{"Destroy orders-api_b volumes"},
-			out:   "orders-api_b is down, its volumes and state removed\n",
+			calls: []string{"Destroy stend-orders-api_b volumes"},
+			out:   "stend-orders-api_b is down, its volumes and state removed\n",
 			gone:  true,
 		},
 	}
@@ -545,10 +609,10 @@ func TestDown_NoStand(t *testing.T) {
 		s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"Services orders-api"}; !slices.Equal(d.calls, want) {
+	if want := []string{"Services stend-orders-api"}; !slices.Equal(d.calls, want) {
 		t.Errorf("calls %q, want %q", d.calls, want)
 	}
-	want := "no stand orders-api here: nothing to remove\n"
+	want := "no stand stend-orders-api here: nothing to remove\n"
 	if out.String() != want {
 		t.Errorf("output %q, want %q", out, want)
 	}
@@ -560,23 +624,23 @@ func TestDown_NoState(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, map[string]string{".stend/stend.yaml": minimal})
 	d := &fakeDriver{services: map[string][]environ.Service{
-		"orders-api_b": {{Name: "app", State: "running"}}}}
+		"stend-orders-api_b": {{Name: "app", State: "running"}}}}
 	s, out, _ := testStands(t, root, d)
 	if err := (&downCommand{Name: "b"}).run(context.Background(),
 		s); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Services orders-api_b", "Destroy orders-api_b"}
+	want := []string{"Services stend-orders-api_b", "Destroy stend-orders-api_b"}
 	if !slices.Equal(d.calls, want) {
 		t.Errorf("calls %q, want %q", d.calls, want)
 	}
-	if out.String() != "orders-api_b is down\n" {
+	if out.String() != "stend-orders-api_b is down\n" {
 		t.Errorf("output %q", out)
 	}
 }
 
 func TestDown_Errors(t *testing.T) {
-	foreign := &compose.ForeignError{ID: "orders-api", Dir: "/elsewhere"}
+	foreign := &compose.ForeignError{ID: "stend-orders-api", Dir: "/elsewhere"}
 	boom := errors.New("boom")
 	tests := []struct {
 		name  string
@@ -590,18 +654,18 @@ func TestDown_Errors(t *testing.T) {
 		{
 			name: "foreign", state: true, cmd: downCommand{Volumes: true},
 			errs:  map[string]error{"Destroy": foreign},
-			want:  "the stand orders-api belongs to /elsewhere",
-			calls: []string{"Destroy orders-api volumes"},
+			want:  "the stand stend-orders-api belongs to /elsewhere",
+			calls: []string{"Destroy stend-orders-api volumes"},
 		},
 		{
 			name:  "foreign without state",
 			errs:  map[string]error{"Services": foreign},
-			want:  "the stand orders-api belongs to /elsewhere",
-			calls: []string{"Services orders-api"},
+			want:  "the stand stend-orders-api belongs to /elsewhere",
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "services", errs: map[string]error{"Services": boom},
-			want: "boom", calls: []string{"Services orders-api"},
+			want: "boom", calls: []string{"Services stend-orders-api"},
 		},
 	}
 	for _, tt := range tests {
@@ -680,36 +744,36 @@ func TestPS(t *testing.T) {
 	})
 	d := &fakeDriver{
 		services: map[string][]environ.Service{
-			"orders-api": upServices,
-			"orders-api_b": {
+			"stend-orders-api": upServices,
+			"stend-orders-api_b": {
 				{Name: "app", State: "running", Health: "unhealthy",
 					Ports: []environ.Port{{Target: 8080, Protocol: "tcp",
 						Addr: "127.0.0.1:49200"}}},
 				{Name: "worker", State: "exited", ExitCode: 1},
 			},
-			"orders-api_d": upServices,
+			"stend-orders-api_d": upServices,
 		},
-		errs: map[string]error{"Services orders-api_d": &compose.ForeignError{
-			ID: "orders-api_d", Dir: "/elsewhere"}},
+		errs: map[string]error{"Services stend-orders-api_d": &compose.ForeignError{
+			ID: "stend-orders-api_d", Dir: "/elsewhere"}},
 	}
 	// in a subdirectory of the project
 	s, out, _ := testStands(t, filepath.Join(root, "e2e", "tests"), d)
 	if err := (&psCommand{}).run(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
-	want := `orders-api
+	want := `stend-orders-api
   UI        http://127.0.0.1:49153
   app       http://127.0.0.1:49154
   postgres  127.0.0.1:49155 (5432)
-orders-api_b
+stend-orders-api_b
   app     unhealthy  http://127.0.0.1:49200
   worker  exited (1)
 `
 	if out.String() != want {
 		t.Errorf("output:\n%s\nwant:\n%s", out, want)
 	}
-	calls := []string{"Services orders-api", "Services orders-api_b",
-		"Services orders-api_c", "Services orders-api_d"}
+	calls := []string{"Services stend-orders-api", "Services stend-orders-api_b",
+		"Services stend-orders-api_c", "Services stend-orders-api_d"}
 	if !slices.Equal(d.calls, calls) {
 		t.Errorf("calls %q, want %q", d.calls, calls)
 	}
@@ -737,16 +801,16 @@ func TestPS_Fails(t *testing.T) {
 		".stend/state/envs/default/x.yml": "",
 		".stend/state/envs/b/x.yml":       ""})
 	d := &fakeDriver{
-		services: map[string][]environ.Service{"orders-api_b": upServices},
-		errs:     map[string]error{"Services orders-api": errors.New("boom")},
+		services: map[string][]environ.Service{"stend-orders-api_b": upServices},
+		errs:     map[string]error{"Services stend-orders-api": errors.New("boom")},
 	}
 	s, out, _ := testStands(t, root, d)
 	err := (&psCommand{}).run(context.Background(), s)
-	if err == nil || err.Error() != "orders-api: boom" {
-		t.Fatalf("err = %v, want orders-api: boom", err)
+	if err == nil || err.Error() != "stend-orders-api: boom" {
+		t.Fatalf("err = %v, want stend-orders-api: boom", err)
 	}
 	// the others are shown
-	if !strings.HasPrefix(out.String(), "orders-api_b\n  UI") {
+	if !strings.HasPrefix(out.String(), "stend-orders-api_b\n  UI") {
 		t.Errorf("output %q", out)
 	}
 
@@ -785,8 +849,8 @@ func TestPS_Workspace(t *testing.T) {
 		Ports: []environ.Port{{Target: 9000, Protocol: "tcp",
 			Addr: "127.0.0.1:49300"}}}
 	d := &fakeDriver{services: map[string][]environ.Service{
-		"orders":     {ui},
-		"payments_c": {ui},
+		"stend-orders":     {ui},
+		"stend-payments_c": {ui},
 	}}
 	s, out, _ := testStands(t, root, d)
 	err := (&psCommand{}).run(context.Background(), s)
@@ -794,16 +858,16 @@ func TestPS_Workspace(t *testing.T) {
 		!strings.HasSuffix(err.Error(), ": app.port: required") {
 		t.Errorf("err = %v, want app.port of broken/", err)
 	}
-	wantOut := `payments_c (group/payments)
+	wantOut := `stend-payments_c (group/payments)
   UI  http://127.0.0.1:49300
-orders (orders)
+stend-orders (orders)
   UI  http://127.0.0.1:49300
 `
 	if out.String() != wantOut {
 		t.Errorf("output:\n%s\nwant:\n%s", out, wantOut)
 	}
-	calls := []string{"Services payments_b", "Services payments_c",
-		"Services orders"}
+	calls := []string{"Services stend-payments_b", "Services stend-payments_c",
+		"Services stend-orders"}
 	if !slices.Equal(d.calls, calls) {
 		t.Errorf("calls %q, want %q", d.calls, calls)
 	}

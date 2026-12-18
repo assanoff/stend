@@ -79,7 +79,15 @@ func TestHurl_Path(t *testing.T) {
 		{name: "through a symbolic link",
 			path: filepath.Join(link, "e2e", "tests", "01.s", "01.a.hurl"),
 			want: "tests/01.s/01.a.hurl"},
-		{name: "dir itself", path: dir, want: "."},
+		{name: "mocks", path: filepath.Join(dir, "mocks", "mocks.yml"),
+			want: "mocks/mocks.yml"},
+		{name: "dir itself", path: dir,
+			err: dir + " is not in tests/, mocks/ or scenarios/ of " + dir},
+		{name: "in dir, but not mounted",
+			path: filepath.Join(dir, "env", "local.env"),
+			err: "env/local.env is not in tests/, mocks/ or scenarios/ of " +
+				dir + ", the dir of the manifest: the sidecar sees only " +
+				"the files there"},
 		{name: "outside dir", path: filepath.Join(root, "a.hurl"),
 			err: filepath.Join(root, "a.hurl") + " is not in " + dir +
 				", the dir of the manifest"},
@@ -157,18 +165,18 @@ func TestHurl_Run_Fails(t *testing.T) {
 		{
 			name: "sidecar not running", answer: sidecarExited,
 			code: -1, is: environ.ErrNotRunning, noExec: true,
-			want: "stend of the stand orders-api is not running",
+			want: "stend of the stand stend-orders-api is not running",
 		},
 		{
 			name: "no hurl in the sidecar", code: 127,
 			answer: sidecarRunning(reply{code: 127}),
-			want: "hurl could not start in stend of the stand orders-api " +
+			want: "hurl could not start in stend of the stand stend-orders-api " +
 				"(exit status 127): the sidecar needs an image of stend",
 		},
 		{
 			name: "no shell in the sidecar", code: 126,
 			answer: sidecarRunning(reply{code: 126}),
-			want:   "hurl could not start in stend of the stand orders-api",
+			want:   "hurl could not start in stend of the stand stend-orders-api",
 		},
 		{
 			name: "no docker", code: -1, is: ErrNoDocker,
@@ -180,7 +188,7 @@ func TestHurl_Run_Fails(t *testing.T) {
 		{
 			name: "another sidecar service", service: "mocks", code: -1,
 			answer: sidecarExited, is: environ.ErrNotRunning,
-			want: "mocks of the stand orders-api is not running",
+			want: "mocks of the stand stend-orders-api is not running",
 		},
 	}
 	for _, tt := range tests {
@@ -246,7 +254,7 @@ func TestHurl_Run_Cancel(t *testing.T) {
 				}
 				return sidecarRunning(reply{})(line)
 			},
-			want: "stop hurl in stend of the stand orders-api: exit status 1: " +
+			want: "stop hurl in stend of the stand stend-orders-api: exit status 1: " +
 				"touch: Read-only file system",
 		},
 		{
@@ -290,6 +298,40 @@ func TestHurl_Run_Cancel(t *testing.T) {
 				t.Errorf("commands:\n got %q\nwant %q", got, want)
 			}
 		})
+	}
+}
+
+// TestHurl_Run_EndsWithContext: a run whose exec returns as its context
+// ends, with exit code 0, is stopped as one that the end of its context
+// interrupts: the hurl it started may still run in the sidecar.
+func TestHurl_Run_EndsWithContext(t *testing.T) {
+	for range 50 {
+		env := driverStand(t.TempDir())
+		s := &script{answer: sidecarRunning(reply{})}
+		ctx, cancel := context.WithCancel(context.Background())
+		run := func(ctx context.Context, c Cmd) (int, error) {
+			code, err := s.run(ctx, c)
+			if line, _ := commandLine(c.Args); strings.Contains(line,
+				"exec hurl") {
+				cancel()
+				return 0, nil
+			}
+			return code, err
+		}
+		h := NewHurl(&Driver{Runner: run}, env)
+		code, err := h.Run(ctx, []string{"a.hurl"}, nil, nil)
+		if code != -1 || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run = %d, %v; want -1, context.Canceled", code, err)
+		}
+		want := []string{
+			"compose ps --all --format json stend",
+			"compose exec -T stend sh -c " + h.runScript(1) + " hurl a.hurl",
+			"compose ps --all --format json stend",
+			"compose exec -T stend sh -c " + h.stopScript(1),
+		}
+		if got := s.lines(); !slices.Equal(got, want) {
+			t.Fatalf("commands:\n got %q\nwant %q", got, want)
+		}
 	}
 }
 
@@ -606,11 +648,13 @@ func TestHurl_CopyReport(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// old.html is not stend's: a report has no such entry
 	want := map[string]string{
 		"index.html":          "new index",
 		"report.json":         "[]",
 		"store/a.html":        "page a",
 		"coverage/index.html": "coverage",
+		"old.html":            "old page",
 	}
 	if got := files(t, dir); !maps.Equal(got, want) {
 		t.Errorf("report:\n got %q\nwant %q", got, want)
@@ -636,6 +680,7 @@ func TestHurl_CopyReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(want, "coverage/index.html")
+	delete(want, "old.html")
 	if got := files(t, dir); !maps.Equal(got, want) {
 		t.Errorf("new report:\n got %q\nwant %q", got, want)
 	}
@@ -693,7 +738,7 @@ func TestHurl_CopyReport_Fails(t *testing.T) {
 			name:   "sidecar not running",
 			answer: sidecarExited,
 			is:     environ.ErrNotRunning,
-			want:   "stend of the stand orders-api is not running",
+			want:   "stend of the stand stend-orders-api is not running",
 		},
 	}
 	for _, tt := range tests {

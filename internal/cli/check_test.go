@@ -35,10 +35,12 @@ type fakeDocker struct {
 
 // healthyConfig is the config of compose files with the application, which
 // publishes its port, and a database: the sidecar is generated.
-const healthyConfig = `{"name": "orders-api", "services": {
+const healthyConfig = `{"name": "stend-orders-api", "services": {
 	"app": {"build": {"context": "/src"},
-		"ports": [{"target": 8080, "protocol": "tcp"}]},
-	"postgres": {"image": "postgres:17"}}}`
+		"ports": [{"target": 8080, "protocol": "tcp"}],
+		"networks": {"default": null}},
+	"postgres": {"image": "postgres:17", "networks": {"default": null}}},
+	"networks": {"default": {"name": "stend-orders-api_default"}}}`
 
 func (f *fakeDocker) run(_ context.Context, c compose.Cmd) (int, error) {
 	name := dockerName(c.Args)
@@ -167,7 +169,7 @@ func TestCheck_Healthy(t *testing.T) {
 		}
 	}
 	config := f.cmds[2]
-	for _, arg := range []string{"orders-api", root,
+	for _, arg := range []string{"stend-orders-api", root,
 		filepath.Join(root, "docker-compose.yml"), filepath.Join(root, ".env")} {
 		if !slices.Contains(config.Args, arg) {
 			t.Errorf("config args %q, want %s", config.Args, arg)
@@ -338,7 +340,8 @@ func TestCheck_Problems(t *testing.T) {
 		{
 			name: "health on a port that is not published",
 			replies: map[string]dockerReply{"compose config": {
-				stdout: `{"services": {"app": {"expose": ["8080"]}}}`}},
+				stdout: `{"services": {"app": {"expose": ["8080"],
+					"networks": {"default": null}}}}`}},
 			want: manifestOK + dockerOK + sourcesOK +
 				"services  FAIL  1 problem\n" +
 				"  - .stend/stend.yaml:3: app.port: 8080 is not published by " +
@@ -504,7 +507,8 @@ stend:
   rabbitmq: { EVENTSOURCE_HOST: rabbitmq, EVENTSOURCE_PASSWORD: s3cret }
   centrifugo: { CENTRIFUGO_TOKEN_SECRET: s3cret, CENTRIFUGO_SUBSCRIPTION_SECRET: "" }
   consumers: [{ name: orders, exchange: orders, queue: stend.orders }]
-vars: { greeting: "  hi  ", empty: "", password: s3cret }
+vars: { greeting: "  hi  ", empty: "", password: s3cret, api_key: s3cret,
+  db: "postgres://app:s3cret@db/orders" }
 reset:
   remigrate: [{ service: app, run: "orders-api migrate reset" }]
 coverage: {}
@@ -550,12 +554,14 @@ default                     stend.port                                 8081
 .stend/stend.yaml:16        stend.consumers[0].name                    orders
 .stend/stend.yaml:16        stend.consumers[0].exchange                orders
 .stend/stend.yaml:16        stend.consumers[0].queue                   stend.orders
+.stend/stend.yaml:17        vars.api_key                               (hidden)
+.stend/stend.yaml:18        vars.db                                    postgres://app:(hidden)@db/orders
 .stend/stend.yaml:17        vars.empty                                 ""
 .stend/stend.yaml:17        vars.greeting                              "  hi  "
 .stend/local.yaml:5         vars.host                                  gateway:8080
 .stend/stend.yaml:17        vars.password                              (hidden)
-.stend/stend.yaml:19        reset.remigrate[0].service                 app
-.stend/stend.yaml:19        reset.remigrate[0].run                     orders-api migrate reset
+.stend/stend.yaml:20        reset.remigrate[0].service                 app
+.stend/stend.yaml:20        reset.remigrate[0].run                     orders-api migrate reset
 default                     coverage.dir                               /covdata
 default                     report                                     .stend/state/report
 `
@@ -679,6 +685,15 @@ func TestConfigValue(t *testing.T) {
 		{"привет", false, "привет"},
 		{"s3cret", true, "(hidden)"},
 		{"", true, `""`},
+		{"postgres://app:s3cret@db:5432/orders", false,
+			"postgres://app:(hidden)@db:5432/orders"},
+		{"https://x-token:s3cret@git.example.org/a.git and " +
+			"amqp://guest:pw@rabbitmq/", false,
+			`https://x-token:(hidden)@git.example.org/a.git and ` +
+				"amqp://guest:(hidden)@rabbitmq/"},
+		{"https://user@git.example.org/a.git", false,
+			"https://user@git.example.org/a.git"},
+		{"user:pass@host", false, "user:pass@host"},
 		{8080, false, "8080"},
 		{true, false, "true"},
 	}

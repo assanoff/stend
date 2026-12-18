@@ -103,7 +103,9 @@ func findTarget(name string,
 		s: s, env: s.stand(m, vars, name)}
 	t.report = t.env.ReportDir()
 	// only the coverage report needs the sources
-	t.env.Source, t.srcErr = s.source(m, "")
+	if t.srcErr, err = s.started(t.env); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 

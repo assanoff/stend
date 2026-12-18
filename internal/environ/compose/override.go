@@ -37,6 +37,7 @@ const (
 //     by the project; external networks and volumes are kept. A dropped
 //     container name stays an alias of its service on the networks of the
 //     stand;
+//   - an image the stand builds gets a tag of the stand (see standImages);
 //   - every service gets environ.ManagedLabel;
 //   - the sidecar, when the compose files describe it, mounts the report
 //     directory of the stand and, with env.Cover, its coverage report;
@@ -52,9 +53,15 @@ func Override(env *environ.Env, cfg *Config) ([]byte, error) {
 	}
 	project := env.ID()
 
+	images := standImages(cfg, project)
 	services := mapping()
 	for _, name := range slices.Sorted(maps.Keys(cfg.Services)) {
-		add(services, name, service(env, cfg, name))
+		n := service(env, cfg, name)
+		if image, ok := images[cfg.Services[name].Image]; ok {
+			n.Content = slices.Insert(n.Content, 0, str("image"),
+				literal(image))
+		}
+		add(services, name, n)
 	}
 	doc := mapping()
 	add(doc, "services", services)
@@ -142,6 +149,29 @@ func reportMounts(env *environ.Env) []*yaml.Node {
 		mounts = append(mounts, bind(report, coverReportTarget, true))
 	}
 	return mounts
+}
+
+// standImages returns the images that the stand id builds, each with the
+// image it gets in the stand: the tag id in place of the tag of the compose
+// files. A build tags the image the files name, so copies that build it
+// from other sources would take each other's image: the application that
+// app-env recreates would run the code of the copy built last. A service
+// that runs such an image without building it gets the tag of the stand
+// too. An image named by its digest is not built.
+func standImages(cfg *Config, id string) map[string]string {
+	images := map[string]string{}
+	for _, s := range cfg.Services {
+		if s.Build == nil || s.Image == "" || strings.Contains(s.Image, "@") {
+			continue
+		}
+		repo := s.Image
+		if i := strings.LastIndexByte(repo, ':'); i > strings.LastIndexByte(
+			repo, '/') {
+			repo = repo[:i]
+		}
+		images[s.Image] = repo + ":" + id
+	}
+	return images
 }
 
 // managed returns the labels that mark a service of a stand.

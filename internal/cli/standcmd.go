@@ -13,6 +13,7 @@ import (
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/hurl"
+	"golang.org/x/term"
 )
 
 // logsCommand is `stend logs`.
@@ -115,16 +116,17 @@ func (c *execCommand) run(ctx context.Context, s *stands) error {
 	return nil
 }
 
-// isTerminal tells whether the stream v is a terminal, as hurl tells
-// whether to color its output.
+// isTerminal tells whether the stream v is a terminal: a file whose
+// descriptor terminalFd takes for one. /dev/null, a character device too,
+// is not.
 func isTerminal(v any) bool {
 	f, ok := v.(*os.File)
-	if !ok || f == nil {
-		return false
-	}
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return ok && f != nil && terminalFd(int(f.Fd()))
 }
+
+// terminalFd tells whether the file descriptor fd is a terminal; a variable
+// for the tests.
+var terminalFd = term.IsTerminal
 
 // run opens the UI, the application or a report of the stand in a browser.
 // The address of a service is looked up now: an ephemeral port changes

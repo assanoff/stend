@@ -6,6 +6,7 @@ package environ
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -61,14 +62,20 @@ type Env struct {
 	Environ []string
 }
 
+// IDPrefix starts the ID of every stand.
+const IDPrefix = "stend-"
+
 // ID returns the name of the stand among all stands of the machine, the
-// compose project: the project, or <project>_<name> for a named copy. A
-// project name holds no _, so copy b of project a never meets project a-b.
+// compose project: stend-<project>, or stend-<project>_<name> for a named
+// copy. It is not the name compose gives the same files by hand, the name
+// of their directory: a stand never takes over the containers or the
+// volumes of a stack started by hand, nor the other way round. A project
+// name holds no _, so copy b of project a never meets project a-b.
 func (e *Env) ID() string {
 	if e.Name == "" {
-		return e.Manifest.Project
+		return IDPrefix + e.Manifest.Project
 	}
-	return e.Manifest.Project + "_" + e.Name
+	return IDPrefix + e.Manifest.Project + "_" + e.Name
 }
 
 // StateDir returns the directory of the stand's own files on this machine,
@@ -124,6 +131,52 @@ func (e *Env) ReportDir() string {
 // application writes through GOCOVERDIR.
 func (e *Env) CoverDir() string {
 	return filepath.Join(e.StateDir(), "covdata")
+}
+
+// startedFile is the file of the state directory that remembers how stend
+// up started the stand.
+const startedFile = "started.json"
+
+// started is how stend up started a stand.
+type started struct {
+	Source     string `json:"source,omitempty"`
+	FixedPorts bool   `json:"fixed_ports,omitempty"`
+	Cover      bool   `json:"cover,omitempty"`
+}
+
+// SaveStarted writes Source, FixedPorts and Cover of e into its state
+// directory: stend up starts the stand with them, which may come from its
+// flags, and the commands after it read them back with LoadStarted.
+func (e *Env) SaveStarted() error {
+	data, err := json.Marshal(started{Source: e.Source,
+		FixedPorts: e.FixedPorts, Cover: e.Cover})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(e.StateDir(), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(e.StateDir(), startedFile),
+		append(data, '\n'), 0o644)
+}
+
+// LoadStarted sets Source, FixedPorts and Cover of e as the last stend up
+// of the stand saved them; ok is false when none did, and e is as it was.
+func (e *Env) LoadStarted() (ok bool, err error) {
+	path := filepath.Join(e.StateDir(), startedFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var st started
+	if err := json.Unmarshal(data, &st); err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	e.Source, e.FixedPorts, e.Cover = st.Source, st.FixedPorts, st.Cover
+	return true, nil
 }
 
 var copyName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)

@@ -330,6 +330,7 @@ func TestWriteSidecar_Errors(t *testing.T) {
 	manifestFile := `project: orders-api
 app: { service: app, port: 8080 }
 stend:
+  port: 8080
   postgres:
     DB_HOST: postgres
     DB_HOTS: typo
@@ -358,19 +359,21 @@ stend:
 		".stend/stend.yaml: stend.image: required: this stend is (devel), " +
 			"not a release, and has no image of its own; set it to an " +
 			"image of stend",
-		".stend/stend.yaml:6: stend.postgres.DB_HOTS: unknown key; the " +
+		".stend/stend.yaml:7: stend.postgres.DB_HOTS: unknown key; the " +
 			"keys are DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME",
-		".stend/stend.yaml:7: stend.postgres.DB_USER: required",
+		".stend/stend.yaml:8: stend.postgres.DB_USER: required",
 		// a missing value belongs in stend.yaml, as in manifest.Load
 		".stend/stend.yaml: stend.postgres.DB_PASS: required",
 		".stend/stend.yaml: stend.postgres.DB_NAME: required",
-		".stend/stend.yaml:10: stend.centrifugo.CENTRIFUGO_TOKEN_SECRET: " +
+		".stend/stend.yaml:11: stend.centrifugo.CENTRIFUGO_TOKEN_SECRET: " +
 			`a value that ends in " or \ cannot hold a space in ` +
 			"centrifugo.env",
 		".stend/stend.yaml: " +
 			"stend.centrifugo.CENTRIFUGO_SUBSCRIPTION_SECRET: required",
-		".stend/stend.yaml:12: stend.consumers: the consumers need " +
+		".stend/stend.yaml:13: stend.consumers: the consumers need " +
 			"stend.rabbitmq",
+		".stend/stend.yaml:4: stend.port: 8080 is the port of the mock " +
+			"engine of a generated sidecar: choose another, such as 8081",
 	}
 	if got := strings.Split(err.Error(), "\n"); !slices.Equal(got, want) {
 		t.Errorf("errors:\n%s\nwant:\n%s", err, strings.Join(want, "\n"))

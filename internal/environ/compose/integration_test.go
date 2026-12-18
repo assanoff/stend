@@ -8,9 +8,10 @@ package compose_test
 // by the stend binary of this checkout. The sidecars run an image of stend
 // built from the same checkout. make test-docker runs it.
 //
-// Every stand is a compose project of its own, orders-api-<random>[_copy],
-// with ephemeral ports, and is removed when its test ends, also when the
-// test fails. Nothing else on the machine is touched.
+// Every stand is a compose project of its own, stend-orders-api-<random>
+// with _<copy> for a copy, with ephemeral ports, and is removed when its
+// test ends, also when the test fails. Nothing else on the machine is
+// touched.
 
 import (
 	"bufio"
@@ -192,13 +193,13 @@ func writeFile(t *testing.T, path, data string) {
 	}
 }
 
-// id returns the compose project of the stand name: the project name, or
-// <project>_<name> for a copy.
+// id returns the compose project of the stand name: stend-<project>, or
+// stend-<project>_<name> for a copy.
 func (p *project) id(name string) string {
 	if name == "" {
-		return p.name
+		return "stend-" + p.name
 	}
-	return p.name + "_" + name
+	return "stend-" + p.name + "_" + name
 }
 
 // result is what a command of stend did.
@@ -479,7 +480,9 @@ func (p *project) customers(t *testing.T, id string) []string {
 }
 
 // TestIntegration_Stand starts the default stand of a project, runs its
-// suite with a report and coverage, and removes it with down -v.
+// suites with a report and coverage, among them a matrix that starts the
+// application again with other environment, runs them again on the data
+// of the first run, and removes the stand with down -v.
 func TestIntegration_Stand(t *testing.T) {
 	p := newProject(t)
 	r := p.up(t, "")
@@ -488,18 +491,38 @@ func TestIntegration_Stand(t *testing.T) {
 			t.Errorf("stend up: no %s in the output:\n%s", want, r.stdout)
 		}
 	}
-	checkReplaced(t, p.name)
+	checkReplaced(t, p.id(""))
 
 	p.must(t, "suite", "--report")
 	checkFiles(t, filepath.Join(p.dir, ".stend", "state", "report"),
 		"index.html", "report.json", filepath.Join("coverage", "index.html"))
-	if got := p.customers(t, p.name); len(got) != 1 {
+	if got := p.customers(t, p.id("")); len(got) != 1 {
 		t.Errorf("payments of %q, want one", got)
 	}
+	// The matrix of 00.feature started the application with FEATURE of
+	// each pass, and with its own environment after the suite.
+	_, app := p.addrs(t, p.id(""))
+	var f struct {
+		Feature string `json:"feature"`
+	}
+	getJSON(t, app+"/feature", &f)
+	if f.Feature != "" {
+		t.Errorf("FEATURE = %q after the suite, want none", f.Feature)
+	}
+	// Again: 00.feature finds the order of the first run gone, truncated
+	// through the querier of the sidecar.
+	p.must(t, "suite")
 
 	p.must(t, "down", "-v")
-	checkGone(t, p.name)
-	state := filepath.Join(p.dir, ".stend", "state", "envs", "default")
+	checkGone(t, p.id(""))
+	p.checkNoState(t, "default")
+}
+
+// checkNoState checks that the state directory of the stand name is gone,
+// as down -v leaves it.
+func (p *project) checkNoState(t *testing.T, name string) {
+	t.Helper()
+	state := filepath.Join(p.dir, ".stend", "state", "envs", name)
 	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("down -v left %s: %v", state, err)
 	}
@@ -553,6 +576,7 @@ func TestIntegration_Copies(t *testing.T) {
 	for _, name := range names {
 		p.must(t, "down", "-v", "--name", name)
 		checkGone(t, p.id(name))
+		p.checkNoState(t, name)
 	}
 }
 
@@ -608,18 +632,19 @@ func TestIntegration_GitSource(t *testing.T) {
 	}
 	checkFiles(t, src, filepath.Join("orders-api", "bin", "orders-api"))
 	p.must(t, "suite")
-	if got := p.customers(t, p.name); len(got) != 1 {
+	if got := p.customers(t, p.id("")); len(got) != 1 {
 		t.Errorf("payments of %q, want one", got)
 	}
 
 	// stend ps in the root of the workspace shows its stands.
 	ps := (&project{dir: shared, home: p.home}).must(t, "ps").stdout
-	if want := p.name + " (orders-api)"; !strings.Contains(ps, want) {
+	if want := p.id("") + " (orders-api)"; !strings.Contains(ps, want) {
 		t.Errorf("stend ps in the workspace: no %q in\n%s", want, ps)
 	}
 
 	p.must(t, "down", "-v")
-	checkGone(t, p.name)
+	checkGone(t, p.id(""))
+	p.checkNoState(t, "default")
 }
 
 // manifest returns .stend/stend.yaml of the fixture for a project of a
@@ -692,7 +717,7 @@ func TestIntegration_Prune(t *testing.T) {
 	br := bufio.NewReader(stdout)
 	listed, out, asked := pruneList(br)
 	answer := "n\n"
-	if asked && slices.Equal(listed, []string{p.name}) {
+	if asked && slices.Equal(listed, []string{p.id("")}) {
 		answer = "y\n"
 	}
 	_, _ = io.WriteString(stdin, answer)
@@ -704,13 +729,13 @@ func TestIntegration_Prune(t *testing.T) {
 		out)
 	if answer != "y\n" || err != nil {
 		t.Fatalf("stend prune lists %q, want only %s; answered %q: %v\n"+
-			"stdout:\n%s\nstderr:\n%s", listed, p.name,
+			"stdout:\n%s\nstderr:\n%s", listed, p.id(""),
 			strings.TrimSpace(answer), err, out, stderr.String())
 	}
-	if !strings.Contains(out, p.name+" removed") {
-		t.Errorf("stend prune: no %q in\n%s", p.name+" removed", out)
+	if !strings.Contains(out, p.id("")+" removed") {
+		t.Errorf("stend prune: no %q in\n%s", p.id("")+" removed", out)
 	}
-	checkGone(t, p.name)
+	checkGone(t, p.id(""))
 }
 
 // pruneList reads the output of stend prune up to its question and returns

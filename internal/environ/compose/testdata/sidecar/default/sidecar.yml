@@ -1,4 +1,4 @@
-# Written by stend for the stand orders-api on every up: edits are lost.
+# Written by stend for the stand stend-orders-api on every up: edits are lost.
 services:
   app:
     depends_on:

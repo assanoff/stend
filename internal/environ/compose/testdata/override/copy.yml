@@ -1,6 +1,7 @@
-# Written by stend for the stand orders-api_b on every up: edits are lost.
+# Written by stend for the stand stend-orders-api_b on every up: edits are lost.
 services:
   app:
+    image: orders-api:stend-orders-api_b
     container_name: !reset null
     ports: !override
       - 127.0.0.1::8080
@@ -50,6 +51,7 @@ services:
         target: /opt/stend/host-report
         read_only: true
   worker:
+    image: orders-api:stend-orders-api_b
     container_name: !reset null
     labels:
       stend.io/managed: "true"

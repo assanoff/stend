@@ -25,7 +25,7 @@ func standCmdStands(t *testing.T,
 	root := t.TempDir()
 	writeProject(t, root, map[string]string{".stend/stend.yaml": minimal})
 	d := &fakeDriver{services: map[string][]environ.Service{
-		"orders-api": services, "orders-api_b": services}}
+		"stend-orders-api": services, "stend-orders-api_b": services}}
 	s, out, _ := testStands(t, root, d)
 	return s, d, root, out
 }
@@ -51,15 +51,15 @@ func TestLogs(t *testing.T) {
 	}{
 		{
 			name:  "all services",
-			calls: []string{"Services orders-api", "Logs orders-api"},
+			calls: []string{"Services stend-orders-api", "Logs stend-orders-api"},
 			out:   "app-1  | ready\n",
 		},
 		{
 			name:    "one service of a copy, followed",
 			cmd:     logsCommand{Name: "b", Follow: true, Tail: 5},
 			service: "postgres",
-			calls: []string{"Services orders-api_b",
-				"Logs orders-api_b postgres follow tail=5"},
+			calls: []string{"Services stend-orders-api_b",
+				"Logs stend-orders-api_b postgres follow tail=5"},
 			out: "postgres-1  | ready\n",
 		},
 	}
@@ -82,7 +82,7 @@ func TestLogs(t *testing.T) {
 
 func TestLogs_Errors(t *testing.T) {
 	boom := errors.New("boom")
-	foreign := &compose.ForeignError{ID: "orders-api", Dir: "/elsewhere"}
+	foreign := &compose.ForeignError{ID: "stend-orders-api", Dir: "/elsewhere"}
 	tests := []struct {
 		name     string
 		cmd      logsCommand
@@ -96,20 +96,20 @@ func TestLogs_Errors(t *testing.T) {
 		{name: "bad name", cmd: logsCommand{Name: "B"}, want: `--name "B"`},
 		{
 			name:  "not up",
-			want:  "the stand orders-api is not up: stend up starts it",
-			calls: []string{"Services orders-api"},
+			want:  "the stand stend-orders-api is not up: stend up starts it",
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "another checkout", services: upServices,
 			errs:  map[string]error{"Services": foreign},
-			want:  "the stand orders-api belongs to /elsewhere",
-			calls: []string{"Services orders-api"},
+			want:  "the stand stend-orders-api belongs to /elsewhere",
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "logs fail", services: upServices,
 			errs:  map[string]error{"Logs": boom},
 			want:  "boom",
-			calls: []string{"Services orders-api", "Logs orders-api"},
+			calls: []string{"Services stend-orders-api", "Logs stend-orders-api"},
 		},
 	}
 	for _, tt := range tests {
@@ -164,13 +164,13 @@ func TestExec(t *testing.T) {
 		code int
 		call string
 	}{
-		{"exits 0", execCmd("", "app", "true"), 0, "Exec orders-api app true"},
+		{"exits 0", execCmd("", "app", "true"), 0, "Exec stend-orders-api app true"},
 		{"exit code", execCmd("", "app", "sh", "-c", "exit 3"), 3,
-			"Exec orders-api app sh -c exit 3"},
+			"Exec stend-orders-api app sh -c exit 3"},
 		{"copy", execCmd("b", "postgres", "psql", "-c", "select 1"), 0,
-			"Exec orders-api_b postgres psql -c select 1"},
+			"Exec stend-orders-api_b postgres psql -c select 1"},
 		{"not found in the container", execCmd("", "app", "nope"), 127,
-			"Exec orders-api app nope"},
+			"Exec stend-orders-api app nope"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -222,17 +222,20 @@ func TestExec_TTY(t *testing.T) {
 	}
 	defer devOut.Close()
 	tests := []struct {
-		name string
-		in   io.Reader
-		out  io.Writer
-		tty  bool
+		name     string
+		in       io.Reader
+		out      io.Writer
+		terminal bool // what terminalFd says of every file
+		tty      bool
 	}{
-		{"terminal", in, devOut, true},
-		{"input from a pipe", strings.NewReader(""), devOut, false},
-		{"output to a file", in, &bytes.Buffer{}, false},
+		{"terminal", in, devOut, true, true},
+		{"/dev/null", in, devOut, false, false},
+		{"input from a pipe", strings.NewReader(""), devOut, true, false},
+		{"output to a file", in, &bytes.Buffer{}, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			terminal(t, tt.terminal)
 			s, d, _, _ := standCmdStands(t, upServices)
 			s.stdin, s.stdout = tt.in, tt.out
 			var tty bool
@@ -252,8 +255,8 @@ func TestExec_TTY(t *testing.T) {
 }
 
 func TestExec_Errors(t *testing.T) {
-	foreign := &compose.ForeignError{ID: "orders-api", Dir: "/elsewhere"}
-	notRunning := fmt.Errorf("app of the stand orders-api is %w",
+	foreign := &compose.ForeignError{ID: "stend-orders-api", Dir: "/elsewhere"}
+	notRunning := fmt.Errorf("app of the stand stend-orders-api is %w",
 		environ.ErrNotRunning)
 	tests := []struct {
 		name     string
@@ -267,38 +270,38 @@ func TestExec_Errors(t *testing.T) {
 			want: `--name "B"`},
 		{
 			name: "not up", cmd: execCmd("b", "app", "true"),
-			want: "the stand orders-api_b is not up: stend up --name b " +
+			want: "the stand stend-orders-api_b is not up: stend up --name b " +
 				"starts it",
-			calls: []string{"Services orders-api_b"},
+			calls: []string{"Services stend-orders-api_b"},
 		},
 		{
 			name: "no such service", cmd: execCmd("", "db", "true"),
 			services: upServices,
-			want: "db of the stand orders-api has no container: stend up " +
+			want: "db of the stand stend-orders-api has no container: stend up " +
 				"starts it",
-			calls: []string{"Services orders-api"},
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "service exited", cmd: execCmd("", "app", "true"),
 			services: exited(upServices, "app"),
-			want: "app of the stand orders-api is exited (1): stend up " +
+			want: "app of the stand stend-orders-api is exited (1): stend up " +
 				"starts it again",
-			calls: []string{"Services orders-api"},
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "another checkout", cmd: execCmd("", "app", "true"),
 			services: upServices,
 			errs:     map[string]error{"Services": foreign},
-			want:     "the stand orders-api belongs to /elsewhere",
-			calls:    []string{"Services orders-api"},
+			want:     "the stand stend-orders-api belongs to /elsewhere",
+			calls:    []string{"Services stend-orders-api"},
 		},
 		{
 			name: "stopped meanwhile", cmd: execCmd("", "app", "true"),
 			services: upServices,
 			errs:     map[string]error{"Exec": notRunning},
-			want:     "app of the stand orders-api is not running",
-			calls: []string{"Services orders-api",
-				"Exec orders-api app true"},
+			want:     "app of the stand stend-orders-api is not running",
+			calls: []string{"Services stend-orders-api",
+				"Exec stend-orders-api app true"},
 		},
 	}
 	for _, tt := range tests {
@@ -346,11 +349,11 @@ func TestOpen(t *testing.T) {
 		calls []string
 	}{
 		{"UI", openCmd("", ""), "http://127.0.0.1:49153",
-			[]string{"Services orders-api"}},
+			[]string{"Services stend-orders-api"}},
 		{"application", openCmd("", "app"), "http://127.0.0.1:49154",
-			[]string{"Services orders-api"}},
+			[]string{"Services stend-orders-api"}},
 		{"UI of a copy", openCmd("b", ""), "http://127.0.0.1:49153",
-			[]string{"Services orders-api_b"}},
+			[]string{"Services stend-orders-api_b"}},
 		{"report", openCmd("", "report"),
 			"file://{root}/.stend/state/report/index.html", nil},
 		{"coverage", openCmd("", "coverage"),
@@ -399,7 +402,7 @@ func TestOpen_Restarted(t *testing.T) {
 	restarted := slices.Clone(upServices)
 	restarted[2].Ports = []environ.Port{
 		{Target: 8081, Protocol: "tcp", Addr: "127.0.0.1:49999"}}
-	d.services["orders-api"] = restarted
+	d.services["stend-orders-api"] = restarted
 	if err := openCmd("", "").run(ctx, s); err != nil {
 		t.Fatal(err)
 	}
@@ -428,39 +431,39 @@ func TestOpen_Errors(t *testing.T) {
 		{name: "bad name", cmd: openCmd("B", ""), want: `--name "B"`},
 		{
 			name: "not up", cmd: openCmd("", ""),
-			want:  "the stand orders-api is not up: stend up starts it",
-			calls: []string{"Services orders-api"},
+			want:  "the stand stend-orders-api is not up: stend up starts it",
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "sidecar exited", cmd: openCmd("", ""),
 			services: exited(upServices, "stend"),
-			want: "stend of the stand orders-api is exited (1): stend up " +
+			want: "stend of the stand stend-orders-api is exited (1): stend up " +
 				"starts it again",
-			calls: []string{"Services orders-api"},
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "port not published", cmd: openCmd("", "app"),
 			services: noPort,
-			want: "the port 8080 of app of the stand orders-api is not " +
+			want: "the port 8080 of app of the stand stend-orders-api is not " +
 				"published on this machine: publish it in the compose files",
-			calls: []string{"Services orders-api"},
+			calls: []string{"Services stend-orders-api"},
 		},
 		{
 			name: "no report", cmd: openCmd("b", "report"),
-			want: "the report of the stand orders-api_b is not there: " +
+			want: "the report of the stand stend-orders-api_b is not there: " +
 				"{root}/.stend/state/envs/b/report/index.html (stend suite " +
 				"--report --name b writes it)",
 		},
 		{
 			name: "no coverage report", cmd: openCmd("", "coverage"),
-			want: "the coverage report of the stand orders-api is not " +
+			want: "the coverage report of the stand stend-orders-api is not " +
 				"there: {root}/.stend/state/report/coverage/index.html " +
 				"(stend suite writes it when the manifest has coverage)",
 		},
 		{
 			name: "no browser", cmd: openCmd("", ""), services: upServices,
 			browse: boom, want: "boom", opened: true,
-			calls: []string{"Services orders-api"},
+			calls: []string{"Services stend-orders-api"},
 		},
 	}
 	for _, tt := range tests {
@@ -481,6 +484,14 @@ func TestOpen_Errors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// terminal makes terminalFd say is of every file, for the test.
+func terminal(t *testing.T, is bool) {
+	t.Helper()
+	old := terminalFd
+	terminalFd = func(int) bool { return is }
+	t.Cleanup(func() { terminalFd = old })
 }
 
 func TestIsTerminal(t *testing.T) {
@@ -504,7 +515,8 @@ func TestIsTerminal(t *testing.T) {
 		{"nil file", none, false},
 		{"buffer", &bytes.Buffer{}, false},
 		{"regular file", file, false},
-		{"character device", dev, true},
+		// a character device, which is no terminal
+		{"/dev/null", dev, false},
 	}
 	for _, tt := range tests {
 		if got := isTerminal(tt.v); got != tt.want {

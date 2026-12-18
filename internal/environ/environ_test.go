@@ -12,12 +12,13 @@ import (
 
 func TestID(t *testing.T) {
 	env := &Env{Manifest: &manifest.Manifest{Project: "orders-api"}}
-	if got := env.ID(); got != "orders-api" {
-		t.Errorf("ID of the default stand = %q, want orders-api", got)
+	// not orders-api, the name compose gives the same files by hand
+	if got := env.ID(); got != "stend-orders-api" {
+		t.Errorf("ID of the default stand = %q, want stend-orders-api", got)
 	}
 	env.Name = "b"
-	if got := env.ID(); got != "orders-api_b" {
-		t.Errorf("ID of copy b = %q, want orders-api_b", got)
+	if got := env.ID(); got != "stend-orders-api_b" {
+		t.Errorf("ID of copy b = %q, want stend-orders-api_b", got)
 	}
 }
 
@@ -65,6 +66,45 @@ func TestDirs(t *testing.T) {
 	env.Name, env.Manifest.Report = "", "/var/report"
 	if got := env.ReportDir(); got != "/var/report" {
 		t.Errorf("ReportDir with an absolute report = %q", got)
+	}
+}
+
+func TestStarted(t *testing.T) {
+	root := t.TempDir()
+	env := &Env{Manifest: &manifest.Manifest{Paths: manifest.Paths{Root: root}},
+		Name: "b", Source: "/manifest/src", Cover: true}
+	ok, err := env.LoadStarted()
+	if ok || err != nil || env.Source != "/manifest/src" || !env.Cover {
+		t.Fatalf("LoadStarted before up = %v, %v; env %+v", ok, err, env)
+	}
+
+	up := &Env{Manifest: env.Manifest, Name: "b", Source: "/flag/src",
+		FixedPorts: true}
+	if err := up.SaveStarted(); err != nil {
+		t.Fatal(err)
+	}
+	ok, err = env.LoadStarted()
+	if !ok || err != nil {
+		t.Fatalf("LoadStarted = %v, %v", ok, err)
+	}
+	if env.Source != "/flag/src" || !env.FixedPorts || env.Cover {
+		t.Errorf("Source %q, FixedPorts %v, Cover %v; want those of up",
+			env.Source, env.FixedPorts, env.Cover)
+	}
+
+	// another stand has its own
+	other := &Env{Manifest: env.Manifest}
+	if ok, err := other.LoadStarted(); ok || err != nil {
+		t.Errorf("LoadStarted of the default stand = %v, %v", ok, err)
+	}
+
+	file := filepath.Join(env.StateDir(), "started.json")
+	if err := os.WriteFile(file, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ok, err = env.LoadStarted()
+	if ok || err == nil || !strings.Contains(err.Error(), file) {
+		t.Errorf("LoadStarted of a broken file = %v, %v", ok, err)
 	}
 }
 

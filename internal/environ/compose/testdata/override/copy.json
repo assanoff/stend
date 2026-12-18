@@ -1,12 +1,12 @@
 {
-  "name": "orders-api_b",
+  "name": "stend-orders-api_b",
   "networks": {
     "backend": {
       "name": "orders-net",
       "ipam": {}
     },
     "default": {
-      "name": "orders-api_b_default",
+      "name": "stend-orders-api_b_default",
       "ipam": {}
     },
     "ext": {
@@ -20,6 +20,7 @@
       "container_name": "orders-app",
       "command": null,
       "entrypoint": null,
+      "image": "orders-api:local",
       "networks": {
         "backend": null,
         "ext": null
@@ -152,7 +153,7 @@
       ]
     },
     "stend": {
-      "container_name": "orders-api_b-stend",
+      "container_name": "stend-orders-api_b-stend",
       "command": null,
       "entrypoint": null,
       "image": "ghcr.io/assanoff/stend:1.4.0",
@@ -191,7 +192,7 @@
       "container_name": "orders-worker",
       "command": null,
       "entrypoint": null,
-      "image": "busybox",
+      "image": "orders-api:local",
       "network_mode": "service:app",
       "depends_on": {
         "app": {
@@ -204,7 +205,7 @@
   },
   "volumes": {
     "cache": {
-      "name": "orders-api_b-cache"
+      "name": "stend-orders-api_b-cache"
     },
     "data": {
       "name": "orders-data"

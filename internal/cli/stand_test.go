@@ -316,7 +316,7 @@ func manifestBed(t *testing.T, root string, ev *events,
 		writeProject(t, root,
 			map[string]string{".stend/stend.yaml": standManifest})
 	}
-	d := standDriver(ev, srv, "orders-api")
+	d := standDriver(ev, srv, "stend-orders-api")
 	s, _, _ := testStands(t, root, d)
 	t.Chdir(root)
 	return &testbed{url: "http://127.0.0.1:1", d: d, s: s}
@@ -581,12 +581,12 @@ func TestSuite_NotUp(t *testing.T) {
 		{
 			name:     "no containers",
 			services: func(string) []environ.Service { return nil },
-			want:     "the stand orders-api is not up: stend up starts it",
+			want:     "the stand stend-orders-api is not up: stend up starts it",
 		},
 		{
 			name: "copy", cmdName: "b",
 			services: func(string) []environ.Service { return nil },
-			want: "the stand orders-api_b is not up: stend up --name b " +
+			want: "the stand stend-orders-api_b is not up: stend up --name b " +
 				"starts it",
 		},
 		{
@@ -596,7 +596,7 @@ func TestSuite_NotUp(t *testing.T) {
 				s[1].State, s[1].ExitCode = "exited", 1
 				return s
 			},
-			want: "stend of the stand orders-api is exited (1): stend up " +
+			want: "stend of the stand stend-orders-api is exited (1): stend up " +
 				"starts it again",
 		},
 		{
@@ -604,7 +604,7 @@ func TestSuite_NotUp(t *testing.T) {
 			services: func(addr string) []environ.Service {
 				return running(addr)[1:]
 			},
-			want: "app of the stand orders-api has no container: stend up " +
+			want: "app of the stand stend-orders-api has no container: stend up " +
 				"starts it",
 		},
 		{
@@ -614,12 +614,12 @@ func TestSuite_NotUp(t *testing.T) {
 				s[1].Ports = nil
 				return s
 			},
-			want: "the port 8081 of stend of the stand orders-api is not " +
+			want: "the port 8081 of stend of the stand stend-orders-api is not " +
 				"published on this machine: publish it in the compose files",
 		},
 		{
 			name: "another checkout",
-			err: &compose.ForeignError{ID: "orders-api",
+			err: &compose.ForeignError{ID: "stend-orders-api",
 				Dir: "/home/u/other"},
 			want: "orders-api",
 		},
@@ -632,7 +632,7 @@ func TestSuite_NotUp(t *testing.T) {
 			root := t.TempDir()
 			writeTests(t, root, map[string]string{"01.s/01.a.hurl": ""})
 			tb := manifestBed(t, root, ev, srv)
-			id := "orders-api"
+			id := "stend-orders-api"
 			if tt.cmdName != "" {
 				id += "_" + tt.cmdName
 			}
@@ -767,7 +767,7 @@ vars: { host: "app:8080", a_first: "1" }
 	})
 	tb := manifestBed(t, root, ev, srv)
 	tb.d.services = map[string][]environ.Service{
-		"orders-api_b": standServices(srv.addr())}
+		"stend-orders-api_b": standServices(srv.addr())}
 	stream := reportTar(t)
 	var args []string
 	tb.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
@@ -804,12 +804,12 @@ vars: { host: "app:8080", a_first: "1" }
 	if tb.out.String() != wantOut {
 		t.Errorf("stdout:\n%s\nwant:\n%s", tb.out, wantOut)
 	}
-	if want := "[INFO] Stand: orders-api_b, stend at http://" + srv.addr() +
+	if want := "[INFO] Stand: stend-orders-api_b, stend at http://" + srv.addr() +
 		"\n"; !strings.Contains(tb.err.String(), want) {
 		t.Errorf("stderr %q, want %q", tb.err, want)
 	}
 	last := tb.d.calls[len(tb.d.calls)-1]
-	if !strings.HasPrefix(last, "Exec orders-api_b stend rm -rf /tmp/") {
+	if !strings.HasPrefix(last, "Exec stend-orders-api_b stend rm -rf /tmp/") {
 		t.Errorf("last call %q: want the run's directory removed", last)
 	}
 }
@@ -1044,7 +1044,7 @@ func TestRun_Manifest(t *testing.T) {
 	})
 	tb := manifestBed(t, root, ev, srv)
 	tb.d.services = map[string][]environ.Service{
-		"orders-api_b": standServices(srv.addr())}
+		"stend-orders-api_b": standServices(srv.addr())}
 	tb.open(t, "b")
 	for _, path := range []string{"01.s", "tests/01.s",
 		"tests/01.s/01.a.hurl", "01.s/01.a.hurl"} {
@@ -1063,7 +1063,7 @@ func TestRun_Manifest(t *testing.T) {
 	cmd := &runCommand{}
 	cmd.Args.Path = "01.s"
 	err := cmd.run(tb.tg)
-	want1 := "the stand orders-api_b is not up: stend up --name b starts it"
+	want1 := "the stand stend-orders-api_b is not up: stend up --name b starts it"
 	if err == nil || err.Error() != want1 {
 		t.Errorf("err = %v, want %s", err, want1)
 	}

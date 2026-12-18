@@ -24,7 +24,8 @@ import (
 //   - a sidecar the compose files describe publishes stend.port: up waits
 //     for its health there, and stend suite reaches its API there;
 //   - a generated sidecar has an image and module keys WriteSidecar can
-//     write.
+//     write, its API is not on the port of its mock engine, and the
+//     application has a network of the stand for it to join.
 func Check(env *environ.Env, cfg *Config, version string) error {
 	m := env.Manifest
 	var errs []error
@@ -47,7 +48,7 @@ func Check(env *environ.Env, cfg *Config, version string) error {
 	case !described:
 		_, imageErr := SidecarImage(m, version)
 		_, modErr := moduleFiles(m)
-		errs = append(errs, imageErr, modErr)
+		errs = append(errs, imageErr, modErr, sidecarProblems(m, cfg))
 	}
 	for i, s := range m.Reset.Remigrate {
 		if s.Service == m.Stend.Service {

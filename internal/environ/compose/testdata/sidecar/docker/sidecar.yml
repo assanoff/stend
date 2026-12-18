@@ -1,4 +1,4 @@
-# Written by stend for the stand orders-api_b on every up: edits are lost.
+# Written by stend for the stand stend-orders-api_b on every up: edits are lost.
 services:
   app:
     depends_on:
@@ -12,7 +12,7 @@ services:
       rabbitmq:
         condition: service_started
     environment:
-      STEND_DOCKER_PROJECT: orders-api_b
+      STEND_DOCKER_PROJECT: stend-orders-api_b
       STEND_PORT: "9081"
     ports:
       - 127.0.0.1:9081:9081

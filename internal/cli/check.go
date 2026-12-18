@@ -269,8 +269,14 @@ type configRow struct {
 }
 
 // secretKey matches the names of map keys whose values are hidden:
-// passwords, secrets and tokens, such as DB_PASS of stend.postgres.
-var secretKey = regexp.MustCompile(`(?i)pass|secret|token`)
+// passwords, secrets, tokens, keys and credentials, such as DB_PASS of
+// stend.postgres.
+var secretKey = regexp.MustCompile(`(?i)pass|secret|token|key|auth|cred`)
+
+// urlPassword matches the password of a URL, user:password@, in any value:
+// a database URL or a git URL with a token.
+var urlPassword = regexp.MustCompile(
+	`([a-zA-Z][a-zA-Z0-9+.-]*://[^/:@\s]*):[^/@\s]*@`)
 
 // hidden stands for the value of a secret.
 const hidden = "(hidden)"
@@ -278,7 +284,7 @@ const hidden = "(hidden)"
 // configRows returns the values of m in the order of its keys: those a file
 // writes, also when empty, and those stend sets by default. A list gives a
 // row for each item, a map one for each key in order. Values of map keys
-// that secretKey matches are hidden.
+// that secretKey matches are hidden, and so are the passwords of URLs.
 func configRows(m *manifest.Manifest) []configRow {
 	w := &configWalk{m: m}
 	w.walk(reflect.ValueOf(m).Elem(), "", false, false)
@@ -364,11 +370,12 @@ func originText(m *manifest.Manifest, o manifest.Origin) string {
 
 // configValue shows a value: a string as it is, unless it is empty, starts
 // or ends with a space or holds characters a terminal would not show as
-// they are, which are quoted; a secret that is not empty as hidden.
+// they are, which are quoted; a secret that is not empty as hidden, and the
+// password of a URL in any string too.
 func configValue(v reflect.Value, secret bool) string {
 	switch v.Kind() {
 	case reflect.String:
-		s := v.String()
+		s := urlPassword.ReplaceAllString(v.String(), "$1:"+hidden+"@")
 		switch {
 		case secret && s != "":
 			return hidden

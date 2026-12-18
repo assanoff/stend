@@ -168,6 +168,9 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 	if err := s.build(ctx, env); err != nil {
 		return err
 	}
+	if err := env.SaveStarted(); err != nil {
+		return err
+	}
 	if err := s.driver.Provision(ctx, env); err != nil {
 		return err
 	}
@@ -286,13 +289,15 @@ func (s *stands) ps(ctx context.Context, m *manifest.Manifest,
 	if err != nil {
 		return 0, err
 	}
-	// ps builds nothing: sources that cannot be found are left out
-	source, _ := s.source(m, "")
 	var errs []error
 	n := 0
 	for _, name := range names {
 		env := s.stand(m, vars, name)
-		env.Source = source
+		// ps builds nothing: sources that cannot be found are left out
+		if _, err := s.started(env); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", env.ID(), err))
+			continue
+		}
 		services, err := s.driver.Services(ctx, env)
 		var foreign *compose.ForeignError
 		switch {
@@ -362,8 +367,7 @@ func (s *stands) lookup(name string) (string, bool) {
 }
 
 // find returns the stand name of the project of the working directory, to
-// work on a stand that may be up: its sources only when they are found,
-// since nothing is built.
+// work on a stand that may be up, as stend up started it (see started).
 func (s *stands) find(name string) (*environ.Env, error) {
 	if name != "" {
 		if err := environ.CheckName(name); err != nil {
@@ -375,8 +379,25 @@ func (s *stands) find(name string) (*environ.Env, error) {
 		return nil, err
 	}
 	env := s.stand(m, vars, name)
-	env.Source, _ = s.source(m, "")
+	if _, err := s.started(env); err != nil {
+		return nil, err
+	}
 	return env, nil
+}
+
+// started sets the sources, the ports and the coverage of the stand env as
+// stend up started it, with its flags: compose gets the same STEND_SOURCE,
+// and the coverage report the same sources. A stand that no stend up
+// started keeps the coverage of the manifest and gets the sources it
+// names, when they are found: srcErr tells why they are not. The error is
+// for the record of stend up that cannot be read.
+func (s *stands) started(env *environ.Env) (srcErr, err error) {
+	ok, err := env.LoadStarted()
+	if err != nil || ok {
+		return nil, err
+	}
+	env.Source, srcErr = s.source(env.Manifest, "")
+	return srcErr, nil
 }
 
 // stand returns the stand name of the project m; "" is the default stand.
