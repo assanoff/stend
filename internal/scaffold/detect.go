@@ -239,7 +239,7 @@ func inside(root, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("want a directory inside the project")
 	}
 	return filepath.ToSlash(rel), nil

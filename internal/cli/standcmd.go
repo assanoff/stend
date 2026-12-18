@@ -170,7 +170,7 @@ func (c *openCommand) url(ctx context.Context, s *stands,
 			"index.html"), suite+" writes it")
 	case "coverage":
 		return filePath(env, "the coverage report", filepath.Join(
-			env.ReportDir(), "coverage", "index.html"),
+			env.CoverReportDir(), "index.html"),
 			"stend suite writes it when the manifest has coverage")
 	case "app":
 		name, port = m.App.Service, m.App.Port

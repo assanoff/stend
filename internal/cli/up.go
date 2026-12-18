@@ -149,10 +149,8 @@ func hostBuild(progress io.Writer,
 // run builds and starts the stand, waits for its health and prints its
 // addresses.
 func (c *upCommand) run(ctx context.Context, s *stands) error {
-	if c.Name != "" {
-		if err := environ.CheckName(c.Name); err != nil {
-			return err
-		}
+	if err := environ.CheckName(c.Name); err != nil {
+		return err
 	}
 	m, vars, err := s.project()
 	if err != nil {
@@ -242,7 +240,7 @@ func (c *psCommand) run(ctx context.Context, s *stands) error {
 	}
 	// Find takes no project from the root of a workspace: it holds the
 	// workspace file and the projects below.
-	if !hurl.FileExists(filepath.Join(s.dir, ".stend", "workspace.yaml")) {
+	if !hurl.FileExists(manifest.WorkspaceFile(s.dir)) {
 		return notFound(err)
 	}
 	roots, err := findProjects(s.dir)
@@ -304,9 +302,8 @@ func (s *stands) ps(ctx context.Context, m *manifest.Manifest,
 			continue
 		}
 		services, err := s.driver.Services(ctx, env)
-		var foreign *compose.ForeignError
 		switch {
-		case errors.As(err, &foreign):
+		case errors.Is(err, environ.ErrForeign):
 			continue
 		case err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", env.ID(), err))
@@ -374,10 +371,8 @@ func (s *stands) lookup(name string) (string, bool) {
 // find returns the stand name of the project of the working directory, to
 // work on a stand that may be up, as stend up started it (see started).
 func (s *stands) find(name string) (*environ.Env, error) {
-	if name != "" {
-		if err := environ.CheckName(name); err != nil {
-			return nil, err
-		}
+	if err := environ.CheckName(name); err != nil {
+		return nil, err
 	}
 	m, vars, err := s.project()
 	if err != nil {
@@ -449,7 +444,7 @@ func (s *stands) exists(ctx context.Context, env *environ.Env) (bool, error) {
 // that keeps it out of git, for projects written by hand. An existing
 // .gitignore is left as it is.
 func writeStateIgnore(m *manifest.Manifest) error {
-	dir := filepath.Join(m.Paths.Root, ".stend", "state")
+	dir := m.Paths.State()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -481,7 +476,7 @@ func findProjects(dir string) ([]string, error) {
 			return nil
 		case strings.HasPrefix(d.Name(), "."):
 			return filepath.SkipDir
-		case hurl.FileExists(filepath.Join(path, ".stend", "stend.yaml")):
+		case hurl.FileExists(manifest.Paths{Root: path}.Manifest()):
 			roots = append(roots, path)
 			return filepath.SkipDir
 		}

@@ -140,7 +140,7 @@ func (k *checker) docker(ctx context.Context) check {
 	if err != nil {
 		r.problems = append(r.problems, err)
 	}
-	v, err := c.Version(ctx)
+	v, err := c.CheckVersion(ctx)
 	if err != nil {
 		r.problems = append(r.problems, err)
 	} else {

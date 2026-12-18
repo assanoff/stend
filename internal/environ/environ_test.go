@@ -23,12 +23,13 @@ func TestID(t *testing.T) {
 }
 
 func TestCheckName(t *testing.T) {
-	for _, name := range []string{"b", "copy-2", "2", "pr-1234"} {
+	// "" is the default stand
+	for _, name := range []string{"", "b", "copy-2", "2", "pr-1234"} {
 		if err := CheckName(name); err != nil {
 			t.Errorf("CheckName(%q) = %v", name, err)
 		}
 	}
-	for _, name := range []string{"", "Copy", "copy_2", "-copy", "a b", "a/b"} {
+	for _, name := range []string{"Copy", "copy_2", "-copy", "a b", "a/b"} {
 		if err := CheckName(name); err == nil {
 			t.Errorf("CheckName(%q) = nil, want an error", name)
 		}
@@ -61,6 +62,9 @@ func TestDirs(t *testing.T) {
 		}
 		if got := env.CoverDir(); got != tt.state+"/covdata" {
 			t.Errorf("CoverDir of %q = %q", tt.name, got)
+		}
+		if got := env.CoverReportDir(); got != tt.report+"/coverage" {
+			t.Errorf("CoverReportDir of %q = %q", tt.name, got)
 		}
 	}
 	env.Name, env.Manifest.Report = "", "/var/report"

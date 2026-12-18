@@ -27,10 +27,6 @@ const (
 	// stopTimeout bounds the stop of hurl in the sidecar once the context
 	// of its run has ended.
 	stopTimeout = 10 * time.Second
-	// reportCoverage is the coverage report in a report directory: stend
-	// coverage writes it on this machine, and a copy of the report leaves
-	// it alone.
-	reportCoverage = "coverage"
 	// copyPrefix starts the name of the directory a copy of a report goes
 	// into first, in the report directory.
 	copyPrefix = ".copy-"
@@ -274,7 +270,7 @@ func untar(r io.Reader, dir string) error {
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("tar: %q is outside the report", hdr.Name)
 		}
-		if top, _, _ := strings.Cut(name, "/"); top == reportCoverage {
+		if top, _, _ := strings.Cut(name, "/"); top == environ.CoverReport {
 			continue
 		}
 		target := filepath.Join(dir, filepath.FromSlash(name))

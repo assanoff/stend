@@ -59,7 +59,7 @@ func (b *Builder) Build(ctx context.Context, env *Env) error {
 	if err := checkSource(env.Source); err != nil {
 		return err
 	}
-	vars, err := b.environ(ctx, env)
+	vars, err := b.buildEnv(ctx, env)
 	if err != nil {
 		return err
 	}
@@ -95,9 +95,10 @@ func checkSource(dir string) error {
 	return nil
 }
 
-// environ returns the environment of the build commands of env, as Build
+// buildEnv returns the environment of the build commands of env, as Build
 // describes it.
-func (b *Builder) environ(ctx context.Context, env *Env) ([]string, error) {
+func (b *Builder) buildEnv(ctx context.Context, env *Env) ([]string,
+	error) {
 	m := env.Manifest
 	vars := map[string]string{}
 	if env.Vars != nil {
@@ -156,11 +157,12 @@ func isListSeparator(r rune) bool {
 	return r == ',' || unicode.IsSpace(r)
 }
 
-// run runs one command of build.run by sh in dir with the environment env.
-func (b *Builder) run(ctx context.Context, dir string, env []string,
+// run runs one command of build.run by sh in dir with the environment
+// vars, NAME=value.
+func (b *Builder) run(ctx context.Context, dir string, vars []string,
 	line string) error {
 	cmd := exec.CommandContext(ctx, "sh", "-e", "-c", line)
-	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, waitDelay
+	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, vars, waitDelay
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = b.Progress, b.Progress
 	if b.Progress == nil {

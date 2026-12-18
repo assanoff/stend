@@ -86,10 +86,8 @@ func findTarget(name string,
 		return &target{root: dir, report: "report", stdout: os.Stdout,
 			stderr: os.Stderr}, nil
 	}
-	if name != "" {
-		if err := environ.CheckName(name); err != nil {
-			return nil, err
-		}
+	if err := environ.CheckName(name); err != nil {
+		return nil, err
 	}
 	s, err := newStands()
 	if err != nil {
@@ -440,7 +438,7 @@ func (s *manifestStand) coverage(ctx context.Context) error {
 	return writeCoverage(s.stdout, s.build, coverage.Options{
 		DataDir: env.CoverDir(),
 		SrcDir:  env.Source,
-		OutDir:  filepath.Join(env.ReportDir(), "coverage"),
+		OutDir:  env.CoverReportDir(),
 		Title:   env.Manifest.Project,
 	})
 }

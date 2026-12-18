@@ -1,7 +1,6 @@
 package compose
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -40,6 +39,15 @@ const (
 	// mockPort is the port of the mock engine of stend serve: the stubbed
 	// services are reached there, by the names of stend.aliases.
 	mockPort = 8080
+)
+
+// The health check of a generated sidecar in its compose file: compose
+// runs it every healthInterval, and the sidecar is unhealthy after
+// healthRetries checks that failed or took longer than healthTimeout.
+const (
+	healthInterval = "1s"
+	healthTimeout  = "3s"
+	healthRetries  = 30
 )
 
 // module is a module of the sidecar that a file in its working directory
@@ -86,6 +94,19 @@ var modules = []module{
 			return s.Centrifugo
 		},
 	},
+}
+
+// ModuleKeys returns the keys of the module of the sidecar that the key of
+// the manifest turns on, such as stend.postgres, in the order of its env
+// file; nil for a key of no module. A key the stand rarely changes has a
+// default.
+func ModuleKeys(key string) []string {
+	for _, md := range modules {
+		if md.key == key {
+			return slices.Clone(md.keys)
+		}
+	}
+	return nil
 }
 
 var release = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
@@ -260,11 +281,10 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 
 	health := mapping()
 	add(health, "test", seq(str("CMD"), str("wget"), str("-q"), str("-O"),
-		str("/dev/null"), str("http://localhost:"+port+"/api/health")))
-	add(health, "interval", str("1s"))
-	add(health, "timeout", str("3s"))
-	add(health, "retries", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int",
-		Value: "30"})
+		str("/dev/null"), str("http://localhost:"+port+sidecarHealth)))
+	add(health, "interval", str(healthInterval))
+	add(health, "timeout", str(healthTimeout))
+	add(health, "retries", integer(healthRetries))
 	add(s, "healthcheck", health)
 	add(s, "labels", managed())
 
@@ -325,18 +345,11 @@ func dependencies(app Service) *yaml.Node {
 		n := mapping()
 		add(n, "condition", str(cmp.Or(d.Condition, "service_started")))
 		if !d.Required {
-			add(n, "required", &yaml.Node{Kind: yaml.ScalarNode,
-				Tag: "!!bool", Value: "false"})
+			add(n, "required", boolean(false))
 		}
 		add(deps, name, n)
 	}
 	return deps
-}
-
-// literal returns a string that compose does not expand: the values of the
-// manifest are expanded already, and a $ left in them is meant as is.
-func literal(v string) *yaml.Node {
-	return str(strings.ReplaceAll(v, "$", "$$"))
 }
 
 // moduleFiles returns the module files of the generated sidecar by name:
@@ -434,16 +447,11 @@ func consumers(cs []manifest.Consumer) ([]byte, error) {
 	file := struct {
 		Consumers []manifest.Consumer `yaml:"consumers"`
 	}{cs}
-	var buf bytes.Buffer
-	buf.WriteString("# Written by stend from stend.consumers of the " +
-		"manifest on every up: edits are lost.\n")
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(file); err != nil {
+	var doc yaml.Node
+	if err := doc.Encode(file); err != nil {
 		return nil, fmt.Errorf("%s: %w", consumerFile, err)
 	}
-	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("%s: %w", consumerFile, err)
-	}
-	return buf.Bytes(), nil
+	doc.HeadComment = "Written by stend from stend.consumers of the " +
+		"manifest on every up: edits are lost."
+	return encode(&doc, "", consumerFile)
 }

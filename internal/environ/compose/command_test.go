@@ -477,7 +477,7 @@ func TestRun_NotRun(t *testing.T) {
 	}
 }
 
-func TestVersion(t *testing.T) {
+func TestCheckVersion(t *testing.T) {
 	notAvailable := "docker compose is not available (%s): stend needs " +
 		"compose 2.24 or later"
 	tests := []struct {
@@ -534,7 +534,7 @@ func TestVersion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := c.Version(context.Background())
+			got, err := c.CheckVersion(context.Background())
 			if tt.wantErr != "" {
 				if err == nil || err.Error() != tt.wantErr {
 					t.Errorf("err = %v\nwant %s", err, tt.wantErr)
@@ -542,7 +542,7 @@ func TestVersion(t *testing.T) {
 				return
 			}
 			if err != nil || got != tt.want {
-				t.Errorf("Version = %q, %v; want %q", got, err, tt.want)
+				t.Errorf("CheckVersion = %q, %v; want %q", got, err, tt.want)
 			}
 			want := []string{"compose", "version", "--short"}
 			if !slices.Equal(r.cmds[0].Args, want) {
@@ -552,14 +552,14 @@ func TestVersion(t *testing.T) {
 	}
 }
 
-// TestVersion_NoDocker runs the real Runner on a PATH without docker.
-func TestVersion_NoDocker(t *testing.T) {
+// TestCheckVersion_NoDocker runs the real Runner on a PATH without docker.
+func TestCheckVersion_NoDocker(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	c, err := New(stand("/project"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Version(context.Background())
+	_, err = c.CheckVersion(context.Background())
 	if !errors.Is(err, ErrNoDocker) || err.Error() != ErrNoDocker.Error() {
 		t.Errorf("err = %v, want ErrNoDocker alone", err)
 	}

@@ -26,6 +26,9 @@ var ErrUntrusted = errors.New("dubious ownership")
 // those in a directory anyone can write to (see safeDir).
 const safeDirsVar = "STEND_SAFE_DIRS"
 
+// stendDir is the directory of the files of stend in a project directory.
+const stendDir = ".stend"
+
 // Paths locate the files of one project.
 type Paths struct {
 	// Root is the project directory, the one that holds .stend/. Paths in
@@ -38,12 +41,30 @@ type Paths struct {
 
 // Manifest returns the path of .stend/stend.yaml.
 func (p Paths) Manifest() string {
-	return filepath.Join(p.Root, ".stend", "stend.yaml")
+	return filepath.Join(p.Root, stendDir, "stend.yaml")
 }
 
 // Local returns the path of .stend/local.yaml, which may not exist.
 func (p Paths) Local() string {
-	return filepath.Join(p.Root, ".stend", "local.yaml")
+	return filepath.Join(p.Root, stendDir, "local.yaml")
+}
+
+// State returns the path of .stend/state/, the files stend writes for the
+// stands of the project, which stay out of git.
+func (p Paths) State() string {
+	return filepath.Join(p.Root, stendDir, "state")
+}
+
+// Envs returns the path of .stend/state/envs/, the state directories of
+// the stands of the project.
+func (p Paths) Envs() string {
+	return filepath.Join(p.State(), "envs")
+}
+
+// WorkspaceFile returns the path of .stend/workspace.yaml of the directory
+// dir, which may not exist.
+func WorkspaceFile(dir string) string {
+	return filepath.Join(dir, stendDir, "workspace.yaml")
 }
 
 // Rel returns file relative to the project directory, for messages; file
@@ -82,7 +103,7 @@ func Find(dir string) (Paths, error) {
 		return Paths{}, err
 	}
 	if ws != "" {
-		p.Workspace = filepath.Join(ws, ".stend", "workspace.yaml")
+		p.Workspace = WorkspaceFile(ws)
 	}
 	return p, nil
 }
@@ -112,11 +133,11 @@ func findUp(dir, name string) (string, error) {
 // may read. A symbolic link, as .stend/ or as the file, counts as two
 // files: the link and the file it leads to, and both must pass checkOwner.
 func hasFile(dir, name string) (bool, error) {
-	sd := lookup(filepath.Join(dir, ".stend"))
+	sd := resolveLinks(filepath.Join(dir, stendDir))
 	if sd == nil || !sd[len(sd)-1].fi.IsDir() {
 		return false, nil
 	}
-	file := lookup(filepath.Join(sd[len(sd)-1].path, name))
+	file := resolveLinks(filepath.Join(sd[len(sd)-1].path, name))
 	if file == nil || file[len(file)-1].fi.IsDir() {
 		return false, nil
 	}
@@ -129,22 +150,23 @@ func hasFile(dir, name string) (bool, error) {
 	return true, nil
 }
 
-// step is a file on the way to a file of .stend/, with the info of Lstat.
-type step struct {
+// link is a file on the way to a file of .stend/, with the info of Lstat:
+// the file itself, or a symbolic link that leads to it.
+type link struct {
 	path string
 	fi   fs.FileInfo
 }
 
-// lookup returns the file at path, and, when it is a symbolic link, the
-// file the link leads to after it; nil when nothing is there.
-func lookup(path string) []step {
+// resolveLinks returns the file at path, and, when it is a symbolic link,
+// the file the link leads to after it; nil when nothing is there.
+func resolveLinks(path string) []link {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil
 	}
-	steps := []step{{path, fi}}
+	links := []link{{path, fi}}
 	if fi.Mode()&fs.ModeSymlink == 0 {
-		return steps
+		return links
 	}
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -153,7 +175,7 @@ func lookup(path string) []step {
 	if fi, err = os.Lstat(target); err != nil {
 		return nil
 	}
-	return append(steps, step{target, fi})
+	return append(links, link{target, fi})
 }
 
 // checkOwner tells whether stend reads path, with the info fi: the .stend/

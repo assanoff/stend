@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,8 +144,8 @@ func service(env *environ.Env, cfg *Config, name string) *yaml.Node {
 func reportMounts(env *environ.Env) []*yaml.Node {
 	mounts := []*yaml.Node{bind(env.ReportDir(), hostReportTarget, true)}
 	if env.Cover {
-		report := filepath.Join(env.ReportDir(), "coverage")
-		mounts = append(mounts, bind(report, coverReportTarget, true))
+		mounts = append(mounts, bind(env.CoverReportDir(), coverReportTarget,
+			true))
 	}
 	return mounts
 }
@@ -262,8 +261,7 @@ func bind(source, target string, readOnly bool) *yaml.Node {
 	add(n, "source", str(source))
 	add(n, "target", str(target))
 	if readOnly {
-		add(n, "read_only", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool",
-			Value: "true"})
+		add(n, "read_only", boolean(true))
 	}
 	return n
 }
@@ -282,6 +280,22 @@ func reset() *yaml.Node {
 
 func str(v string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v}
+}
+
+// literal returns a string that compose does not expand: the values of the
+// manifest are expanded already, and a $ left in them is meant as is.
+func literal(v string) *yaml.Node {
+	return str(strings.ReplaceAll(v, "$", "$$"))
+}
+
+func boolean(v bool) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool",
+		Value: strconv.FormatBool(v)}
+}
+
+func integer(v int) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int",
+		Value: strconv.Itoa(v)}
 }
 
 func mapping() *yaml.Node {

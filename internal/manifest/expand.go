@@ -120,8 +120,7 @@ func (m *Manifest) checkReport() error {
 	for _, p := range []struct{ dir, what string }{
 		{m.Paths.Root, "the project"},
 		{m.Path(m.Dir), "dir, the tests"},
-		{filepath.Join(m.Paths.Root, ".stend", "state", "envs"),
-			"the state of the stands"},
+		{m.Paths.Envs(), "the state of the stands"},
 	} {
 		if holds(report, p.dir) {
 			return m.Problem("report", "%q holds %s: every report replaces "+

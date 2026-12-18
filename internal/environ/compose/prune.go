@@ -3,11 +3,8 @@ package compose
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"slices"
 	"strings"
 
@@ -85,25 +82,17 @@ func (p *Pruner) Stands(ctx context.Context) ([]Stand, error) {
 // stand returns the stand id with all the containers of its compose
 // project, with the label or without it.
 func (p *Pruner) stand(ctx context.Context, id string) (Stand, error) {
-	out, err := p.ps(ctx, projectLabel+"="+id,
-		`{{.Label "`+environ.ManagedLabel+`"}}`+"\t"+
-			`{{.Label "`+workingDirLabel+`"}}`)
+	owners, err := p.docker().owners(ctx, id)
 	if err != nil {
 		return Stand{}, err
 	}
-	s := Stand{ID: id}
-	for line := range strings.Lines(out) {
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			continue
-		}
-		managed, dir, _ := strings.Cut(line, "\t")
-		s.Containers++
-		if managed != "true" {
+	s := Stand{ID: id, Containers: len(owners)}
+	for _, o := range owners {
+		if !o.managed {
 			s.Unmanaged++
 		}
-		if !slices.Contains(s.Dirs, dir) {
-			s.Dirs = append(s.Dirs, dir)
+		if !slices.Contains(s.Dirs, o.dir) {
+			s.Dirs = append(s.Dirs, o.dir)
 		}
 	}
 	slices.Sort(s.Dirs)
@@ -116,23 +105,17 @@ func (p *Pruner) stand(ctx context.Context, id string) (Stand, error) {
 	return s, nil
 }
 
-// gone tells whether the directory dir no longer exists; an empty dir, or
-// one that cannot be looked at, is not gone.
-func gone(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	_, err := os.Stat(dir)
-	return errors.Is(err, fs.ErrNotExist)
+// docker returns the command that runs docker for p, with no project.
+func (p *Pruner) docker() *Command {
+	return &Command{Environ: p.Environ, Runner: p.Runner}
 }
 
 // ps runs docker ps over all containers that match the label filter and
 // returns its output in format, a line a container.
 func (p *Pruner) ps(ctx context.Context, filter, format string) (string,
 	error) {
-	c := &Command{Environ: p.Environ, Runner: p.Runner}
 	var out bytes.Buffer
-	err := c.run(ctx, "docker ps", []string{"ps", "--all",
+	err := p.docker().run(ctx, "docker ps", []string{"ps", "--all",
 		"--filter", "label=" + filter, "--format", format},
 		environ.Stdio{Stdout: &out})
 	return out.String(), err
@@ -159,15 +142,7 @@ func (p *Pruner) Remove(ctx context.Context, id string) error {
 		return fmt.Errorf("the stand %s was started in %q, which is not "+
 			"gone: left alone", id, s.Dirs)
 	}
-	// The project name alone: with it and without --file compose reads no
-	// compose file, not even one of the working directory, and Command.Env
-	// drops COMPOSE_FILE.
 	c := &Command{Project: id, Environ: p.Environ, Runner: p.Runner}
-	var stdio environ.Stdio
-	if p.Progress != nil {
-		stdio = environ.Stdio{Stdout: p.Progress, Stderr: p.Progress}
-	}
-	return c.run(ctx, "docker compose down", []string{"compose",
-		"--project-name", id, "down", "--volumes", "--remove-orphans"},
-		stdio)
+	return c.runByName(ctx, progressStdio(p.Progress), "down", "--volumes",
+		"--remove-orphans")
 }

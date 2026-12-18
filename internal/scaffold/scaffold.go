@@ -312,14 +312,12 @@ func (p *project) stendSection(t *text) {
 	s.todo(1, "stend.postgres")
 	if len(p.postgres) > 0 {
 		s.line(1, "postgres:  # the database of stend db and of truncate resets")
-		module(&s, "stend.postgres", p.postgres,
-			"DB_HOST", "DB_USER", "DB_PASS", "DB_NAME")
+		module(&s, "stend.postgres", p.postgres)
 	}
 	s.todo(1, "stend.rabbitmq")
 	if len(p.rabbitmq) > 0 {
 		s.line(1, "rabbitmq:  # the broker of stend publish and of the consumers")
-		module(&s, "stend.rabbitmq", p.rabbitmq, "EVENTSOURCE_HOST",
-			"EVENTSOURCE_USER", "EVENTSOURCE_PASSWORD")
+		module(&s, "stend.rabbitmq", p.rabbitmq)
 		s.line(1, "# consumers: [{ name: orders, exchange: orders, queue: "+
 			"stend.orders }]")
 	}
@@ -329,10 +327,11 @@ func (p *project) stendSection(t *text) {
 	}
 }
 
-// module writes the keys of the module key in the order of names, with
-// the TODO comments of those it lacks.
-func module(t *text, key string, values []keyValue, names ...string) {
-	for _, name := range names {
+// module writes the values of the module key of the sidecar in the order
+// of its keys (compose.ModuleKeys), with the TODO comments of those it
+// lacks. A key it has no value for is left to its default.
+func module(t *text, key string, values []keyValue) {
+	for _, name := range compose.ModuleKeys(key) {
 		t.todo(2, key+"."+name)
 		i := slices.IndexFunc(values, func(kv keyValue) bool {
 			return kv.key == name

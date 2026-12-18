@@ -27,7 +27,8 @@ import (
 // file needs !reset and !override, which came in 2.24.
 const MinVersion = "2.24"
 
-const minMajor, minMinor = 2, 24
+// minMajor and minMinor are the numbers of MinVersion.
+var minMajor, minMinor, _ = parseVersion(MinVersion)
 
 // ErrNoDocker means that the docker command is not installed.
 var ErrNoDocker = errors.New("docker not found: stend needs Docker " +
@@ -114,10 +115,8 @@ type Command struct {
 // compose.files in the manifest the files are those compose itself would
 // take in the project directory. run nil is Exec.
 func New(env *environ.Env, run Runner) (*Command, error) {
-	if env.Name != "" {
-		if err := environ.CheckName(env.Name); err != nil {
-			return nil, err
-		}
+	if err := environ.CheckName(env.Name); err != nil {
+		return nil, err
 	}
 	m := env.Manifest
 	files, err := composeFiles(m)
@@ -172,7 +171,7 @@ func composeFiles(m *manifest.Manifest) ([]string, error) {
 	files := DefaultFiles(m.Paths.Root)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("%s: %w, and %s has none of %s",
-			filepath.Join(".stend", "stend.yaml"), errNoFiles, m.Paths.Root,
+			m.Paths.Rel(m.Paths.Manifest()), errNoFiles, m.Paths.Root,
 			strings.Join(defaultFiles, ", "))
 	}
 	return files, nil
@@ -309,10 +308,10 @@ func (c *Command) run(ctx context.Context, name string, args []string,
 	return nil
 }
 
-// Version checks that docker and its compose plugin are installed and that
-// compose is MinVersion or later, and returns the version of compose. Each
-// problem is one line that says what stend needs.
-func (c *Command) Version(ctx context.Context) (string, error) {
+// CheckVersion checks that docker and its compose plugin are installed and
+// that compose is MinVersion or later, and returns the version of compose.
+// Each problem is one line that says what stend needs.
+func (c *Command) CheckVersion(ctx context.Context) (string, error) {
 	var out bytes.Buffer
 	err := c.run(ctx, "docker compose version",
 		[]string{"compose", "version", "--short"}, environ.Stdio{Stdout: &out})

@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 
 	"github.com/assanoff/stend/internal/manifest"
@@ -37,6 +36,12 @@ const SourceVar = "STEND_SOURCE"
 // ErrNotRunning is a service of a stand that is not running, so that a
 // command cannot run in it.
 var ErrNotRunning = errors.New("not running")
+
+// ErrForeign is a stand that a driver leaves alone: another project
+// directory started it, as another checkout, or it holds containers stend
+// did not start. The errors of a driver about such a stand match it with
+// errors.Is.
+var ErrForeign = errors.New("the stand is not of this directory")
 
 // Env is one environment: a copy of the stand of a project. A project has a
 // default stand and any number of named copies, which run side by side.
@@ -83,13 +88,7 @@ func (e *Env) ID() string {
 // stand. It holds the generated files, the coverage counters and the report
 // of a copy.
 func (e *Env) StateDir() string {
-	return filepath.Join(envsDir(e.Manifest), cmp.Or(e.Name, DefaultName))
-}
-
-// envsDir returns the directory of the state directories of the stands of
-// the project m.
-func envsDir(m *manifest.Manifest) string {
-	return filepath.Join(m.Paths.Root, ".stend", "state", "envs")
+	return filepath.Join(e.Manifest.Paths.Envs(), cmp.Or(e.Name, DefaultName))
 }
 
 // Names returns the names of the stands of the project m that have a state
@@ -97,7 +96,7 @@ func envsDir(m *manifest.Manifest) string {
 // and it stays until the state of the stand is removed. The default stand
 // comes first, as "", then the copies by name.
 func Names(m *manifest.Manifest) ([]string, error) {
-	entries, err := os.ReadDir(envsDir(m))
+	entries, err := os.ReadDir(m.Paths.Envs())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -119,12 +118,23 @@ func Names(m *manifest.Manifest) ([]string, error) {
 
 // ReportDir returns the directory of the latest report of the stand: the
 // manifest's report for the default stand, report/ in StateDir for a copy.
-// Its coverage/ holds the coverage report.
+// Its CoverReport holds the coverage report.
 func (e *Env) ReportDir() string {
 	if e.Name == "" {
 		return e.Manifest.Path(e.Manifest.Report)
 	}
 	return filepath.Join(e.StateDir(), "report")
+}
+
+// CoverReport is the directory of the coverage report in a report
+// directory: stend writes it on this machine, and a copy of the report of
+// hurl leaves it alone.
+const CoverReport = "coverage"
+
+// CoverReportDir returns the directory of the coverage report of the
+// stand, in its ReportDir.
+func (e *Env) CoverReportDir() string {
+	return filepath.Join(e.ReportDir(), CoverReport)
 }
 
 // CoverDir returns the directory of the coverage counters, which the
@@ -179,17 +189,18 @@ func (e *Env) LoadStarted() (ok bool, err error) {
 	return true, nil
 }
 
-var copyName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-
-// CheckName checks the name of a copy of a stand (--name): the rule of
-// project names, so that it can be a part of the compose project name, and
-// not DefaultName, which the default stand's files take.
+// CheckName checks the name of a stand (--name): "" is the default stand;
+// a copy follows the rule of project names (manifest.CheckProjectName), so
+// that it can be a part of the compose project name, and is not
+// DefaultName, which the default stand's files take.
 func CheckName(name string) error {
-	switch {
-	case !copyName.MatchString(name):
-		return fmt.Errorf("--name %q: use lowercase letters, digits and "+
-			"hyphens, and start with a letter or a digit", name)
-	case name == DefaultName:
+	if name == "" {
+		return nil
+	}
+	if err := manifest.CheckProjectName(name); err != nil {
+		return fmt.Errorf("--name %w", err)
+	}
+	if name == DefaultName {
 		return fmt.Errorf("--name %q is the default stand: leave --name out",
 			name)
 	}
@@ -222,6 +233,17 @@ type Service struct {
 	ExitCode int
 	// Ports are its ports published on this machine.
 	Ports []Port
+}
+
+// Addr returns the address on this machine, host:port, of the TCP port
+// port of the service; ok is false when it is not published.
+func (s Service) Addr(port int) (addr string, ok bool) {
+	for _, p := range s.Ports {
+		if p.Protocol == "tcp" && p.Target == port {
+			return p.Addr, true
+		}
+	}
+	return "", false
 }
 
 // Port is a port of a service published on this machine.

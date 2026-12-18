@@ -614,7 +614,7 @@ func TestDriver_Foreign(t *testing.T) {
 					return
 				}
 				var fe *ForeignError
-				if !errors.As(err, &fe) {
+				if !errors.As(err, &fe) || !errors.Is(err, environ.ErrForeign) {
 					t.Fatalf("err = %v, want a *ForeignError", err)
 				}
 				if err.Error() != tt.want {
@@ -1000,7 +1000,7 @@ func TestDriver_Destroy_BrokenFiles(t *testing.T) {
 		t.Errorf("second down: %q, want the project name without files",
 			bare.cmd.Args)
 	}
-	want := "stend: compose failed with the files of the stand " +
+	want := "[WARN] compose failed with the files of the stand " +
 		"stend-orders-api; removing it by its project name\n"
 	if !strings.Contains(progress.String(), want) {
 		t.Errorf("progress %q, want %q", progress.String(), want)
@@ -1407,9 +1407,9 @@ func TestDriver_Logs_End(t *testing.T) {
 	}
 }
 
-// TestPortAddr: the address on this machine of a port that ps shows
+// TestServiceAddr: the address on this machine of a port that ps shows
 // published, as the health checks of ready reach it.
-func TestPortAddr(t *testing.T) {
+func TestServiceAddr(t *testing.T) {
 	pub := func(url string, target, port int, proto string) publisher {
 		return publisher{URL: url, TargetPort: target, PublishedPort: port,
 			Protocol: proto}
@@ -1435,8 +1435,10 @@ func TestPortAddr(t *testing.T) {
 		{"none", nil, ""},
 	}
 	for _, tt := range tests {
-		if got := portAddr(published(tt.pubs), 8080); got != tt.want {
-			t.Errorf("%s: portAddr = %q, want %q", tt.name, got, tt.want)
+		ct := container{Publishers: tt.pubs}
+		got, ok := ct.service().Addr(8080)
+		if got != tt.want || ok != (tt.want != "") {
+			t.Errorf("%s: Addr = %q, %v; want %q", tt.name, got, ok, tt.want)
 		}
 	}
 }

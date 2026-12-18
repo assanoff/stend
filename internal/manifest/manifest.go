@@ -460,16 +460,24 @@ func (m *Manifest) setDefaults() {
 
 var projectName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
+// CheckProjectName checks a project name, which is a part of the compose
+// project of its stands: lowercase letters, digits and hyphens, and no
+// hyphen first. The names of the copies of a stand follow it too.
+func CheckProjectName(name string) error {
+	if !projectName.MatchString(name) {
+		return fmt.Errorf("%q: use lowercase letters, digits and hyphens, "+
+			"and start with a letter or a digit", name)
+	}
+	return nil
+}
+
 // validate checks the values that have no sensible default.
 func (m *Manifest) validate() error {
 	var errs []error
-	switch {
-	case m.Project == "":
+	if m.Project == "" {
 		errs = append(errs, m.Problem("project", "required"))
-	case !projectName.MatchString(m.Project):
-		errs = append(errs, m.Problem("project",
-			"%q: use lowercase letters, digits and hyphens, "+
-				"and start with a letter or a digit", m.Project))
+	} else if err := CheckProjectName(m.Project); err != nil {
+		errs = append(errs, m.Problem("project", "%v", err))
 	}
 	if m.App.Service == "" {
 		errs = append(errs, m.Problem("app.service", "required"))

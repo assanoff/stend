@@ -115,6 +115,11 @@ func (e *ForeignError) Error() string {
 		"start a copy here with --name", e.ID, e.Dir)
 }
 
+// Is makes a ForeignError match environ.ErrForeign.
+func (e *ForeignError) Is(target error) bool {
+	return target == environ.ErrForeign
+}
+
 // Provision builds and starts the stand env and waits until the application
 // and the sidecar are ready. It checks compose, refuses a stand of another
 // directory, resolves the compose files with `config`, writes the override
@@ -128,7 +133,7 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 	if err != nil {
 		return err
 	}
-	if _, err := c.Version(ctx); err != nil {
+	if _, err := c.CheckVersion(ctx); err != nil {
 		return err
 	}
 	if err := checkOwner(ctx, c, env); err != nil {
@@ -249,7 +254,7 @@ func sharedMounts(env *environ.Env, cfg *Config) []string {
 func makeDirs(env *environ.Env) error {
 	dirs := []string{env.StateDir(), env.ReportDir()}
 	if env.Cover {
-		dirs = append(dirs, filepath.Join(env.ReportDir(), "coverage"))
+		dirs = append(dirs, env.CoverReportDir())
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -313,11 +318,9 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 func (d *Driver) downByName(ctx context.Context, c *Command, args []string,
 	why string) error {
 	if d.Progress != nil {
-		fmt.Fprintf(d.Progress, "stend: %s by its project name\n", why)
+		fmt.Fprintf(d.Progress, "[WARN] %s by its project name\n", why)
 	}
-	bare := &Command{Project: c.Project, Environ: c.Environ, Runner: c.Runner}
-	return bare.run(ctx, "docker compose down", append([]string{"compose",
-		"--project-name", c.Project}, args...), d.progress())
+	return c.runByName(ctx, d.progress(), args...)
 }
 
 // Restart recreates service with vars added to its environment, by an
@@ -525,18 +528,24 @@ func (d *Driver) Services(ctx context.Context,
 	}
 	services := make([]environ.Service, 0, len(containers))
 	for _, ct := range containers {
-		services = append(services, environ.Service{
-			Name:     ct.Service,
-			State:    ct.State,
-			Health:   ct.Health,
-			ExitCode: ct.ExitCode,
-			Ports:    published(ct.Publishers),
-		})
+		services = append(services, ct.service())
 	}
 	slices.SortStableFunc(services, func(a, b environ.Service) int {
 		return strings.Compare(a.Name, b.Name)
 	})
 	return services, nil
+}
+
+// service returns the service of the container ct, with the ports it
+// publishes on this machine.
+func (ct container) service() environ.Service {
+	return environ.Service{
+		Name:     ct.Service,
+		State:    ct.State,
+		Health:   ct.Health,
+		ExitCode: ct.ExitCode,
+		Ports:    published(ct.Publishers),
+	}
 }
 
 // published returns the ports of pubs that are published on this machine,
@@ -623,10 +632,16 @@ func (d *Driver) command(env *environ.Env) (*Command, error) {
 
 // progress returns the streams of the commands that change the stand.
 func (d *Driver) progress() environ.Stdio {
-	if d.Progress == nil {
+	return progressStdio(d.Progress)
+}
+
+// progressStdio returns the streams of the commands whose output goes to
+// progress; nil drops it.
+func progressStdio(progress io.Writer) environ.Stdio {
+	if progress == nil {
 		return environ.Stdio{}
 	}
-	return environ.Stdio{Stdout: d.Progress, Stderr: d.Progress}
+	return environ.Stdio{Stdout: progress, Stderr: progress}
 }
 
 // IsServiceName tells whether name is a name of a service of compose that
@@ -647,34 +662,77 @@ func checkService(service string) error {
 // of env lack environ.ManagedLabel, or were started in another project
 // directory.
 func checkOwner(ctx context.Context, c *Command, env *environ.Env) error {
-	var out bytes.Buffer
-	err := c.run(ctx, "docker ps", []string{"ps", "--all",
-		"--filter", "label=" + projectLabel + "=" + c.Project,
-		"--format", `{{.Label "` + environ.ManagedLabel + `"}}` + "\t" +
-			`{{.Label "` + workingDirLabel + `"}}`,
-	}, environ.Stdio{Stdout: &out})
+	owners, err := c.owners(ctx, c.Project)
 	if err != nil {
 		return err
 	}
 	root := env.Manifest.Paths.Root
 	var foreign error
+	for _, o := range owners {
+		switch {
+		case !o.managed:
+			return &ForeignError{ID: c.Project, Dir: o.dir, Unmanaged: true}
+		case foreign != nil, o.dir == "", sameDir(o.dir, root):
+			continue
+		}
+		foreign = &ForeignError{ID: c.Project, Dir: o.dir, Gone: gone(o.dir)}
+	}
+	return foreign
+}
+
+// owner is a container of a compose project as its labels tell who
+// started it: stend, when it carries environ.ManagedLabel, in the project
+// directory dir.
+type owner struct {
+	managed bool
+	dir     string
+}
+
+// owners returns the containers of the compose project, running or not, by
+// docker ps.
+func (c *Command) owners(ctx context.Context, project string) ([]owner,
+	error) {
+	var out bytes.Buffer
+	err := c.run(ctx, "docker ps", []string{"ps", "--all",
+		"--filter", "label=" + projectLabel + "=" + project,
+		"--format", `{{.Label "` + environ.ManagedLabel + `"}}` + "\t" +
+			`{{.Label "` + workingDirLabel + `"}}`,
+	}, environ.Stdio{Stdout: &out})
+	if err != nil {
+		return nil, err
+	}
+	var owners []owner
 	for line := range strings.Lines(out.String()) {
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
 			continue
 		}
 		managed, dir, _ := strings.Cut(line, "\t")
-		switch {
-		case managed != "true":
-			return &ForeignError{ID: c.Project, Dir: dir, Unmanaged: true}
-		case foreign != nil, dir == "", sameDir(dir, root):
-			continue
-		}
-		_, err := os.Stat(dir)
-		foreign = &ForeignError{ID: c.Project, Dir: dir,
-			Gone: errors.Is(err, fs.ErrNotExist)}
+		owners = append(owners, owner{managed: managed == "true", dir: dir})
 	}
-	return foreign
+	return owners, nil
+}
+
+// gone tells whether the directory dir no longer exists; an empty dir, or
+// one that cannot be looked at, is not gone.
+func gone(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(dir)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// runByName runs the compose command args for the project of c by its name
+// alone, without its files: with the name and without --file compose reads
+// no compose file, not even one of the working directory, and Env drops
+// COMPOSE_FILE. compose finds the containers, networks and volumes of the
+// project by its label.
+func (c *Command) runByName(ctx context.Context, s environ.Stdio,
+	args ...string) error {
+	bare := &Command{Project: c.Project, Environ: c.Environ, Runner: c.Runner}
+	return bare.run(ctx, "docker compose "+args[0], append([]string{
+		"compose", "--project-name", c.Project}, args...), s)
 }
 
 // sameDir tells whether the paths a and b name one directory, also through
@@ -833,24 +891,13 @@ func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
 	if path == "" {
 		return "", nil
 	}
-	a := portAddr(published(last.Publishers), port)
-	if a == "" {
+	a, ok := last.service().Addr(port)
+	if !ok {
 		return "", fmt.Errorf("%s: port %d of %s is not published on this "+
 			"machine; stend checks it from this machine: publish the port "+
 			"in the compose files", key, port, service)
 	}
 	return d.get(ctx, "http://"+a+"/"+strings.TrimPrefix(path, "/")), nil
-}
-
-// portAddr returns the address on this machine of the TCP port target of
-// ports, or "" when it is not published.
-func portAddr(ports []environ.Port, target int) string {
-	for _, p := range ports {
-		if p.Target == target && p.Protocol == "tcp" {
-			return p.Addr
-		}
-	}
-	return ""
 }
 
 // get returns why a GET of url does not answer 2xx, or "" when it does.

@@ -229,7 +229,7 @@ func TestBuild_Environ(t *testing.T) {
 			if tt.arch != nil {
 				b.Arch = tt.arch.get
 			}
-			list, err := b.environ(context.Background(), env)
+			list, err := b.buildEnv(context.Background(), env)
 			if err != nil {
 				t.Fatalf("environ: %v", err)
 			}
@@ -259,7 +259,7 @@ func TestBuild_ProcessEnvironment(t *testing.T) {
 		".stend/stend.yaml": buildManifest("build: { run: [go build] }\n"),
 	}, nil)
 	env.Vars = nil
-	list, err := (&Builder{}).environ(context.Background(), env)
+	list, err := (&Builder{}).buildEnv(context.Background(), env)
 	if err != nil {
 		t.Fatal(err)
 	}

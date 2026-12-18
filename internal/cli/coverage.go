@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/assanoff/stend/internal/coverage"
+	"github.com/assanoff/stend/internal/environ"
 )
 
 // coverageCommand is `stend coverage`: a report on how much of the service code
@@ -68,7 +69,7 @@ func (c *coverageReportCmd) options(t *target) (coverage.Options, error) {
 			"not known: %w", why)
 	}
 	o.DataDir = cmp.Or(o.DataDir, t.env.CoverDir())
-	o.OutDir = cmp.Or(o.OutDir, filepath.Join(t.report, "coverage"))
+	o.OutDir = cmp.Or(o.OutDir, t.env.CoverReportDir())
 	o.Title = cmp.Or(o.Title, t.env.Manifest.Project)
 	return o, nil
 }
@@ -99,7 +100,7 @@ func (c *coverageOpenCmd) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	out := cmp.Or(c.Out, filepath.Join(t.report, "coverage"))
+	out := cmp.Or(c.Out, filepath.Join(t.report, environ.CoverReport))
 	abs, err := filepath.Abs(filepath.Join(out, "index.html"))
 	if err != nil {
 		return err
