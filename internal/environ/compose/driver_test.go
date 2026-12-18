@@ -1007,6 +1007,58 @@ func TestDriver_Destroy_BrokenFiles(t *testing.T) {
 	}
 }
 
+// TestDriver_Destroy_NoFiles removes a stand whose project directory has
+// lost the compose files compose takes by default: by its project name
+// alone, after the owner check.
+func TestDriver_Destroy_NoFiles(t *testing.T) {
+	env := driverStand(t.TempDir())
+	env.Manifest.Compose.Files = nil
+	writeFile(t, filepath.Join(env.StateDir(), OverrideFile), "services: {}\n")
+	s := &script{}
+	var progress bytes.Buffer
+	d := &Driver{Runner: s.run, Progress: &progress}
+	if err := d.Destroy(context.Background(), env, false); err != nil {
+		t.Fatal(err)
+	}
+	down := "compose down --remove-orphans"
+	if got := s.lines(); !slices.Equal(got, []string{ownerCheck, down}) {
+		t.Fatalf("commands %q", got)
+	}
+	s.mu.Lock()
+	bare := s.calls[1]
+	s.mu.Unlock()
+	if len(bare.files) != 0 || !slices.Contains(bare.cmd.Args,
+		"stend-orders-api") {
+		t.Errorf("down: %q, want the project name without files",
+			bare.cmd.Args)
+	}
+	want := "compose.files: not set, and " + env.Manifest.Paths.Root +
+		" has none of compose.yaml"
+	if !strings.Contains(progress.String(), want) ||
+		!strings.HasSuffix(progress.String(), "; removing the stand "+
+			"stend-orders-api by its project name\n") {
+		t.Errorf("progress %q, want %q and the stand", progress.String(),
+			want)
+	}
+
+	// a stand of another directory stays
+	s = &script{answer: func(line string) reply {
+		if line == ownerCheck {
+			return reply{stdout: "true\t/elsewhere\n"}
+		}
+		return reply{}
+	}}
+	d = &Driver{Runner: s.run}
+	var foreign *ForeignError
+	if err := d.Destroy(context.Background(), env, true); !errors.As(err,
+		&foreign) {
+		t.Fatalf("err = %v, want a ForeignError", err)
+	}
+	if got := s.lines(); !slices.Equal(got, []string{ownerCheck}) {
+		t.Errorf("commands %q, want the owner check alone", got)
+	}
+}
+
 func TestDriver_Restart(t *testing.T) {
 	root := t.TempDir()
 	env := driverStand(root)

@@ -271,12 +271,17 @@ func makeDirs(env *environ.Env) error {
 // It refuses a stand of another directory. The files of the state
 // directory stay. When compose fails with the files of the stand, as after
 // a service of the stand was renamed in them or a variable they need was
-// unset, Destroy removes the stand by its project name alone, as prune
-// does: compose finds its containers, networks and volumes by their label.
+// unset, or the project directory has lost the compose files compose takes
+// by default, Destroy removes the stand by its project name alone, as
+// prune does: compose finds its containers, networks and volumes by their
+// label.
 func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	volumes bool) error {
 	c, err := d.command(env)
-	if err != nil {
+	noFiles := errors.Is(err, errNoFiles)
+	if noFiles {
+		c = &Command{Project: env.ID(), Environ: env.Environ, Runner: d.Runner}
+	} else if err != nil {
 		return err
 	}
 	if err := checkOwner(ctx, c, env); err != nil {
@@ -286,22 +291,33 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	if volumes {
 		args = append(args, "--volumes")
 	}
+	if noFiles {
+		return d.downByName(ctx, c, args, fmt.Sprintf("%v; removing the "+
+			"stand %s", err, c.Project))
+	}
 	err = c.Run(ctx, d.progress(), args...)
 	var e *Error
 	if !errors.As(err, &e) {
 		return err
 	}
-	if d.Progress != nil {
-		fmt.Fprintf(d.Progress, "stend: compose failed with the files of "+
-			"the stand %s; removing it by its project name\n", c.Project)
-	}
-	bare := &Command{Project: c.Project, Environ: c.Environ, Runner: c.Runner}
-	err2 := bare.run(ctx, "docker compose down", append([]string{"compose",
-		"--project-name", c.Project}, args...), d.progress())
-	if err2 != nil {
+	why := "compose failed with the files of the stand " + c.Project +
+		"; removing it"
+	if err2 := d.downByName(ctx, c, args, why); err2 != nil {
 		return errors.Join(err, err2)
 	}
 	return nil
+}
+
+// downByName runs docker compose args for the stand of c by its project
+// name alone, without its files; why, on the progress stream, says why.
+func (d *Driver) downByName(ctx context.Context, c *Command, args []string,
+	why string) error {
+	if d.Progress != nil {
+		fmt.Fprintf(d.Progress, "stend: %s by its project name\n", why)
+	}
+	bare := &Command{Project: c.Project, Environ: c.Environ, Runner: c.Runner}
+	return bare.run(ctx, "docker compose down", append([]string{"compose",
+		"--project-name", c.Project}, args...), d.progress())
 }
 
 // Restart recreates service with vars added to its environment, by an

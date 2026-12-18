@@ -277,13 +277,19 @@ var secretKey = regexp.MustCompile(`(?i)pass|secret|token|key|auth|cred`)
 var urlPassword = regexp.MustCompile(
 	`([a-zA-Z][a-zA-Z0-9+.-]*://[^/:@\s]*):[^/@\s]*@`)
 
+// urlUser matches the user of an http(s) URL without a password, user@:
+// git takes a token there too, as in https://<token>@github.com/. The user
+// of an ssh URL, as git@, stays.
+var urlUser = regexp.MustCompile(`(?i)(https?://)[^/:@\s]+@`)
+
 // hidden stands for the value of a secret.
 const hidden = "(hidden)"
 
 // configRows returns the values of m in the order of its keys: those a file
 // writes, also when empty, and those stend sets by default. A list gives a
 // row for each item, a map one for each key in order. Values of map keys
-// that secretKey matches are hidden, and so are the passwords of URLs.
+// that secretKey matches are hidden, and so are the passwords of URLs and
+// the users of http(s) URLs.
 func configRows(m *manifest.Manifest) []configRow {
 	w := &configWalk{m: m}
 	w.walk(reflect.ValueOf(m).Elem(), "", false, false)
@@ -362,11 +368,12 @@ func originText(m *manifest.Manifest, o manifest.Origin) string {
 // configValue shows a value: a string as it is, unless it is empty, starts
 // or ends with a space or holds characters a terminal would not show as
 // they are, which are quoted; a secret that is not empty as hidden, and the
-// password of a URL in any string too.
+// password of a URL and the user of an http(s) URL in any string too.
 func configValue(v reflect.Value, secret bool) string {
 	switch v.Kind() {
 	case reflect.String:
 		s := urlPassword.ReplaceAllString(v.String(), "$1:"+hidden+"@")
+		s = urlUser.ReplaceAllString(s, "${1}"+hidden+"@")
 		switch {
 		case secret && s != "":
 			return hidden

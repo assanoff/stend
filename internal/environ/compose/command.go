@@ -171,12 +171,16 @@ func composeFiles(m *manifest.Manifest) ([]string, error) {
 	}
 	files := DefaultFiles(m.Paths.Root)
 	if len(files) == 0 {
-		return nil, fmt.Errorf("%s: compose.files: not set, and %s has none of %s",
-			filepath.Join(".stend", "stend.yaml"), m.Paths.Root,
+		return nil, fmt.Errorf("%s: %w, and %s has none of %s",
+			filepath.Join(".stend", "stend.yaml"), errNoFiles, m.Paths.Root,
 			strings.Join(defaultFiles, ", "))
 	}
 	return files, nil
 }
+
+// errNoFiles means that the manifest names no compose files, and the
+// project directory has none of those compose takes by default.
+var errNoFiles = errors.New("compose.files: not set")
 
 // DefaultFiles returns the compose files compose itself takes in dir when
 // it is given none, as absolute paths: the first of its usual names, then
