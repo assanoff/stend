@@ -8,7 +8,6 @@ package hurl
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -18,7 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
+
+	"golang.org/x/term"
 )
 
 // Mode is the hurl output mode.
@@ -110,10 +110,14 @@ func SortedHurlFiles(dir string) ([]string, error) {
 // callback (for SSE); onLine == nil → they inherit os.Stdout/os.Stderr
 // (colored CLI output). Returns (passed, err): err is set only when hurl can't
 // be started (no hurl binary); failing tests → (false, nil). With opts.Remote
-// hurl runs there (see runRemote).
+// hurl runs there (see runRemote), and its output goes to the terminal: a
+// callback is an error.
 func Run(ctx context.Context, file string, opts Options, onLine func(string)) (bool, error) {
 	if opts.Remote != nil {
-		return runRemote(ctx, file, opts, onLine)
+		if onLine != nil {
+			return false, errRemoteLines
+		}
+		return runRemote(ctx, file, opts)
 	}
 	if opts.Mode == ModeReport {
 		// the report directory must exist before hurl starts.
@@ -220,33 +224,27 @@ func hurlArgs(file string, varFiles []string, report string, opts Options) []str
 	return args
 }
 
-// runRemote runs file with opts.Remote. hurl gets the paths of this machine
-// as the remote sees them and writes the report into the remote's directory;
-// in ModeReport the report then comes back to the report directory of
-// Options, so that it is there after every file, as with a local hurl. A run
-// stopped by the end of ctx is (false, nil), as a local hurl killed by it.
-func runRemote(ctx context.Context, file string, opts Options,
-	onLine func(string)) (bool, error) {
+// errRemoteLines is the error of a run with a Remote and a callback of
+// lines: only the CLI runs hurl in a stand, and it writes to the terminal.
+var errRemoteLines = errors.New("hurl: a run in a stand writes to the " +
+	"terminal: it takes no callback of lines")
+
+// runRemote runs file with opts.Remote, its output on the terminal. hurl
+// gets the paths of this machine as the remote sees them and writes the
+// report into the remote's directory; in ModeReport the report then comes
+// back to the report directory of Options, so that it is there after every
+// file, as with a local hurl. A run stopped by the end of ctx is
+// (false, nil), as a local hurl killed by it.
+func runRemote(ctx context.Context, file string, opts Options) (bool, error) {
 	r := opts.Remote
 	args, err := remoteArgs(r, file, opts)
 	if err != nil {
 		return false, err
 	}
-	var stdout, stderr io.Writer = os.Stdout, os.Stderr
-	var lines []*lineWriter
-	if onLine != nil {
-		var mu sync.Mutex
-		lines = []*lineWriter{
-			{mu: &mu, onLine: onLine}, {mu: &mu, onLine: onLine},
-		}
-		stdout, stderr = lines[0], lines[1]
-	} else if colored() {
+	if colored() {
 		args = append([]string{"--color"}, args...)
 	}
-	code, err := r.Run(ctx, args, stdout, stderr)
-	for _, w := range lines {
-		w.flush()
-	}
+	code, err := r.Run(ctx, args, os.Stdout, os.Stderr)
 	switch {
 	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		return false, nil
@@ -282,46 +280,13 @@ func remoteArgs(r Remote, file string, opts Options) ([]string, error) {
 // should color its output as a local one does: what it writes goes to the
 // stderr of this process, a terminal, and NO_COLOR is not set.
 func colored() bool {
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	fi, err := os.Stderr.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return os.Getenv("NO_COLOR") == "" && stderrIsTerminal()
 }
 
-// lineWriter calls onLine with every line written to it, without its end, as
-// the scanner of a local run does. The writers of one run share mu, so onLine
-// gets one line at a time.
-type lineWriter struct {
-	mu     *sync.Mutex
-	onLine func(string)
-	buf    []byte
-}
-
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexByte(w.buf, '\n')
-		if i < 0 {
-			return len(p), nil
-		}
-		w.line(w.buf[:i])
-		w.buf = w.buf[i+1:]
-	}
-}
-
-// flush passes on the last line, which has no end.
-func (w *lineWriter) flush() {
-	if len(w.buf) > 0 {
-		w.line(w.buf)
-		w.buf = nil
-	}
-}
-
-func (w *lineWriter) line(b []byte) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.onLine(string(bytes.TrimSuffix(b, []byte("\r"))))
+// stderrIsTerminal tells whether the stderr of this process is a terminal;
+// a variable for the tests.
+var stderrIsTerminal = func() bool {
+	return term.IsTerminal(int(os.Stderr.Fd()))
 }
 
 // runResult interprets the exec error: failing tests (ExitError) → (false,nil);

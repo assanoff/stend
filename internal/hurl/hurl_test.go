@@ -230,17 +230,18 @@ func remoteProject(t *testing.T) (root, file string) {
 	return root, file
 }
 
-// withoutColor drops the --color a run in a terminal adds.
-func withoutColor(args []string) []string {
-	if len(args) > 0 && args[0] == "--color" {
-		return args[1:]
-	}
-	return args
+// terminal makes stderr a terminal, or not, for the test.
+func terminal(t *testing.T, is bool) {
+	t.Helper()
+	old := stderrIsTerminal
+	stderrIsTerminal = func() bool { return is }
+	t.Cleanup(func() { stderrIsTerminal = old })
 }
 
 // TestRun_RemoteArgs: hurl gets the paths as the remote sees them, the
 // remote's report directory, and the options as a local hurl gets them.
 func TestRun_RemoteArgs(t *testing.T) {
+	terminal(t, false)
 	root, file := remoteProject(t)
 	overlay := filepath.Join(root, "tests", "vars.ci.env")
 	writeFile(t, overlay, "host=ci\n")
@@ -284,7 +285,7 @@ func TestRun_RemoteArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &fakeRemote{root: root}
 			tt.opts.Remote = r
-			ok, err := Run(context.Background(), file, tt.opts, func(string) {})
+			ok, err := Run(context.Background(), file, tt.opts, nil)
 			if !ok || err != nil {
 				t.Fatalf("Run = %v, %v; want true, nil", ok, err)
 			}
@@ -293,16 +294,41 @@ func TestRun_RemoteArgs(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// without a callback the output is the terminal's, maybe colored
-	r := &fakeRemote{root: root}
-	if _, err := Run(context.Background(), file, Options{Remote: r}, nil); err != nil {
-		t.Fatal(err)
+// TestRun_RemoteColor: hurl in a stand colors its output when the stderr of
+// stend is a terminal and NO_COLOR is not set, as a local hurl does.
+func TestRun_RemoteColor(t *testing.T) {
+	root, file := remoteProject(t)
+	t.Setenv("NO_COLOR", "")
+	tests := []struct {
+		name     string
+		terminal bool
+		noColor  string
+		color    bool
+	}{
+		{name: "terminal", terminal: true, color: true},
+		{name: "terminal with NO_COLOR", terminal: true, noColor: "1"},
+		{name: "no terminal"},
 	}
-	want := []string{"--test", "--jobs", "1", "tests/01.s/01.a.hurl",
-		"--variables-file", "tests/01.s/vars.env"}
-	if got := withoutColor(r.args); !slices.Equal(got, want) {
-		t.Errorf("args without a callback:\n got %q\nwant %q", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			terminal(t, tt.terminal)
+			t.Setenv("NO_COLOR", tt.noColor)
+			r := &fakeRemote{root: root}
+			if _, err := Run(context.Background(), file,
+				Options{Remote: r}, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"--test", "--jobs", "1", "tests/01.s/01.a.hurl",
+				"--variables-file", "tests/01.s/vars.env"}
+			if tt.color {
+				want = append([]string{"--color"}, want...)
+			}
+			if !slices.Equal(r.args, want) {
+				t.Errorf("args:\n got %q\nwant %q", r.args, want)
+			}
+		})
 	}
 }
 
@@ -376,7 +402,7 @@ func TestRun_RemoteExitCodes(t *testing.T) {
 			r := &fakeRemote{root: root, code: tt.code, err: tt.err,
 				copyErr: tt.copyErr}
 			opts := Options{Mode: tt.mode, Remote: r}
-			ok, err := Run(context.Background(), file, opts, func(string) {})
+			ok, err := Run(context.Background(), file, opts, nil)
 			if ok != tt.wantOK || !errors.Is(err, tt.wantErr) {
 				t.Fatalf("Run = %v, %v; want %v, %v", ok, err, tt.wantOK, tt.wantErr)
 			}
@@ -391,21 +417,18 @@ func TestRun_RemoteExitCodes(t *testing.T) {
 	}
 }
 
-// TestRun_RemoteLines: the callback gets the lines of both streams without
-// their ends, the last one also without a newline.
+// TestRun_RemoteLines: a run in a stand writes to the terminal; a callback
+// of lines is an error, and hurl does not run.
 func TestRun_RemoteLines(t *testing.T) {
 	root, file := remoteProject(t)
-	r := &fakeRemote{root: root, code: 4,
-		stdout: "out 1\r\nout 2\n\nlast", stderr: "error: assert\n"}
-	var got []string
+	r := &fakeRemote{root: root}
 	ok, err := Run(context.Background(), file, Options{Remote: r},
-		func(line string) { got = append(got, line) })
-	if ok || err != nil {
-		t.Fatalf("Run = %v, %v; want false, nil", ok, err)
+		func(string) {})
+	if ok || !errors.Is(err, errRemoteLines) {
+		t.Fatalf("Run = %v, %v; want false, %v", ok, err, errRemoteLines)
 	}
-	want := []string{"out 1", "out 2", "", "error: assert", "last"}
-	if !slices.Equal(got, want) {
-		t.Errorf("lines:\n got %q\nwant %q", got, want)
+	if r.args != nil {
+		t.Errorf("hurl ran with %q", r.args)
 	}
 }
 
@@ -529,6 +552,7 @@ func TestRun_Local(t *testing.T) {
 
 // TestColored: NO_COLOR keeps the output of a remote hurl plain.
 func TestColored(t *testing.T) {
+	terminal(t, true)
 	t.Setenv("NO_COLOR", "1")
 	if colored() {
 		t.Errorf("colored with NO_COLOR")
