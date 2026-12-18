@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 
+	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/hurl"
@@ -70,7 +71,9 @@ type stands struct {
 	home   string
 	driver environ.Driver
 	// build runs build.run of a stand on this machine.
-	build  func(ctx context.Context, env *environ.Env) error
+	build func(ctx context.Context, env *environ.Env) error
+	// cover builds the coverage report of a stand; nil is coverage.Build.
+	cover  func(coverage.Options) (coverage.Summary, error)
 	stdout io.Writer // what the command shows
 	stderr io.Writer // notes; the progress of the driver goes there too
 }

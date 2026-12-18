@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/assanoff/stend/internal/coverage"
@@ -10,42 +13,94 @@ import (
 // coverageCommand is `stend coverage`: a report on how much of the service code
 // the e2e tests cover. The data comes from the instrumented binary's GOCOVERDIR;
 // parsing is done by the standard `go tool covdata`, rendering by internal/coverage.
+// With .stend/stend.yaml the defaults are those of the stand: its counters,
+// the sources of the application and coverage/ in its report directory.
 type coverageCommand struct {
 	Report coverageReportCmd `command:"report" description:"build an HTML report from a GOCOVERDIR directory"`
 	Open   coverageOpenCmd   `command:"open"   description:"open report/coverage/index.html in a browser"`
 }
 
 type coverageReportCmd struct {
-	Data  string `long:"data"  description:"directory with coverage counters (GOCOVERDIR)" default:"report/coverage/data"`
-	Src   string `long:"src"   description:"service module root" required:"true"`
-	Out   string `long:"out"   description:"report directory" default:"report/coverage"`
+	Data  string `long:"data"  description:"directory with coverage counters (GOCOVERDIR); default: report/coverage/data, with .stend/stend.yaml the counters of the stand"`
+	Src   string `long:"src"   description:"service module root; required without .stend/stend.yaml, else the sources of the application"`
+	Out   string `long:"out"   description:"report directory; default: report/coverage, with .stend/stend.yaml coverage/ in the report directory of the stand"`
 	Title string `long:"title" description:"report title"`
+	Name  string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: of the copy of the stand named NAME"`
 }
 
 func (c *coverageReportCmd) Execute(_ []string) error {
-	title := c.Title
-	if title == "" {
-		title = filepath.Base(c.Src)
+	t, err := findTarget(c.Name, newStands)
+	if err != nil {
+		return err
 	}
-	sum, err := coverage.Build(coverage.Options{
-		DataDir: c.Data, SrcDir: c.Src, OutDir: c.Out, Title: title,
-	})
+	o, err := c.options(t)
+	if err != nil {
+		return err
+	}
+	return writeCoverage(t.stdout, coverage.Build, o)
+}
+
+// options returns the options of the report of the target t: those of the
+// command, the rest from the stand of the manifest, or without one the
+// defaults of report/.
+func (c *coverageReportCmd) options(t *target) (coverage.Options, error) {
+	o := coverage.Options{DataDir: c.Data, SrcDir: c.Src, OutDir: c.Out,
+		Title: c.Title}
+	if t.env == nil {
+		if o.SrcDir == "" {
+			return o, errors.New("the required flag `--src' was not specified")
+		}
+		o.DataDir = cmp.Or(o.DataDir, filepath.Join("report", "coverage", "data"))
+		o.OutDir = cmp.Or(o.OutDir, filepath.Join("report", "coverage"))
+		o.Title = cmp.Or(o.Title, filepath.Base(o.SrcDir))
+		return o, nil
+	}
+	if o.SrcDir == "" {
+		o.SrcDir = t.env.Source
+	}
+	if o.SrcDir == "" {
+		why := t.srcErr
+		if why == nil {
+			why = fmt.Errorf("set source in .stend/stend.yaml, or sources.%s "+
+				"in config.yaml of stend's home", t.env.Manifest.Project)
+		}
+		return o, fmt.Errorf("--src: the sources of the application are "+
+			"not known: %w", why)
+	}
+	o.DataDir = cmp.Or(o.DataDir, t.env.CoverDir())
+	o.OutDir = cmp.Or(o.OutDir, filepath.Join(t.report, "coverage"))
+	o.Title = cmp.Or(o.Title, t.env.Manifest.Project)
+	return o, nil
+}
+
+// writeCoverage builds the coverage report with o by build, and prints its
+// summary and its link to w.
+func writeCoverage(w io.Writer,
+	build func(coverage.Options) (coverage.Summary, error),
+	o coverage.Options) error {
+	sum, err := build(o)
 	if err != nil {
 		return err
 	}
 	abs, _ := filepath.Abs(sum.IndexPath)
-	fmt.Printf("COVERAGE: %.1f%% of statements (%d/%d) in %d files\n",
+	fmt.Fprintf(w, "COVERAGE: %.1f%% of statements (%d/%d) in %d files\n",
 		sum.Percent(), sum.Covered, sum.Statements, sum.Files)
-	fmt.Printf("[REPORT] file://%s\n", abs)
+	fmt.Fprintf(w, "[REPORT] file://%s\n", abs)
 	return nil
 }
 
 type coverageOpenCmd struct {
-	Out string `long:"out" description:"report directory" default:"report/coverage"`
+	Out  string `long:"out" description:"report directory; default: report/coverage, with .stend/stend.yaml coverage/ in the report directory of the stand"`
+	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: of the copy of the stand named NAME"`
 }
 
 func (c *coverageOpenCmd) Execute(_ []string) error {
-	abs, err := filepath.Abs(filepath.Join(c.Out, "index.html"))
+	t, err := findTarget(c.Name, newStands)
+	if err != nil {
+		return err
+	}
+	out := cmp.Or(c.Out, filepath.Join(t.report, "coverage"))
+	abs, err := filepath.Abs(filepath.Join(out, "index.html"))
 	if err != nil {
 		return err
 	}

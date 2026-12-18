@@ -9,9 +9,33 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/assanoff/stend/internal/hurl"
 )
+
+// makeStand is the stand of a project without a manifest, tested as before:
+// the querier of the stend at base truncates, make in root remigrates and
+// recreates the application, and hurl runs on this machine.
+type makeStand struct {
+	root string
+	base string
+}
+
+func (s makeStand) reset(_ context.Context, spec string) error {
+	return applyReset(s.root, s.base, spec)
+}
+
+func (s makeStand) appEnv(_ context.Context, vars []string) error {
+	if len(vars) == 0 {
+		return runMake(s.root, "app-env-reset")
+	}
+	return runMake(s.root, "app-env-set", "ENV="+strings.Join(vars, " "))
+}
+
+func (makeStand) options(opts hurl.Options) hurl.Options {
+	return opts
+}
 
 // applyReset resets the DB before or between suites. truncate/truncate-restart
 // go straight to the querier (hurl.ResetViaQuerier, no make→curl hop);

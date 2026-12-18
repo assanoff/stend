@@ -20,11 +20,15 @@ import (
 // fakeDriver is an environ.Driver that records its calls, as
 // "<method> <stand ID> [args]", and answers Services from services by the
 // ID of the stand. errs fail a call: by "<method> <ID>", else by method.
+// exec, when set, answers Exec with the exit code of cmd; hook, when set,
+// sees every call as it is recorded.
 type fakeDriver struct {
 	calls    []string
 	envs     []*environ.Env // of the calls
 	services map[string][]environ.Service
 	errs     map[string]error
+	exec     func(service string, cmd []string, s environ.Stdio) int
+	hook     func(method string, args []string)
 }
 
 func (d *fakeDriver) record(method string, env *environ.Env,
@@ -32,6 +36,9 @@ func (d *fakeDriver) record(method string, env *environ.Env,
 	d.calls = append(d.calls,
 		strings.Join(append([]string{method, env.ID()}, args...), " "))
 	d.envs = append(d.envs, env)
+	if d.hook != nil {
+		d.hook(method, args)
+	}
 	if err, ok := d.errs[method+" "+env.ID()]; ok {
 		return err
 	}
@@ -50,9 +57,11 @@ func (d *fakeDriver) Destroy(_ context.Context, env *environ.Env,
 	return d.record("Destroy", env)
 }
 
+// Restart records the vars as name=value, sorted by name.
 func (d *fakeDriver) Restart(_ context.Context, env *environ.Env,
-	service string, _ map[string]string) error {
-	return d.record("Restart", env, service)
+	service string, vars map[string]string) error {
+	return d.record("Restart", env, append([]string{service},
+		varArgs(vars)...)...)
 }
 
 func (d *fakeDriver) Stop(_ context.Context, env *environ.Env,
@@ -66,8 +75,15 @@ func (d *fakeDriver) Start(_ context.Context, env *environ.Env,
 }
 
 func (d *fakeDriver) Exec(_ context.Context, env *environ.Env, service string,
-	cmd []string, _ environ.Stdio) (int, error) {
-	return 0, d.record("Exec", env, append([]string{service}, cmd...)...)
+	cmd []string, s environ.Stdio) (int, error) {
+	err := d.record("Exec", env, append([]string{service}, cmd...)...)
+	switch {
+	case err != nil:
+		return -1, err
+	case d.exec != nil:
+		return d.exec(service, cmd, s), nil
+	}
+	return 0, nil
 }
 
 func (d *fakeDriver) Logs(_ context.Context, env *environ.Env, service string,

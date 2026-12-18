@@ -9,16 +9,23 @@ import (
 	"github.com/assanoff/stend/internal/hurl"
 )
 
-// reportCommand is `stend report`: works with the hurl HTML report (report/).
+// reportCommand is `stend report`: works with the hurl HTML report (report/;
+// with .stend/stend.yaml the report directory of the stand).
 type reportCommand struct {
 	Open reportOpenCmd `command:"open" description:"open report/index.html in a browser"`
 }
 
 // reportOpenCmd is `stend report open`.
-type reportOpenCmd struct{}
+type reportOpenCmd struct {
+	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: the report of the copy of the stand named NAME"`
+}
 
-func (reportOpenCmd) Execute(_ []string) error {
-	abs, err := filepath.Abs(filepath.Join("report", "index.html"))
+func (c *reportOpenCmd) Execute(_ []string) error {
+	t, err := findTarget(c.Name, newStands)
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(filepath.Join(t.report, "index.html"))
 	if err != nil {
 		return err
 	}
