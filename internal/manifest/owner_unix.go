@@ -5,6 +5,8 @@ package manifest
 import (
 	"io/fs"
 	"os"
+	"os/user"
+	"strconv"
 	"syscall"
 )
 
@@ -20,4 +22,18 @@ func trusted(fi fs.FileInfo) bool {
 	}
 	uid := os.Geteuid()
 	return uid == 0 || st.Uid == 0 || int(st.Uid) == uid
+}
+
+// owner names the owner of the file with the info fi in messages: its user
+// name and uid, or the uid alone when it has no name here.
+func owner(fi fs.FileInfo) string {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "another user"
+	}
+	uid := strconv.FormatUint(uint64(st.Uid), 10)
+	if u, err := user.LookupId(uid); err == nil {
+		return u.Username + " (uid " + uid + ")"
+	}
+	return "uid " + uid
 }
