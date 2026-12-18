@@ -236,6 +236,7 @@ func TestInit_Golden(t *testing.T) {
 			written: []string{
 				".stend/compose.yml",
 				".stend/Dockerfile",
+				".stend/Dockerfile.dockerignore",
 				"e2e/tests/01.smoke/01.app.hurl",
 				"e2e/tests/01.smoke/suite.conf",
 				".stend/.gitignore",
@@ -293,6 +294,7 @@ func TestInit_Golden(t *testing.T) {
 			written: []string{
 				".stend/compose.yml",
 				".stend/Dockerfile",
+				".stend/Dockerfile.dockerignore",
 				"e2e/tests/01.smoke/01.app.hurl",
 				"e2e/tests/01.smoke/suite.conf",
 				".stend/.gitignore",
@@ -426,7 +428,7 @@ func TestInit_Values(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := emptyProject(t, map[string]string{"compose.yml": "services: {}\n"})
-	fc := &fakeCompose{config: cfg, rawFail: "no"}
+	fc := &fakeCompose{config: cfg, raw: cfg}
 	if _, err := Init(context.Background(), Options{Root: root,
 		Runner: fc.run, Version: release}); err != nil {
 		t.Fatal(err)
@@ -672,6 +674,19 @@ func TestInit_Errors(t *testing.T) {
 			want:    "--app e2e-stend: that is the stend sidecar",
 		},
 		{
+			name:    "--app that is no service name",
+			project: "app",
+			opts:    Options{App: "my app"},
+			want: `--app "my app": want a service name of compose: ` +
+				`letters, digits, '.', '_' and '-', not starting with '-'`,
+		},
+		{
+			name:    "--app with a colon",
+			project: "deps",
+			opts:    Options{App: "api:v2"},
+			want:    `--app "api:v2": want a service name of compose`,
+		},
+		{
 			name:    "compose fails",
 			project: "app",
 			fc: func(*testing.T) *fakeCompose {
@@ -789,7 +804,8 @@ func TestInit_NeverOverwrites(t *testing.T) {
 	if !slices.Equal(r.Skipped, wantSkipped) {
 		t.Errorf("skipped:\n got %q\nwant %q", r.Skipped, wantSkipped)
 	}
-	wantWritten := []string{".stend/Dockerfile", ".stend/stend.yaml"}
+	wantWritten := []string{".stend/Dockerfile",
+		".stend/Dockerfile.dockerignore", ".stend/stend.yaml"}
 	if !slices.Equal(r.Written, wantWritten) {
 		t.Errorf("written %q, want %q", r.Written, wantWritten)
 	}
@@ -844,24 +860,35 @@ func TestInit_HalfWay(t *testing.T) {
 }
 
 func TestInit_RawFails(t *testing.T) {
-	root := fixture(t, "app")
-	fc := composeOf(t, "app")
-	fc.rawFail = "no\n"
-	if _, err := Init(context.Background(), Options{Root: root,
-		Runner: fc.run, Version: release}); err != nil {
-		t.Fatal(err)
-	}
-	// without the files as written the value compose resolves is written
-	m := load(t, root)
-	if m.Stend.Postgres["DB_PASS"] != "secret" {
-		t.Errorf("DB_PASS = %q", m.Stend.Postgres["DB_PASS"])
-	}
-	data, err := os.ReadFile(filepath.Join(root, manifestFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "DB_PASS: secret\n") {
-		t.Errorf("manifest:\n%s", data)
+	for _, tt := range []struct {
+		name, rawFail string
+		raw           []byte
+		want          string
+	}{
+		{name: "fails", rawFail: "no\n", want: "read the compose files as " +
+			"written: docker compose config: no"},
+		{name: "not JSON", raw: []byte("{"), want: "read the compose files " +
+			"as written: docker compose config --no-interpolate: unexpected " +
+			"end of JSON input"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := fixture(t, "app")
+			fc := composeOf(t, "app")
+			fc.rawFail = tt.rawFail
+			if tt.raw != nil {
+				fc.raw = tt.raw
+			}
+			// the value compose resolves, a password of .env, is not
+			// written instead of the value as written
+			_, err := Init(context.Background(), Options{Root: root,
+				Runner: fc.run, Version: release})
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if _, err := os.Stat(filepath.Join(root, manifestFile)); err == nil {
+				t.Error("the manifest was written")
+			}
+		})
 	}
 }
 

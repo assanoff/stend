@@ -92,6 +92,10 @@ func Init(ctx context.Context, o Options) (*Result, error) {
 	if err := noProject(o.Root); err != nil {
 		return nil, err
 	}
+	if o.App != "" && !compose.IsServiceName(o.App) {
+		return nil, fmt.Errorf("--app %q: want a service name of compose: "+
+			"letters, digits, '.', '_' and '-', not starting with '-'", o.App)
+	}
 	p, err := detect(ctx, o)
 	if err != nil {
 		return nil, err
@@ -199,7 +203,8 @@ func (p *project) render() []file {
 	if p.gen != nil {
 		files = append(files, file{composeFile, p.composeFile()})
 		if p.gen.dockerfile != "" {
-			files = append(files, file{dockerFile, p.dockerfile()})
+			files = append(files, file{dockerFile, p.dockerfile()},
+				file{dockerIgnore, p.dockerignore()})
 		}
 	}
 	if p.smoke {
@@ -375,6 +380,15 @@ func (p *project) dockerfile() string {
 		"FROM alpine:3\n" +
 		"COPY " + bin + " /usr/local/bin/" + p.goCmd + "\n" +
 		`ENTRYPOINT ["/usr/local/bin/` + p.goCmd + `"]` + "\n"
+}
+
+// dockerignore returns .stend/Dockerfile.dockerignore, which docker takes
+// for .stend/Dockerfile in place of the .dockerignore of the build context,
+// the sources: the image needs the binary alone, which a .dockerignore of
+// the sources often keeps out.
+func (p *project) dockerignore() string {
+	return "# The build context of Dockerfile, written by stend init: the " +
+		"binary alone.\n*\n!bin/" + p.goCmd + "\n"
 }
 
 // workspace returns .stend/workspace.yaml of a stend of version.

@@ -29,6 +29,7 @@ const (
 	ignoreFile    = ".stend/.gitignore"
 	composeFile   = ".stend/compose.yml"
 	dockerFile    = ".stend/Dockerfile"
+	dockerIgnore  = dockerFile + ".dockerignore"
 	workspaceFile = ".stend/workspace.yaml"
 )
 
@@ -84,8 +85,6 @@ type project struct {
 
 // genApp is the application .stend/compose.yml adds.
 type genApp struct {
-	// alone is set when the project has no compose files of its own.
-	alone bool
 	// dockerfile is the Dockerfile that copies the binary of build.run;
 	// empty for the Dockerfile of the sources.
 	dockerfile string
@@ -274,8 +273,9 @@ func isDir(p string) bool {
 type rawEnv map[string]map[string]string
 
 // readConfig returns the compose files merged by docker compose, and the
-// environment of their services as written; that is nil when compose
-// cannot give it.
+// environment of their services as written: values that refer to
+// variables are copied as written, so that a secret of .env does not go
+// into the manifest.
 func (p *project) readConfig(ctx context.Context, o Options,
 	files []string) (*compose.Config, rawEnv, error) {
 	c := &compose.Command{
@@ -297,11 +297,13 @@ func (p *project) readConfig(ctx context.Context, o Options,
 	}
 	out, err := c.Output(ctx, "config", "--no-interpolate", "--format", "json")
 	if err != nil {
-		return cfg, nil, nil
+		return nil, nil, fmt.Errorf("read the compose files as written: %w",
+			err)
 	}
 	raw, err := parseRawEnv(out)
 	if err != nil {
-		return cfg, nil, nil
+		return nil, nil, fmt.Errorf("read the compose files as written: "+
+			"docker compose config --no-interpolate: %w", err)
 	}
 	return cfg, raw, nil
 }
@@ -690,7 +692,7 @@ func goCommand(dir string) string {
 // Dockerfile of its sources. alone is set when the project has no compose
 // files of its own.
 func (p *project) generate(alone bool) {
-	p.gen = &genApp{alone: alone}
+	p.gen = &genApp{}
 	p.files = append(p.files, composeFile)
 	p.port = defaultPort
 	p.todo(manifestFile, "app.port", "app.port: the port %s listens on, "+
