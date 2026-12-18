@@ -168,6 +168,39 @@ func TestLoad_Minimal(t *testing.T) {
 	}
 }
 
+func TestOwnOrigin(t *testing.T) {
+	// stend: with every key commented out is null
+	m := load(t, map[string]string{
+		".stend/stend.yaml": "project: orders-api\n" +
+			"app: { service: app, port: 8080 }\n" +
+			"stend:\n  # image: x\n" +
+			"reset: { remigrate: [{ service: app, run: x }] }\n",
+	})
+	file := m.Paths.Manifest()
+	tests := []struct {
+		key  string
+		want Origin
+		ok   bool
+	}{
+		{"app.port", Origin{File: file, Line: 2}, true},
+		{"stend", Origin{File: file, Line: 3}, true},
+		// Origin gives these the origin of stend and of the list
+		{"stend.port", Origin{}, false},
+		{"reset.remigrate[0].run", Origin{}, false},
+		{"reset.remigrate", Origin{File: file, Line: 5}, true},
+		{"dir", Origin{}, false},
+	}
+	for _, tt := range tests {
+		if o, ok := m.OwnOrigin(tt.key); o != tt.want || ok != tt.ok {
+			t.Errorf("OwnOrigin(%s) = %+v, %v; want %+v, %v", tt.key, o, ok,
+				tt.want, tt.ok)
+		}
+	}
+	if o := m.Origin("stend.port"); o != (Origin{File: file, Line: 3}) {
+		t.Errorf("Origin(stend.port) = %+v, want that of stend", o)
+	}
+}
+
 func TestLoad_MergeOrder(t *testing.T) {
 	m := load(t, map[string]string{
 		"../.stend/workspace.yaml": `dir: e2e

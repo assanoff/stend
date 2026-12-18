@@ -70,6 +70,12 @@ type stands struct {
 	// home is stend's home directory, with config.yaml.
 	home   string
 	driver environ.Driver
+	// runner runs the docker commands that are not the driver's, those of
+	// stend check; nil is compose.Exec.
+	runner compose.Runner
+	// version is the version of this binary: a generated sidecar runs its
+	// image unless the manifest names one.
+	version string
 	// build runs build.run of a stand on this machine.
 	build func(ctx context.Context, env *environ.Env) error
 	// cover builds the coverage report of a stand; nil is coverage.Build.
@@ -102,15 +108,16 @@ func newStands() (*stands, error) {
 	if err != nil {
 		return nil, err
 	}
+	v := version.String()
 	return &stands{
 		dir:     dir,
 		environ: startEnviron,
 		home:    home,
-		driver: &compose.Driver{Version: version.String(),
-			Progress: os.Stderr},
-		build:  hostBuild(os.Stderr),
-		stdout: os.Stdout,
-		stderr: os.Stderr,
+		driver:  &compose.Driver{Version: v, Progress: os.Stderr},
+		version: v,
+		build:   hostBuild(os.Stderr),
+		stdout:  os.Stdout,
+		stderr:  os.Stderr,
 	}, nil
 }
 

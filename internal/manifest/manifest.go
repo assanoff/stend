@@ -154,6 +154,15 @@ func (m *Manifest) Origin(key string) Origin {
 	}
 }
 
+// OwnOrigin returns where the value of key itself is written; ok is false
+// when no file writes it. Unlike Origin it does not take the origin of a
+// key above it: with "stend:" and nothing under it, stend.port is not
+// written.
+func (m *Manifest) OwnOrigin(key string) (o Origin, ok bool) {
+	o, ok = m.origins[key]
+	return o, ok
+}
+
 // Path resolves a path of the manifest against the project directory.
 func (m *Manifest) Path(p string) string {
 	if filepath.IsAbs(p) {

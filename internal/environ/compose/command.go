@@ -339,19 +339,33 @@ func (c *Command) Version(ctx context.Context) (string, error) {
 // (amd64, arm64): the stand runs there, and with it the binaries a build on
 // this machine writes for it. It needs a running Docker daemon.
 func (c *Command) ServerArch(ctx context.Context) (string, error) {
+	return c.server(ctx, "Arch", "architecture")
+}
+
+// ServerVersion returns the version of the Docker server. It needs a
+// running Docker daemon: without one the error tells why docker could not
+// reach it.
+func (c *Command) ServerVersion(ctx context.Context) (string, error) {
+	return c.server(ctx, "Version", "version")
+}
+
+// server returns field of the server part of `docker version`; what names
+// it in errors.
+func (c *Command) server(ctx context.Context, field,
+	what string) (string, error) {
 	var out bytes.Buffer
 	err := c.run(ctx, "docker version",
-		[]string{"version", "--format", "{{.Server.Arch}}"},
+		[]string{"version", "--format", "{{.Server." + field + "}}"},
 		environ.Stdio{Stdout: &out})
 	if err != nil {
 		return "", err
 	}
-	arch := strings.TrimSpace(out.String())
-	if arch == "" {
-		return "", errors.New("docker version: the Docker server did not " +
-			"name its architecture")
+	v := strings.TrimSpace(out.String())
+	if v == "" {
+		return "", fmt.Errorf("docker version: the Docker server did not "+
+			"name its %s", what)
 	}
-	return arch, nil
+	return v, nil
 }
 
 // parseVersion reads the major and minor numbers of a version: 2.24.6,

@@ -622,6 +622,29 @@ func TestServerArch(t *testing.T) {
 	}
 }
 
+func TestServerVersion(t *testing.T) {
+	r := &recorder{reply: reply{stdout: "29.10.1\n"}}
+	c, err := New(stand("/project"), r.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ServerVersion(context.Background())
+	if err != nil || got != "29.10.1" {
+		t.Errorf("ServerVersion = %q, %v; want 29.10.1", got, err)
+	}
+	want := []string{"version", "--format", "{{.Server.Version}}"}
+	if !slices.Equal(r.cmds[0].Args, want) {
+		t.Errorf("args %q, want %q", r.cmds[0].Args, want)
+	}
+
+	r.reply = reply{stdout: " \n"}
+	_, err = c.ServerVersion(context.Background())
+	want0 := "docker version: the Docker server did not name its version"
+	if err == nil || err.Error() != want0 {
+		t.Errorf("err = %v, want %s", err, want0)
+	}
+}
+
 func TestExec(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code, err := Exec(context.Background(), Cmd{

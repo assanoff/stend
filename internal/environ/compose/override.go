@@ -47,10 +47,8 @@ const (
 // their directories, the driver does before it starts the stand.
 func Override(env *environ.Env, cfg *Config) ([]byte, error) {
 	m := env.Manifest
-	if _, ok := cfg.Services[m.App.Service]; !ok {
-		return nil, fmt.Errorf("app.service: the compose files have no "+
-			"service %q, only %s", m.App.Service,
-			strings.Join(slices.Sorted(maps.Keys(cfg.Services)), ", "))
+	if err := hasService(m, cfg, "app.service", m.App.Service); err != nil {
+		return nil, err
 	}
 	project := env.ID()
 

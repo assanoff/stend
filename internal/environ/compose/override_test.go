@@ -207,8 +207,8 @@ func TestOverride_NoApplication(t *testing.T) {
 	env := overrideStand("")
 	env.Manifest.App.Service = "api"
 	_, err := Override(env, readConfig(t, "default.json"))
-	want := `app.service: the compose files have no service "api", only ` +
-		`app, cache, postgres, rabbitmq, stend, worker`
+	want := `.stend/stend.yaml: app.service: the compose files have no ` +
+		`service "api", only app, cache, postgres, rabbitmq, stend, worker`
 	if err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %s", err, want)
 	}

@@ -31,6 +31,8 @@ type Opts struct {
 	Coverage coverageCommand `command:"coverage" description:"service code coverage from e2e tests: report|open"`
 	Version  versionCommand  `command:"version"  description:"print the version"`
 	Init     initCommand     `command:"init"     description:"write .stend/ of the project here: the manifest of its stand, found out from its compose files, and a smoke test when it has no tests"`
+	Check    checkCommand    `command:"check"    description:"check the project (.stend/stend.yaml): its manifest, Docker and compose, the sources and the services the manifest names; prints every problem"`
+	Config   configCommand   `command:"config"   description:"print the values of the manifest of the project, each with the file and line it comes from; secrets hidden"`
 	Up       upCommand       `command:"up"       description:"build and start the stand of the project (.stend/stend.yaml), wait for its health and print its addresses"`
 	Down     downCommand     `command:"down"     description:"stop and remove the stand of the project"`
 	PS       psCommand       `command:"ps"       description:"list the stands of the project with their addresses; in a workspace root, of all its projects"`
