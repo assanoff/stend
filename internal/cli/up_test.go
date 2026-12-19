@@ -17,6 +17,7 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
 	"github.com/assanoff/stend/internal/version"
 )
 
@@ -126,10 +127,10 @@ func testStands(t *testing.T, dir string, d *fakeDriver) (s *stands,
 	t.Helper()
 	out, errOut = &bytes.Buffer{}, &bytes.Buffer{}
 	s = &stands{
-		dir:     dir,
-		environ: []string{"PATH=/usr/bin"},
-		home:    t.TempDir(),
-		driver:  d,
+		Loader: stand.Loader{Environ: []string{"PATH=/usr/bin"},
+			Home: t.TempDir()},
+		dir:    dir,
+		driver: d,
 		build: func(_ context.Context, env *environ.Env) error {
 			return d.record("build", env)
 		},
@@ -181,7 +182,7 @@ vars:
 		"stend-orders-api_b": upServices}}
 	// started in a subdirectory of the project
 	s, out, errOut := testStands(t, filepath.Join(root, "e2e", "tests"), d)
-	s.environ = []string{"PATH=/usr/bin", "HOST=gateway"}
+	s.Environ = []string{"PATH=/usr/bin", "HOST=gateway"}
 
 	cmd := &upCommand{Name: "b", FixedPorts: true}
 	if err := cmd.run(context.Background(), s); err != nil {
@@ -205,7 +206,7 @@ vars:
 	case !env.FixedPorts || !env.Cover:
 		t.Errorf("FixedPorts %v, Cover %v; want both", env.FixedPorts,
 			env.Cover)
-	case !slices.Equal(env.Environ, s.environ):
+	case !slices.Equal(env.Environ, s.Environ):
 		t.Errorf("Environ = %q, want the environment stend started with",
 			env.Environ)
 	case env.Vars == nil:
@@ -368,7 +369,7 @@ func TestUp_Source(t *testing.T) {
 		writeProject(t, root, map[string]string{".stend/stend.yaml": minimal})
 		d := &fakeDriver{}
 		s, _, _ := testStands(t, root, d)
-		writeProject(t, s.home, map[string]string{
+		writeProject(t, s.Home, map[string]string{
 			"config.yaml": "sources: { orders-api: " + src + " }\n"})
 		if err := (&upCommand{}).run(context.Background(), s); err != nil {
 			t.Fatal(err)
@@ -994,8 +995,8 @@ func TestNewStands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.dir != dir || s.home != home {
-		t.Errorf("dir %s, home %s; want %s, %s", s.dir, s.home, dir, home)
+	if s.dir != dir || s.Home != home {
+		t.Errorf("dir %s, home %s; want %s, %s", s.dir, s.Home, dir, home)
 	}
 	d, ok := s.driver.(*compose.Driver)
 	if !ok || d.Version != version.String() || d.Progress != os.Stderr {
@@ -1066,26 +1067,6 @@ func TestHostBuild(t *testing.T) {
 	err := hostBuild(&progress, fail)(context.Background(), env)
 	if err == nil || !strings.Contains(err.Error(), "GOARCH") {
 		t.Errorf("err = %v, want one about GOARCH", err)
-	}
-}
-
-func TestLookup(t *testing.T) {
-	t.Setenv("STEND_TEST_LOOKUP", "process")
-	s := &stands{}
-	if v, ok := s.lookup("STEND_TEST_LOOKUP"); !ok || v != "process" {
-		t.Errorf("lookup without an environment = %q, %v; want the "+
-			"process's", v, ok)
-	}
-	s.environ = []string{"A=1", "B=x=y", "A=2", "BAD"}
-	for name, want := range map[string]string{"A": "1", "B": "x=y"} {
-		if v, ok := s.lookup(name); !ok || v != want {
-			t.Errorf("lookup(%s) = %q, %v; want %q", name, v, ok, want)
-		}
-	}
-	for _, name := range []string{"STEND_TEST_LOOKUP", "BAD", "C"} {
-		if v, ok := s.lookup(name); ok {
-			t.Errorf("lookup(%s) = %q, want unset", name, v)
-		}
 	}
 }
 

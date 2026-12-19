@@ -19,6 +19,7 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
 )
 
 // stateIgnore is the .gitignore of .stend/state/: nothing there belongs in
@@ -73,10 +74,10 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	env := s.env(m, vars, c.Name)
+	env := s.Env(m, vars, c.Name)
 	env.FixedPorts = c.FixedPorts
 	env.Cover = env.Cover && !c.NoCover
-	if env.Source, err = s.source(m, c.Source); err != nil {
+	if env.Source, err = s.Source(m, c.Source); err != nil {
 		return err
 	}
 	if env.Source != "" {
@@ -103,7 +104,8 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 }
 
 // run stops and removes the stand; with -v also its volumes and its state
-// directory. A stand that is not here is not an error.
+// directory. A stand that is not here is not an error. The hold of a stand
+// it removes ends (see stands.release).
 func (c *downCommand) run(ctx context.Context, s *stands) error {
 	env, err := s.find(c.Name)
 	if err != nil {
@@ -122,6 +124,7 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 	}
 	if !c.Volumes {
 		fmt.Fprintf(s.stdout, "%s is down\n", env.ID())
+		s.release(ctx, env.ID())
 		return nil
 	}
 	if err := os.RemoveAll(env.StateDir()); err != nil {
@@ -134,6 +137,7 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 	}
 	fmt.Fprintf(s.stdout, "%s is down, its volumes and state removed\n",
 		env.ID())
+	s.release(ctx, env.ID())
 	return nil
 }
 
@@ -142,7 +146,7 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 func (c *psCommand) run(ctx context.Context, s *stands) error {
 	paths, err := manifest.Find(s.dir)
 	if err == nil {
-		m, vars, err := s.load(paths)
+		m, vars, err := s.Load(paths)
 		if err != nil {
 			return err
 		}
@@ -191,7 +195,7 @@ func (s *stands) psProject(ctx context.Context, root,
 	if err != nil {
 		return 0, err
 	}
-	m, vars, err := s.load(paths)
+	m, vars, err := s.Load(paths)
 	if err != nil {
 		return 0, err
 	}
@@ -212,9 +216,9 @@ func (s *stands) ps(ctx context.Context, m *manifest.Manifest,
 	var errs []error
 	n := 0
 	for _, name := range names {
-		env := s.env(m, vars, name)
+		env := s.Env(m, vars, name)
 		// ps builds nothing: sources that cannot be found are left out
-		if _, err := s.started(env); err != nil {
+		if _, err := s.Started(env); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", env.ID(), err))
 			continue
 		}
@@ -307,7 +311,7 @@ func printStand(w io.Writer, head string, m *manifest.Manifest,
 func describe(m *manifest.Manifest, services []environ.Service) []row {
 	var ui, app, rest []row
 	for _, sv := range services {
-		state := serviceState(sv)
+		state := stand.ServiceState(sv)
 		shown := false
 		var ports []string
 		for _, p := range sv.Ports {
@@ -332,21 +336,6 @@ func describe(m *manifest.Manifest, services []environ.Service) []row {
 		}
 	}
 	return slices.Concat(ui, app, rest)
-}
-
-// serviceState returns the state of a service that does not simply run:
-// "exited (2)", "unhealthy", "created"; "" for a running service that is
-// healthy or has no health check.
-func serviceState(sv environ.Service) string {
-	switch {
-	case sv.State == "exited":
-		return fmt.Sprintf("exited (%d)", sv.ExitCode)
-	case sv.State != "running":
-		return sv.State
-	case sv.Health != "" && sv.Health != "healthy":
-		return sv.Health
-	}
-	return ""
 }
 
 // portText shows a published port: 127.0.0.1:49155 (5432), and

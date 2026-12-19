@@ -54,7 +54,7 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 		opts.Mode = hurl.ModeReport
 	}
 
-	var st stand = makeStand{stdout: t.stdout, stderr: t.stderr}
+	var st testedStand = makeStand{stdout: t.stdout, stderr: t.stderr}
 	if t.env != nil {
 		ms, err := t.openStand(ctx)
 		if err != nil {

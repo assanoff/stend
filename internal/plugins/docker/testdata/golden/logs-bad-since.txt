@@ -1,0 +1,4 @@
+HTTP 400 Bad Request
+Content-Type: application/json
+
+{"error":"since \"yesterday\" is not an RFC 3339 time, a Unix time or a duration"}

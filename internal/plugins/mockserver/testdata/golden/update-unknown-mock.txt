@@ -1,0 +1,4 @@
+HTTP 404 Not Found
+Content-Type: application/json
+
+{"message":"mock not found"}

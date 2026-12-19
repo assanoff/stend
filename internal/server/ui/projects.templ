@@ -1,0 +1,102 @@
+package ui
+
+import (
+	"strconv"
+
+	"github.com/assanoff/stend/internal/ui/shell"
+)
+
+// ProjectsPage is the projects page: the projects of the history with
+// their latest runs, and the form that adds one by its directory.
+templ ProjectsPage(v ProjectsView) {
+	@shell.LayoutWith(Nav(), "Projects", SlugProjects) {
+		<div class="page-header">
+			<div>
+				<h1>Projects</h1>
+				<p class="page-description">The projects of the history. stend suite records the project it runs in; add one here to see it before its first run.</p>
+			</div>
+		</div>
+		@Projects(v)
+	}
+}
+
+// Projects is the part of the projects page that the form that adds a
+// project swaps: the form, what it did and the list. The form posts to
+// /projects and takes #projects of the page it gets back.
+templ Projects(v ProjectsView) {
+	<section id="projects">
+		<form
+			class="card project-add"
+			method="post"
+			action="/projects"
+			hx-post="/projects"
+			hx-target="#projects"
+			hx-select="#projects"
+			hx-swap="outerHTML"
+		>
+			<label class="form-label" for="project-dir">Add a project by its directory</label>
+			<div class="project-add-row">
+				<input id="project-dir" name="dir" type="text" class="form-input code" placeholder="/home/me/src/orders" value={ v.Dir } required spellcheck="false" autocomplete="off"/>
+				<button type="submit" class="btn btn-primary">
+					@shell.Icon("plus", false, "")
+					Add
+				</button>
+			</div>
+			<p class="project-add-hint">An absolute path: the directory of <span class="code">.stend/stend.yaml</span> or one below it. A directory without one is recorded under its name, and the agent cannot run it.</p>
+		</form>
+		if v.Error != "" {
+			<div class="alert alert-error" role="alert">{ v.Error }</div>
+		}
+		if v.Added != "" {
+			<div class="alert alert-success" role="status">{ v.Added }</div>
+		}
+		if len(v.Projects) == 0 {
+			<div class="empty-state">
+				<p class="empty-state-text">No projects yet: stend suite records the project it runs in, or add one above.</p>
+			</div>
+		} else {
+			<table class="table projects-table">
+				<thead>
+					<tr>
+						<th>Project</th>
+						<th>Directory</th>
+						<th>Last run</th>
+					</tr>
+				</thead>
+				<tbody id="projects-rows">
+					for _, p := range v.Projects {
+						@projectRow(p)
+					}
+				</tbody>
+			</table>
+		}
+	</section>
+}
+
+// projectRow is the row of the project p: its name, which opens its runs,
+// its directory and its latest run.
+templ projectRow(p ProjectRow) {
+	<tr class="project-row">
+		<td class="project-name">
+			<a href={ runsURL(p.Name) }>{ p.Name }</a>
+			if !p.Manifest {
+				<span class="tag tag-gray" title="No .stend/stend.yaml: stend suite records its runs, the agent cannot run it">no manifest</span>
+			}
+		</td>
+		<td class="project-dir">{ p.Dir }</td>
+		<td class="project-last">
+			if p.Last.ID == "" {
+				<span class="text-muted">no runs</span>
+			} else {
+				<a class="run-id" href={ runURL(p.Last.ID) }>{ p.Last.ID }</a>
+				@templ.Raw(p.Last.StatusHTML)
+				if p.Last.Started {
+					<span class="run-counts"><b>{ strconv.Itoa(p.Last.Passed) }</b> passed, <b>{ strconv.Itoa(p.Last.Failed) }</b> failed</span>
+				}
+				<span class="run-times">
+					@templ.Raw(p.Last.WhenHTML)
+				</span>
+			}
+		</td>
+	</tr>
+}

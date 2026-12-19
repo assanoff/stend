@@ -1,0 +1,4 @@
+HTTP 400 Bad Request
+Content-Type: application/json
+
+{"message":"jsontext: unexpected EOF after offset 1"}

@@ -1,0 +1,4 @@
+HTTP 400 Bad Request
+Content-Type: application/json
+
+{"error":"exchange and routing_key must be provided"}

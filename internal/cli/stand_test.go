@@ -303,7 +303,7 @@ func (tb *testbed) open(t *testing.T, name string) {
 // makeBed returns the testbed of the project in root without a manifest:
 // make and hurl are fakes that log to ev, the stend is srv.
 func makeBed(t *testing.T, root string, ev *events, srv *sidecar) *testbed {
-	t.Setenv(manifestVar, "")
+	t.Setenv(manifest.ManifestVar, "")
 	fakeTools(t, ev)
 	t.Chdir(root)
 	return &testbed{url: srv.URL}
@@ -314,7 +314,7 @@ func makeBed(t *testing.T, root string, ev *events, srv *sidecar) *testbed {
 // to ev. --url names no stend: the stand's own one has to be used.
 func manifestBed(t *testing.T, root string, ev *events,
 	srv *sidecar) *testbed {
-	t.Setenv(manifestVar, "")
+	t.Setenv(manifest.ManifestVar, "")
 	if !hurl.FileExists(filepath.Join(root, ".stend", "stend.yaml")) {
 		writeProject(t, root,
 			map[string]string{".stend/stend.yaml": standManifest})
@@ -1347,7 +1347,7 @@ func TestFindTarget(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(manifestVar, tt.manifestVar)
+			t.Setenv(manifest.ManifestVar, tt.manifestVar)
 			t.Chdir(tt.dir)
 			d := &fakeDriver{}
 			s, _, _ := testStands(t, tt.dir, d)
@@ -1411,7 +1411,7 @@ func TestFindTarget_Untrusted(t *testing.T) {
 		return manifest.Paths{}, untrusted
 	}
 
-	t.Setenv(manifestVar, "")
+	t.Setenv(manifest.ManifestVar, "")
 	_, err := findTarget("", noStands(t))
 	if !errors.Is(err, manifest.ErrUntrusted) {
 		t.Fatalf("err = %v, want ErrUntrusted", err)
@@ -1422,7 +1422,7 @@ func TestFindTarget_Untrusted(t *testing.T) {
 		t.Errorf("err = %q, want %q", err, want)
 	}
 
-	t.Setenv(manifestVar, "0")
+	t.Setenv(manifest.ManifestVar, "0")
 	calls = 0
 	tg, err := findTarget("", noStands(t))
 	if err != nil {
@@ -1518,7 +1518,7 @@ func TestCoverageReportOptions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(manifestVar, "")
+			t.Setenv(manifest.ManifestVar, "")
 			t.Chdir(tt.dir)
 			s, _, _ := testStands(t, tt.dir, &fakeDriver{})
 			tg, err := findTarget(tt.cmd.Name, func() (*stands, error) {
@@ -1574,7 +1574,7 @@ func TestWriteCoverage(t *testing.T) {
 // manifest in the report directory of the stand.
 func TestReportOpen(t *testing.T) {
 	t.Setenv("STEND_HOME", t.TempDir())
-	t.Setenv(manifestVar, "")
+	t.Setenv(manifest.ManifestVar, "")
 	project := t.TempDir()
 	writeProject(t, project, map[string]string{".stend/stend.yaml": minimal})
 	plain := t.TempDir()
@@ -1602,7 +1602,7 @@ func TestReportOpen(t *testing.T) {
 // not a file:// URL, which xdg-open would cut at # and ?.
 func TestOpenInBrowser(t *testing.T) {
 	t.Setenv("STEND_HOME", t.TempDir())
-	t.Setenv(manifestVar, "")
+	t.Setenv(manifest.ManifestVar, "")
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	dir := filepath.Join(t.TempDir(), "run #1 ?a=b %s 100%")
@@ -1656,10 +1656,11 @@ func TestManifestOff(t *testing.T) {
 		{value: "off", err: true},
 	}
 	for _, tt := range tests {
-		t.Setenv(manifestVar, tt.value)
+		t.Setenv(manifest.ManifestVar, tt.value)
 		off, err := manifestOff()
 		if off != tt.off || (err != nil) != tt.err {
-			t.Errorf("%s=%q: off %v, err %v", manifestVar, tt.value, off, err)
+			t.Errorf("%s=%q: off %v, err %v", manifest.ManifestVar, tt.value,
+				off, err)
 		}
 	}
 }

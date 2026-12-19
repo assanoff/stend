@@ -1,0 +1,391 @@
+package cli
+
+// stend runs: the runs of the history of this machine (internal/history),
+// which every stend suite records: list them, or show one.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+	"unicode/utf8"
+
+	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/hurl"
+	"github.com/assanoff/stend/internal/manifest"
+)
+
+// runsCommand is `stend runs`.
+type runsCommand struct {
+	List runsListCmd `command:"list" description:"list the runs of the history, newest first: id, project and copy of the stand, status, passed and failed files, start and duration"`
+	Show runsShowCmd `command:"show" description:"show a run of the history: its inputs, its results by suite, failed first, and the paths of its report, coverage report and log"`
+}
+
+// runsListCmd is `stend runs list`.
+type runsListCmd struct {
+	Project string `long:"project" value-name:"NAME" description:"only the runs of the project NAME"`
+	Limit   int    `long:"limit" value-name:"N" default:"20" description:"the newest N runs"`
+	All     bool   `long:"all" description:"every run, not only the newest --limit"`
+}
+
+func (c *runsListCmd) Execute(args []string) error {
+	if err := noMore("runs list", args); err != nil {
+		return err
+	}
+	if c.Limit < 1 && !c.All {
+		return fmt.Errorf("--limit %d: want 1 or more, or --all for every "+
+			"run", c.Limit)
+	}
+	return withHistory(func(ctx context.Context, s *history.Store) error {
+		return c.run(ctx, s, os.Stdout, time.Now())
+	})
+}
+
+// runsShowCmd is `stend runs show`.
+type runsShowCmd struct {
+	Args struct {
+		ID string `positional-arg-name:"id" required:"yes" description:"the id of the run, or its start when no other run starts so"`
+	} `positional-args:"yes" required:"yes"`
+}
+
+func (c *runsShowCmd) Execute(args []string) error {
+	if err := noMore("runs show", args); err != nil {
+		return err
+	}
+	return withHistory(func(ctx context.Context, s *history.Store) error {
+		return c.run(ctx, s, os.Stdout, time.Now())
+	})
+}
+
+// withHistory runs fn with the history of stend's home, once the runs
+// whose process went away are marked interrupted: they show as they are.
+func withHistory(fn func(context.Context, *history.Store) error) (err error) {
+	ctx, stop := signalContext()
+	defer stop()
+	home, err := manifest.Home()
+	if err != nil {
+		return err
+	}
+	s, err := history.Open(ctx, home)
+	if err != nil {
+		return fmt.Errorf("history: %w", err)
+	}
+	defer func() { err = errors.Join(err, s.Close()) }()
+	if _, err := s.InterruptStale(ctx); err != nil {
+		return err
+	}
+	return fn(ctx, s)
+}
+
+const (
+	// listWidth is the width of a terminal that the lines of runs list
+	// fit.
+	listWidth = 80
+	// listFit is the column of runs list that is cut to fit listWidth:
+	// PROJECT.
+	listFit = 1
+)
+
+// run prints the runs the command selects as a table, newest first; now,
+// in the location the times are shown in, is the end of the running runs.
+func (c *runsListCmd) run(ctx context.Context, s *history.Store,
+	w io.Writer, now time.Time) error {
+	f := history.RunFilter{Project: c.Project, Limit: c.Limit}
+	if c.All {
+		f.Limit = 0
+	}
+	runs, err := s.Runs(ctx, f)
+	if err != nil {
+		return err
+	}
+	if len(runs) == 0 {
+		if c.Project != "" {
+			fmt.Fprintf(w, "no runs of the project %s\n", c.Project)
+			return nil
+		}
+		fmt.Fprintln(w, "no runs")
+		return nil
+	}
+	holds, err := s.Holds(ctx)
+	if err != nil {
+		return err
+	}
+	rows := [][]string{
+		{"ID", "PROJECT", "STATUS", "PASS", "FAIL", "STARTED", "TIME"},
+	}
+	for _, r := range runs {
+		rows = append(rows, listRow(r, holds[r.Stand], now))
+	}
+	printTable(w, rows)
+	return nil
+}
+
+// listRow returns the cells of the run r in runs list, at now: its stand
+// has the hold hold. A run that has not started ends with its state.
+func listRow(r history.Run, hold history.Hold, now time.Time) []string {
+	state := r.Label(hold, now, func(t time.Time) string {
+		return shortTime(t, now)
+	})
+	project := r.Project
+	if r.Name != "" {
+		project += "/" + r.Name
+	}
+	row := []string{r.ID, project, state}
+	if r.StartedAt.IsZero() {
+		return row
+	}
+	return append(row, strconv.Itoa(r.Passed), strconv.Itoa(r.Failed),
+		shortTime(r.StartedAt, now),
+		history.FormatDuration(runTime(r, now)))
+}
+
+// runTime returns how long the run r ran, or has run by now.
+func runTime(r history.Run, now time.Time) time.Duration {
+	end := r.FinishedAt
+	if end.IsZero() {
+		end = now
+	}
+	return end.Sub(r.StartedAt)
+}
+
+// shortTime returns t as runs list shows it: Dec 19 10:23, in the
+// location of now.
+func shortTime(t, now time.Time) string {
+	return t.In(now.Location()).Format(history.ShortTime)
+}
+
+// longTime returns t as runs show shows it: 2026-12-19 10:23:05, in the
+// location of now.
+func longTime(t, now time.Time) string {
+	return t.In(now.Location()).Format(time.DateTime)
+}
+
+// printTable prints the rows of runs list to w in columns two spaces
+// apart, each as wide as its widest cell. A row may have fewer cells than
+// the others, a run that has not started: its last cell then runs on over
+// the columns after it and widens none. When a line would be wider than
+// listWidth, the cells of the column listFit are cut, down to the width of
+// its first cell, the head.
+func printTable(w io.Writer, rows [][]string) {
+	n := 0
+	for _, r := range rows {
+		n = max(n, len(r))
+	}
+	widths := make([]int, n)
+	for _, r := range rows {
+		for i, c := range r {
+			if i < len(r)-1 || len(r) == n {
+				widths[i] = max(widths[i], cellWidth(c))
+			}
+		}
+	}
+	over := 0
+	for _, r := range rows {
+		line := cellWidth(r[len(r)-1])
+		for i := range len(r) - 1 {
+			line += widths[i] + 2
+		}
+		over = max(over, line-listWidth)
+	}
+	widths[listFit] = max(widths[listFit]-over, cellWidth(rows[0][listFit]))
+	for _, r := range rows {
+		var b strings.Builder
+		for i, c := range r {
+			if i == len(r)-1 && len(r) < n {
+				b.WriteString(c)
+				break
+			}
+			if i == listFit {
+				c = cut(c, widths[i])
+			}
+			b.WriteString(c)
+			b.WriteString(strings.Repeat(" ", widths[i]-cellWidth(c)+2))
+		}
+		fmt.Fprintln(w, strings.TrimRight(b.String(), " "))
+	}
+}
+
+// cellWidth returns the width of the cell c in a terminal: a column per
+// character.
+func cellWidth(c string) int {
+	return utf8.RuneCountInString(c)
+}
+
+// cut returns c cut to n characters, its end marked by an ellipsis.
+func cut(c string, n int) string {
+	if cellWidth(c) <= n {
+		return c
+	}
+	return string([]rune(c)[:n-1]) + "…"
+}
+
+// run prints the run the command names: its inputs and state, its results
+// by suite and the paths of its files; now, in the location the times are
+// shown in, is the end of a running run.
+func (c *runsShowCmd) run(ctx context.Context, s *history.Store,
+	w io.Writer, now time.Time) error {
+	id, err := s.RunID(ctx, c.Args.ID)
+	if err != nil {
+		return err
+	}
+	r, err := s.Run(ctx, id)
+	if err != nil {
+		return err
+	}
+	hold, _, err := s.Held(ctx, r.Stand, now)
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, f := range runFields(r, hold, now) {
+		fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintln(w)
+	if err := printResults(w, r.Results); err != nil {
+		return err
+	}
+	fmt.Fprintln(w)
+	return printRunFiles(w, r, s.RunDir(r.ID))
+}
+
+// runFields returns the inputs of the run r and its state at now, as runs
+// show prints them; hold is the hold of its stand at now.
+func runFields(r history.Run, hold history.Hold, now time.Time) []row {
+	stand := "none: tested without .stend/stend.yaml"
+	if r.Stand != "" {
+		stand = r.Stand
+	}
+	if r.Name != "" {
+		stand += " (the copy " + r.Name + ")"
+	}
+	rev := "unknown: not in git"
+	if r.Revision != "" {
+		rev = r.Revision
+	}
+	if r.Dirty {
+		rev += " (uncommitted changes)"
+	}
+	f := []row{
+		{"run", r.ID},
+		{"project", r.Project},
+		{"directory", r.Dir},
+		{"stand", stand},
+		{"trigger", string(r.Trigger)},
+	}
+	if r.RerunOf != "" {
+		f = append(f, row{"rerun of", r.RerunOf})
+	}
+	f = append(f, row{"revision", rev}, row{"stend", r.StendVersion},
+		row{"status", runStatusText(r, hold, now)})
+	if !r.StartedAt.IsZero() {
+		f = append(f, row{"files", fmt.Sprintf("%d passed, %d failed of %d",
+			r.Passed, r.Failed, r.Total)})
+	}
+	f = append(f, row{"created", longTime(r.CreatedAt, now)})
+	if !r.StartedAt.IsZero() {
+		f = append(f, row{"started", longTime(r.StartedAt, now)})
+	}
+	if !r.FinishedAt.IsZero() {
+		f = append(f, row{"finished", longTime(r.FinishedAt, now)})
+	}
+	if !r.StartedAt.IsZero() {
+		f = append(f, row{"duration",
+			history.FormatDuration(runTime(r, now))})
+	}
+	if r.Error != "" {
+		f = append(f, row{"error", r.Error})
+	}
+	return f
+}
+
+// runStatusText returns the state of the run r at now as runs show prints
+// it; hold is the hold of its stand at now.
+func runStatusText(r history.Run, hold history.Hold, now time.Time) string {
+	switch {
+	case r.Waiting(hold, now):
+		return fmt.Sprintf("queued, waiting: the stand is held until %s "+
+			"by %s", longTime(hold.Until, now), hold.Holder())
+	case r.Canceling():
+		return fmt.Sprintf("running (pid %d), cancel requested", r.PID)
+	case r.Status == history.Running:
+		return fmt.Sprintf("running (pid %d)", r.PID)
+	}
+	return string(r.Status)
+}
+
+// printResults prints the results of a run by suite, in the order the
+// suites ran, failed first in each suite; the results of a suite with a
+// matrix carry their variants.
+func printResults(w io.Writer, results []history.Result) error {
+	if len(results) == 0 {
+		fmt.Fprintln(w, "no results")
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, suite := range history.GroupResults(results, history.SuiteOf) {
+		list := suite.Results
+		history.FailedFirst(list, func(r history.Result) bool {
+			return !r.OK
+		})
+		matrix := slices.ContainsFunc(list, func(r history.Result) bool {
+			return r.Variant != ""
+		})
+		fmt.Fprintln(tw, suite.Name)
+		for _, res := range list {
+			mark := "ok"
+			if !res.OK {
+				mark = "FAIL"
+			}
+			_, file := history.SuiteFile(res.File)
+			switch {
+			case res.Variant != "":
+				file += "\t[" + res.Variant + "]"
+			case matrix:
+				file += "\t"
+			}
+			fmt.Fprintf(tw, "  %s\t%s\t%d/%d asserts\t%d ms\n", mark, file,
+				res.AssertsOK, res.Asserts, res.TimeMS)
+		}
+	}
+	return tw.Flush()
+}
+
+// printRunFiles prints the paths of the files of the run r that its
+// directory dir holds: the report, the coverage report and the log.
+func printRunFiles(w io.Writer, r history.Run, dir string) error {
+	report := filepath.Join(dir, history.ReportDir, history.IndexFile)
+	coverage := filepath.Join(dir, history.CoverageDir, history.IndexFile)
+	log := filepath.Join(dir, history.LogFile)
+	kept := history.RunFiles{Report: hurl.FileExists(report),
+		Coverage: hurl.FileExists(coverage), Log: hurl.FileExists(log)}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, f := range []struct {
+		kept bool
+		row
+	}{
+		{kept.Report, row{"report", report}},
+		{kept.Coverage, row{"coverage", coverage}},
+		{kept.Log, row{"log", log}},
+	} {
+		if f.kept {
+			fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
+		}
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if note := kept.Note(r); note != "" {
+		fmt.Fprintln(w, note)
+	}
+	return nil
+}

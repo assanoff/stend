@@ -1,15 +1,21 @@
 package shell
 
-// Navbar is the shared top navbar: the logo mark + name, the module links from
-// DefaultNav (active marks the current module by Slug) and the theme toggle.
+// Navbar is the top navbar of the sidecar: NavbarWith the module links of
+// DefaultNav.
 templ Navbar(active string) {
+	@NavbarWith(DefaultNav(), active)
+}
+
+// NavbarWith is the shared top navbar: the logo mark + name, the links of nav
+// (active marks the current one by Slug) and the theme toggle.
+templ NavbarWith(nav []NavItem, active string) {
 	<nav class="navbar">
 		<a class="navbar-brand" href="/" title="stend">
 			@Logo()
 			<span class="navbar-title">stend</span>
 		</a>
 		<div class="navbar-menu">
-			for _, it := range DefaultNav() {
+			for _, it := range nav {
 				<a href={ templ.SafeURL(it.Href) } class={ NavLinkClass(it.Slug == active) } { BoostAttrs(it)... }>{ it.Label }</a>
 			}
 		</div>

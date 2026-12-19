@@ -16,10 +16,26 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// The variables of the environment that change where stend keeps its own
+// files and what the commands that test a project do. The agent hands its
+// children exactly these.
+const (
+	// HomeVar is the directory of stend's own files, in place of ~/.stend.
+	HomeVar = "STEND_HOME"
+	// ManifestVar turns the manifest off for the commands that test a
+	// project: with STEND_MANIFEST=0 they test it as a project without
+	// one, to compare both ways during a migration.
+	ManifestVar = "STEND_MANIFEST"
+	// HistoryVar turns the history off: with STEND_HISTORY=0 stend suite
+	// records nothing, as a CI job without a server should, whose history
+	// would go with it.
+	HistoryVar = "STEND_HISTORY"
+)
+
 // Home returns the directory of stend's own files: $STEND_HOME, else
 // ~/.stend.
 func Home() (string, error) {
-	if h := os.Getenv("STEND_HOME"); h != "" {
+	if h := os.Getenv(HomeVar); h != "" {
 		return filepath.Abs(h)
 	}
 	home, err := os.UserHomeDir()

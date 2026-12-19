@@ -21,9 +21,9 @@ import (
 type Opts struct {
 	Dir string `short:"C" value-name:"DIR" description:"run as if stend was started in DIR: the project, ./.env and relative paths are looked up there"`
 
-	Serve    ServeCommand    `command:"serve"    description:"start the server (mock engine + querier + publisher/consumer + websocket + admin API)"`
+	Serve    ServeCommand    `command:"serve"    description:"start stend in a stand, its sidecar (mock engine + querier + publisher/consumer + websocket + admin API)"`
 	Run      runCommand      `command:"run"      description:"run a .hurl file or directory"`
-	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, and --url is ignored."`
+	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, --url is ignored, and a stand on which another recorded run is running is refused. Every run is recorded in the history of this machine (~/.stend/, or STEND_HOME), which stend runs and stend server show; STEND_HISTORY=0 turns that off."`
 	Mocks    mocksCommand    `command:"mocks"    description:"manage mocks: load|list|reset"`
 	DB       dbCommand       `command:"db"       description:"querier from the CLI: query|truncate|exec|insert|update"`
 	Publish  publishCommand  `command:"publish"  description:"publish a message to the broker"`
@@ -41,6 +41,12 @@ type Opts struct {
 	Exec     execCommand     `command:"exec"     description:"run a command in a service of the stand of the project, stend exec SERVICE -- CMD [ARG...], and exit with its exit code"`
 	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
 	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
+	Runs     runsCommand     `command:"runs"     description:"the runs of the history of this machine, which every stend suite records: list|show"`
+	Rerun    rerunCommand    `command:"rerun"    description:"queue a run that repeats a run of the history on the same project, directory and stand, for the agent of stend server --agent; prints the id of the new run"`
+	Cancel   cancelCommand   `command:"cancel"   description:"cancel a run of the history: a queued run at once, a run of the agent by asking the agent to stop it; a run of stend suite in a terminal stops with Ctrl-C there"`
+	Env      envCommand      `command:"env"      description:"the stands of the history, which the agent runs the queued runs on: hold"`
+	Project  projectCommand  `command:"project"  description:"the projects of the history, which the pages of stend server show: add|list|rm"`
+	Server   serverCommand   `command:"server"   description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/, and with --agent runs the queued runs; it listens on a loopback address only and has no authentication"`
 }
 
 // startEnviron is the environment stend was started with, before it loaded

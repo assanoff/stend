@@ -1,0 +1,4 @@
+HTTP 404 Not Found
+Content-Type: text/html; charset=UTF-8
+
+<div class="alert alert-error">Mock not found</div>

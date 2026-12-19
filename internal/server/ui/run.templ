@@ -1,0 +1,60 @@
+package ui
+
+import "github.com/assanoff/stend/internal/ui/shell"
+
+// RunPage is the page of a run: its status, its buttons Rerun and Cancel,
+// its inputs, the links to its files, its results and its log. The parts
+// are those the live events of the run fill (the contract of
+// internal/server/events.go): the section connects to them, they swap a
+// part into the element marked data-sse-<part> and add the new lines of
+// the log to its end. A page without a run says why.
+templ RunPage(v RunView) {
+	@shell.LayoutWith(Nav(), "Run "+v.ID, SlugRuns) {
+		<div class="page-header">
+			<div>
+				<h1>Run <span class="code">{ v.ID }</span></h1>
+				if v.Project != "" {
+					<p class="page-description">A run of the project <a href={ runsURL(v.Project) }>{ v.Project }</a>.</p>
+				}
+			</div>
+		</div>
+		if v.Error != "" {
+			<div class="alert alert-error run-alert" role="alert">{ v.Error }</div>
+		}
+		if v.Events != "" {
+			<section
+				class="run-page"
+				hx-sse:connect={ v.Events }
+				hx-config="sse.reconnectMaxDelay:5s"
+				hx-target="find [data-sse-log]"
+				hx-swap="beforeend scroll:bottom settle:0"
+			>
+				<div class="card run-card">
+					<div class="run-head">
+						<div class="run-state" data-sse-status>
+							@templ.Raw(v.StatusHTML)
+						</div>
+						<div class="run-actions" data-sse-actions>
+							@templ.Raw(v.ActionsHTML)
+						</div>
+					</div>
+					<div data-sse-inputs>
+						@templ.Raw(v.InputsHTML)
+					</div>
+					<div class="run-files-part" data-sse-files>
+						@templ.Raw(v.FilesHTML)
+					</div>
+				</div>
+				<h2 class="section-label">Results</h2>
+				<div class="card run-results-card" data-sse-results>
+					@templ.Raw(v.ResultsHTML)
+				</div>
+				<h2 class="section-label">Log</h2>
+				<div class="code-block code-scroll run-log" data-sse-log>
+					@templ.Raw(v.LogHTML)
+				</div>
+				<p class="run-log-note">{ v.LogNote }</p>
+			</section>
+		}
+	}
+}

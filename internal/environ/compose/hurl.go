@@ -27,10 +27,11 @@ const (
 	// stopTimeout bounds the stop of hurl in the sidecar once the context
 	// of its run has ended.
 	stopTimeout = 10 * time.Second
-	// copyPrefix starts the name of the directory a copy of a report goes
-	// into first, in the report directory.
-	copyPrefix = ".copy-"
 )
+
+// CopyPrefix starts the name of the directory a copy of a report goes into
+// first, in the report directory; a copy that was stopped leaves it there.
+const CopyPrefix = ".copy-"
 
 var _ hurl.Remote = (*Hurl)(nil)
 
@@ -215,7 +216,7 @@ func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(dir, copyPrefix)
+	tmp, err := os.MkdirTemp(dir, CopyPrefix)
 	if err != nil {
 		return err
 	}
@@ -318,7 +319,7 @@ func replace(dir, src string) error {
 	}
 	for _, e := range old {
 		p := filepath.Join(dir, e.Name())
-		if p == src || !strings.HasPrefix(e.Name(), copyPrefix) {
+		if p == src || !strings.HasPrefix(e.Name(), CopyPrefix) {
 			continue
 		}
 		if err := os.RemoveAll(p); err != nil {

@@ -2,21 +2,21 @@ package cli
 
 // stend logs, exec and open: they work on a stand of the project of the
 // working directory that is up, through the driver, as compose would with
-// the project and the files of the stand. The services of a stand that is
-// up are looked up here, for them and for stend suite and stend run.
+// the project and the files of the stand. They, stend suite and stend run
+// find the services of a stand that is up through internal/stand.
 
 import (
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"golang.org/x/term"
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/hurl"
+	"github.com/assanoff/stend/internal/stand"
 )
 
 // logsCommand is `stend logs`.
@@ -85,7 +85,7 @@ func (c *logsCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	if _, err := liveServices(ctx, s.driver, env); err != nil {
+	if _, err := stand.LiveServices(ctx, s.driver, env); err != nil {
 		return err
 	}
 	opts := environ.LogsOptions{Follow: c.Follow, Tail: c.Tail}
@@ -100,11 +100,12 @@ func (c *execCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	services, err := liveServices(ctx, s.driver, env)
+	services, err := stand.LiveServices(ctx, s.driver, env)
 	if err != nil {
 		return err
 	}
-	if _, err := runningService(env, services, c.Args.Service); err != nil {
+	_, err = stand.RunningService(env, services, c.Args.Service)
+	if err != nil {
 		return err
 	}
 	stdio := environ.Stdio{Stdin: s.stdin, Stdout: s.stdout, Stderr: s.stderr,
@@ -158,7 +159,6 @@ func (c *openCommand) run(ctx context.Context, s *stands) error {
 func (c *openCommand) url(ctx context.Context, s *stands,
 	env *environ.Env) (string, error) {
 	m := env.Manifest
-	name, port := m.Stend.Service, m.Stend.Port
 	switch c.Args.What {
 	case "report":
 		suite := "stend suite --report"
@@ -172,13 +172,13 @@ func (c *openCommand) url(ctx context.Context, s *stands,
 			env.CoverReportDir(), "index.html"),
 			"stend suite writes it when the manifest has coverage")
 	case "app":
-		name, port = m.App.Service, m.App.Port
+		services, err := stand.LiveServices(ctx, s.driver, env)
+		if err != nil {
+			return "", err
+		}
+		return stand.ServiceURL(env, services, m.App.Service, m.App.Port)
 	}
-	services, err := liveServices(ctx, s.driver, env)
-	if err != nil {
-		return "", err
-	}
-	return serviceURL(env, services, name, port)
+	return stand.SidecarURL(ctx, s.driver, env)
 }
 
 // filePath returns the file path of the stand env, what it is, and an
@@ -190,63 +190,4 @@ func filePath(env *environ.Env, what, path, how string) (string, error) {
 			what, env.ID(), path, how)
 	}
 	return path, nil
-}
-
-// upHint returns the command that starts the stand env.
-func upHint(env *environ.Env) string {
-	if env.Name == "" {
-		return "stend up"
-	}
-	return "stend up --name " + env.Name
-}
-
-// liveServices returns the services of the stand env that have a container;
-// a stand without any is an error that says how to start it.
-func liveServices(ctx context.Context, d environ.Driver,
-	env *environ.Env) ([]environ.Service, error) {
-	services, err := d.Services(ctx, env)
-	if err != nil {
-		return nil, err
-	}
-	if len(services) == 0 {
-		return nil, fmt.Errorf("the stand %s is not up: %s starts it",
-			env.ID(), upHint(env))
-	}
-	return services, nil
-}
-
-// runningService returns the service name of the stand env from its
-// services, and an error when it has no container or does not run.
-func runningService(env *environ.Env, services []environ.Service,
-	name string) (environ.Service, error) {
-	i := slices.IndexFunc(services, func(sv environ.Service) bool {
-		return sv.Name == name
-	})
-	switch {
-	case i < 0:
-		return environ.Service{}, fmt.Errorf("%s of the stand %s has no "+
-			"container: %s starts it", name, env.ID(), upHint(env))
-	case services[i].State != "running":
-		return environ.Service{}, fmt.Errorf("%s of the stand %s is %s: %s "+
-			"starts it again", name, env.ID(), serviceState(services[i]),
-			upHint(env))
-	}
-	return services[i], nil
-}
-
-// serviceURL returns the URL on this machine of the TCP port of the
-// running service name of the stand env, from its services: the port is
-// published where Docker put it when the container last started.
-func serviceURL(env *environ.Env, services []environ.Service, name string,
-	port int) (string, error) {
-	sv, err := runningService(env, services, name)
-	if err != nil {
-		return "", err
-	}
-	if addr, ok := sv.Addr(port); ok {
-		return "http://" + addr, nil
-	}
-	return "", fmt.Errorf("the port %d of %s of the stand %s is not "+
-		"published on this machine: publish it in the compose files",
-		port, name, env.ID())
 }

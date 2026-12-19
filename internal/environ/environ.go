@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/assanoff/stend/internal/manifest"
 )
@@ -77,10 +78,28 @@ const IDPrefix = "stend-"
 // volumes of a stack started by hand, nor the other way round. A project
 // name holds no _, so copy b of project a never meets project a-b.
 func (e *Env) ID() string {
-	if e.Name == "" {
-		return IDPrefix + e.Manifest.Project
+	return StandID(e.Manifest.Project, e.Name)
+}
+
+// StandID returns the ID of the stand name of project, as Env.ID does:
+// stend-<project>, or stend-<project>_<name> for a named copy.
+func StandID(project, name string) string {
+	if name == "" {
+		return IDPrefix + project
 	}
-	return IDPrefix + e.Manifest.Project + "_" + e.Name
+	return IDPrefix + project + "_" + name
+}
+
+// ParseStandID returns the project and the name of the stand id, as
+// StandID builds it; ok is false when id does not start with IDPrefix.
+// It checks neither name: an id may only have the form of one.
+func ParseStandID(id string) (project, name string, ok bool) {
+	rest, ok := strings.CutPrefix(id, IDPrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, name, _ = strings.Cut(rest, "_")
+	return project, name, true
 }
 
 // StateDir returns the directory of the stand's own files on this machine,
@@ -295,4 +314,15 @@ type Driver interface {
 	// A stand that is not up has none. A published port may change when its
 	// container restarts: look it up each time.
 	Services(ctx context.Context, env *Env) ([]Service, error)
+}
+
+// SameDir tells whether the paths a and b name one directory, also through
+// a symbolic link.
+func SameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }

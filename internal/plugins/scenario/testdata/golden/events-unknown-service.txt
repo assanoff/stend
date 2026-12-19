@@ -1,0 +1,5 @@
+HTTP 200 OK
+Content-Type: text/event-stream
+
+data: <div hx-swap-oob="innerHTML:find [data-sse-done]"><div class="alert alert-error">service not found: payments</div></div>
+

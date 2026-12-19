@@ -1,5 +1,6 @@
-// Package shell is the shared stend UI wrapper: a common Layout + Navbar + a
-// single navigation source so all UI modules share one navigation, plus the
+// Package shell is the shared stend UI wrapper: a common Layout + Navbar with
+// the navigation items they are given — the sidecar's DefaultNav, which all
+// its UI modules share, or the pages of stend server their own — plus the
 // shared <head> assets (HeadAssets) and the icon set (Icon). A leaf package
 // (no dependencies on core/modules), imported by module templ packages.
 package shell
@@ -18,9 +19,9 @@ type NavItem struct {
 	NoBoost bool
 }
 
-// DefaultNav is the single list of navigation items for stend UI modules. One
-// source of truth: both the shared shell (querier etc.) and the mockserver
-// navbar render it.
+// DefaultNav is the single list of navigation items for the UI modules of the
+// sidecar (stend serve). One source of truth: both the shared shell (querier
+// etc.) and the mockserver navbar render it.
 func DefaultNav() []NavItem {
 	return []NavItem{
 		{Label: "MockServer", Href: "/api/mockserver/history", Slug: "mockserver"},

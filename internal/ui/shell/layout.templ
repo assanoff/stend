@@ -21,11 +21,21 @@ templ HeadAssets() {
 	<script src="/assets/mock-editor.js"></script>
 }
 
-// Layout is the shared page wrapper for UI modules (navbar + content). It is
+// Layout is the shared page wrapper for the UI modules of the sidecar
+// (navbar + content), with the sidecar's navigation, DefaultNav. It is
 // simple (no sidebar/sessions — those are mockserver-specific, it has its own
 // layout). Assets come from embed (/assets). active is the Slug of the current
 // module, highlighted in the navbar.
 templ Layout(title, active string) {
+	@LayoutWith(DefaultNav(), title, active) {
+		{ children... }
+	}
+}
+
+// LayoutWith is the page wrapper with the navigation items nav: the
+// sidecar's (Layout) or stend server's. active is the Slug of the item of
+// the page.
+templ LayoutWith(nav []NavItem, title, active string) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
@@ -36,7 +46,7 @@ templ Layout(title, active string) {
 		</head>
 		<body>
 			<div class="layout">
-				@Navbar(active)
+				@NavbarWith(nav, active)
 				<main class="content">
 					{ children... }
 				</main>

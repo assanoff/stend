@@ -1,0 +1,6 @@
+-C env= default=
+--port env=STEND_PORT default=8081
+--log-level env=STEND_LOG_LEVEL default=info
+--mocks-dir env=STEND_MOCKS_DIR default=
+--initial-mocks env=STEND_INITIAL_MOCKS default=
+--workspace env=STEND_WORKSPACE default=

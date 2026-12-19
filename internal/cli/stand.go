@@ -25,21 +25,17 @@ import (
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
 )
-
-// manifestVar turns the manifest off for the commands that test a project:
-// with STEND_MANIFEST=0 they test it as a project without one, to compare
-// both ways during a migration.
-const manifestVar = "STEND_MANIFEST"
 
 // closeTimeout bounds the cleanup in the sidecar after a run, which may
 // follow a Ctrl-C.
 const closeTimeout = 10 * time.Second
 
-// stand is what the loop of stend suite and stend run does to the stand it
-// tests: the resets of suite.conf, the application env of the matrix, and
-// the options the files run with.
-type stand interface {
+// testedStand is what the loop of stend suite and stend run does to the
+// stand it tests: the resets of suite.conf, the application env of the
+// matrix, and the options the files run with.
+type testedStand interface {
 	// reset applies a reset strategy of suite.conf: "", none,
 	// truncate:<tables>, truncate-restart:<tables> or remigrate.
 	reset(ctx context.Context, spec string) error
@@ -93,15 +89,15 @@ func findTarget(name string,
 	if err != nil {
 		return nil, err
 	}
-	m, vars, err := s.load(paths)
+	m, vars, err := s.Load(paths)
 	if err != nil {
 		return nil, err
 	}
 	t := &target{root: m.Path(m.Dir), stdout: s.stdout, stderr: s.stderr,
-		s: s, env: s.env(m, vars, name)}
+		s: s, env: s.Env(m, vars, name)}
 	t.report = t.env.ReportDir()
 	// only the coverage report needs the sources
-	if t.srcErr, err = s.started(t.env); err != nil {
+	if t.srcErr, err = s.Started(t.env); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -123,7 +119,7 @@ func findManifest(dir, name string) (manifest.Paths, bool, error) {
 		if name != "" {
 			return manifest.Paths{}, false, fmt.Errorf("--name %s: %s=0 "+
 				"turns .stend/stend.yaml off, and with it the copies of its "+
-				"stand", name, manifestVar)
+				"stand", name, manifest.ManifestVar)
 		}
 		return manifest.Paths{}, false, nil
 	}
@@ -136,7 +132,8 @@ func findManifest(dir, name string) (manifest.Paths, bool, error) {
 		return manifest.Paths{}, false, nil
 	case errors.Is(err, manifest.ErrUntrusted):
 		return manifest.Paths{}, false, fmt.Errorf("%w; or set %s=0 to "+
-			"test the project without .stend/stend.yaml", err, manifestVar)
+			"test the project without .stend/stend.yaml", err,
+			manifest.ManifestVar)
 	case err != nil:
 		return manifest.Paths{}, false, err
 	}
@@ -145,14 +142,14 @@ func findManifest(dir, name string) (manifest.Paths, bool, error) {
 
 // manifestOff tells whether STEND_MANIFEST turns the manifest off.
 func manifestOff() (bool, error) {
-	v := os.Getenv(manifestVar)
+	v := os.Getenv(manifest.ManifestVar)
 	if v == "" {
 		return false, nil
 	}
 	on, err := strconv.ParseBool(v)
 	if err != nil {
 		return false, fmt.Errorf("%s=%s: set 0 to test the project "+
-			"without .stend/stend.yaml, or 1", manifestVar, v)
+			"without .stend/stend.yaml, or 1", manifest.ManifestVar, v)
 	}
 	return !on, nil
 }
@@ -208,16 +205,17 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 		return nil, nil
 	}
 	env, m := t.env, t.env.Manifest
-	services, err := liveServices(ctx, t.s.driver, env)
+	services, err := stand.LiveServices(ctx, t.s.driver, env)
 	if err != nil {
 		return nil, err
 	}
 	for _, name := range []string{m.Stend.Service, m.App.Service} {
-		if _, err := runningService(env, services, name); err != nil {
+		if _, err := stand.RunningService(env, services, name); err != nil {
 			return nil, err
 		}
 	}
-	base, err := serviceURL(env, services, m.Stend.Service, m.Stend.Port)
+	base, err := stand.ServiceURL(env, services, m.Stend.Service,
+		m.Stend.Port)
 	if err != nil {
 		return nil, err
 	}
@@ -340,46 +338,50 @@ func (s *manifestStand) close() {
 }
 
 // cover builds the coverage report of the stand after a run (see
-// writeCoverage). Its problems are warnings: the result of the run stands.
-func (s *manifestStand) cover(ctx context.Context) {
-	if err := s.writeCoverage(ctx); err != nil {
+// writeCoverage) and tells whether it did. Its problems are warnings: the
+// result of the run stands.
+func (s *manifestStand) cover(ctx context.Context) bool {
+	built, err := s.writeCoverage(ctx)
+	if err != nil {
 		fmt.Fprintf(s.stderr, "[WARN] coverage: %v\n", err)
 	}
+	return built
 }
 
 // writeCoverage builds the coverage report of the stand when the
 // application runs with coverage: it stops and starts the application, so
 // that it writes its counters, then builds the report into the coverage
-// report directory of the stand.
-func (s *manifestStand) writeCoverage(ctx context.Context) error {
+// report directory of the stand. It tells whether it built the report.
+func (s *manifestStand) writeCoverage(ctx context.Context) (bool, error) {
 	env := s.env
 	if !env.Cover {
-		return nil
+		return false, nil
 	}
 	// an application with coverage writes its meta-data file when it starts
 	meta, err := filepath.Glob(filepath.Join(env.CoverDir(), "covmeta.*"))
 	if err != nil || len(meta) == 0 {
 		fmt.Fprintf(s.stderr, "[INFO] coverage: no counters in %s: the "+
 			"application runs without coverage\n", env.CoverDir())
-		return nil
+		return false, nil
 	}
 	if env.Source == "" {
-		return fmt.Errorf("the report needs the sources of the "+
+		return false, fmt.Errorf("the report needs the sources of the "+
 			"application: %w", sourcesUnknown(env, s.srcErr))
 	}
 	app := env.Manifest.App.Service
 	fmt.Fprintf(s.stderr, "[INFO] coverage: stopping and starting %s, so "+
 		"that it writes its counters\n", app)
 	if err := s.driver.Stop(ctx, env, app); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.driver.Start(ctx, env, app); err != nil {
-		return err
+		return false, err
 	}
-	return writeCoverage(s.stdout, s.buildCoverage, coverage.Options{
+	err = writeCoverage(s.stdout, s.buildCoverage, coverage.Options{
 		DataDir: env.CoverDir(),
 		SrcDir:  env.Source,
 		OutDir:  env.CoverReportDir(),
 		Title:   env.Manifest.Project,
 	})
+	return err == nil, err
 }

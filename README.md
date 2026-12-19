@@ -71,12 +71,24 @@ test with `before = truncate:orders` or `before = none` needs none.
 The example project is [skit-x](https://github.com/assanoff/skit-x): its stand is in `.stend/`,
 its tests in `e2e/`.
 
+## History and the server
+
+Every `stend suite` also records its run in `~/.stend/`: its results, and copies of its report
+and coverage report when it made them, which the next run does not overwrite. `stend runs list`
+and `stend runs show <id>` print them. `stend server --agent` shows the history in a browser at
+`http://127.0.0.1:7070/`, a run live as it goes; it repeats and cancels runs from its pages or
+from `stend rerun` and `stend cancel`, bringing the stand up when needed, holds the stand of a
+failed run for 30 minutes (`stend env hold` holds one by hand), and opens the UI of a stand at
+`http://<project>.localhost:7070/`. It listens on the loopback address only and has no
+authentication. A CI job without a server sets `STEND_HISTORY=0`.
+
 ## Documentation
 
 - [The reference](https://pkg.go.dev/github.com/assanoff/stend/cmd/stend), or `go doc ./cmd/stend`
   in a checkout: projects and the manifest, stands and copies, `stend init`, the commands,
-  modules, suites, test cases, scenarios and coverage.
-- [docs/API.md](docs/API.md), or `/api/docs` on a running stend: the HTTP API.
+  modules, suites, test cases, scenarios, coverage, the history and `stend server`.
+- [docs/API.md](docs/API.md): the HTTP API of stend and of `stend server`; `/api/docs` on a
+  running stend shows its own.
 - `stend <command> --help`: the flags of a command.
 
 ## Development
@@ -88,6 +100,14 @@ make test
 make test-docker      # integration tests with real Docker
 make lint
 make generate-templ   # regenerate *_templ.go after editing .templ files
+```
+
+The golden answers (`testdata/golden/`) are rewritten with `-update`, which only the packages
+that have them take:
+
+```sh
+go test ./internal/core ./internal/cli ./internal/ui/shell \
+  $(go list ./internal/plugins/... | grep -v /templates) -update
 ```
 
 `docker-compose.yml` starts PostgreSQL, RabbitMQ and Centrifugo for a `stend serve` of its own;

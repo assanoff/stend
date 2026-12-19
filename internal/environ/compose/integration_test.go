@@ -10,18 +10,16 @@ package compose_test
 //
 // Every stand is a compose project of its own, stend-orders-api-<random>
 // with _<copy> for a copy, with ephemeral ports, and is removed when its
-// test ends, also when the test fails. Nothing else on the machine is
-// touched.
+// test ends, also when the test fails (package internal/standtest, which
+// the integration test of stend server shares). Nothing else on the machine
+// is touched.
 
 import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -33,300 +31,27 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/assanoff/stend/internal/standtest"
 )
 
 // fixture is the project every stand is made of.
 const fixture = "testdata/orders-api"
 
-// timeout bounds one command of stend, docker or git.
-const timeout = 10 * time.Minute
-
-// projectLabel is the label of the compose project on its containers,
-// networks, volumes and built images.
-const projectLabel = "com.docker.compose.project"
-
-// The stend binary of this checkout and the image of the sidecars, built
-// once by the first test that needs them (see setup).
-var (
-	setupOnce sync.Once
-	setupErr  error
-	stendBin  string
-	image     string
-	// tmpDir holds the binary and the context of the image.
-	tmpDir string
-	// emptyDir is the working directory of the commands: no compose file
-	// or .env is read there.
-	emptyDir string
-)
-
 func TestMain(m *testing.M) {
-	code := m.Run()
-	if image != "" {
-		out, err := docker(context.Background(), "image", "rm", image)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "remove the image %s: %v\n%s", image,
-				err, out)
-		}
-	}
-	if tmpDir != "" {
-		_ = os.RemoveAll(tmpDir)
-	}
-	os.Exit(code)
-}
-
-// setup builds the stend binary of this checkout and its image, tagged
-// stend-test:<random>, from Dockerfile.local, or fails the test.
-func setup(t *testing.T) {
-	t.Helper()
-	setupOnce.Do(func() { setupErr = build() })
-	if setupErr != nil {
-		t.Fatal(setupErr)
-	}
-}
-
-func build() error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		return err
-	}
-	if tmpDir, err = os.MkdirTemp("", "stend-docker-"); err != nil {
-		return err
-	}
-	emptyDir = filepath.Join(tmpDir, "empty")
-	if err := os.Mkdir(emptyDir, 0o755); err != nil {
-		return err
-	}
-	bin := filepath.Join(tmpDir, "stend")
-	if err := goBuild(ctx, root, bin); err != nil {
-		return err
-	}
-	arch, err := docker(ctx, "version", "--format", "{{.Server.Arch}}")
-	if err != nil {
-		return fmt.Errorf("docker version: %w\n%s", err, arch)
-	}
-	imageDir := filepath.Join(tmpDir, "image")
-	err = goBuild(ctx, root, filepath.Join(imageDir, "build", "stend"),
-		"GOOS=linux", "GOARCH="+strings.TrimSpace(arch), "CGO_ENABLED=0")
-	if err != nil {
-		return err
-	}
-	tag := "stend-test:" + random()
-	out, err := docker(ctx, "build", "--quiet", "--file",
-		filepath.Join(root, "Dockerfile.local"), "--tag", tag, imageDir)
-	if err != nil {
-		return fmt.Errorf("docker build: %w\n%s", err, out)
-	}
-	stendBin, image = bin, tag
-	return nil
-}
-
-// goBuild builds stend from the module in root into out, with env added.
-func goBuild(ctx context.Context, root, out string, env ...string) error {
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", out,
-		"./cmd/stend")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), env...)
-	if data, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("go build %s: %w\n%s", out, err, data)
-	}
-	return nil
-}
-
-// docker runs docker with args in emptyDir and returns its output, stdout
-// and stderr.
-func docker(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Dir = emptyDir
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-// random returns 8 random hex digits.
-func random() string {
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	standtest.Main(m)
 }
 
 // project is a copy of the fixture whose stands run on this machine.
 type project struct {
-	dir  string // of the project
-	name string // the project name, orders-api-<random>
-	home string // STEND_HOME of its commands
+	*standtest.Project
 }
 
-// newProject copies the fixture into a new directory. .stend/local.yaml
-// gives it a name of its own and the image of the sidecar.
+// newProject copies the fixture into a new directory, under a name of its
+// own (see standtest.NewProject).
 func newProject(t *testing.T) *project {
 	t.Helper()
-	setup(t)
-	tmp := t.TempDir()
-	p := &project{dir: filepath.Join(tmp, "orders-api"),
-		name: "orders-api-" + random(), home: filepath.Join(tmp, "home")}
-	copyFixture(t, p.dir)
-	writeFile(t, filepath.Join(p.dir, ".stend", "local.yaml"),
-		"# This checkout: a project name of its own, and the image of\n"+
-			"# stend built from the checkout under test.\n"+
-			"project: "+p.name+"\n"+
-			"stend:\n  image: "+image+"\n")
-	return p
-}
-
-// copyFixture copies the fixture into dir, which must not exist.
-func copyFixture(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.CopyFS(dir, os.DirFS(fixture)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// writeFile writes a file and the directories above it.
-func writeFile(t *testing.T, path, data string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// id returns the compose project of the stand name: stend-<project>, or
-// stend-<project>_<name> for a copy.
-func (p *project) id(name string) string {
-	if name == "" {
-		return "stend-" + p.name
-	}
-	return "stend-" + p.name + "_" + name
-}
-
-// result is what a command of stend did.
-type result struct {
-	stdout, stderr string
-	err            error
-}
-
-// String shows the result for a failure message.
-func (r result) String() string {
-	return fmt.Sprintf("%v\nstdout:\n%s\nstderr:\n%s", r.err, r.stdout,
-		r.stderr)
-}
-
-// command returns the command of stend with args in the project
-// directory (-C).
-func (p *project) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, stendBin,
-		append([]string{"-C", p.dir}, args...)...)
-	cmd.Dir = emptyDir
-	cmd.Env = environ(p.home)
-	return cmd
-}
-
-// run runs stend with args in the project directory. The log of the test
-// gets what it shows on stdout; stderr, with the output of the builds and
-// of compose, only goes into a failure message.
-func (p *project) run(t *testing.T, args ...string) result {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := p.command(ctx, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	t.Logf("stend %s: %v\n%s", strings.Join(args, " "), err, stdout.String())
-	return result{stdout: stdout.String(), stderr: stderr.String(), err: err}
-}
-
-// must runs stend with args in the project directory and fails the test
-// when it fails.
-func (p *project) must(t *testing.T, args ...string) result {
-	t.Helper()
-	r := p.run(t, args...)
-	if r.err != nil {
-		t.Fatalf("stend %s: %s", strings.Join(args, " "), r)
-	}
-	return r
-}
-
-// environ returns the environment of stend: that of the test without the
-// variables of stend and compose a shell may have set, with home as
-// STEND_HOME.
-func environ(home string) []string {
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "STEND_") ||
-			strings.HasPrefix(kv, "COMPOSE_")
-	})
-	return append(env, "STEND_HOME="+home)
-}
-
-// up starts the stand name ("" is the default stand) with args added to
-// stend up. The stand is removed when the test ends, also when it fails.
-func (p *project) up(t *testing.T, name string, args ...string) result {
-	t.Helper()
-	id := p.id(name)
-	t.Cleanup(func() { remove(t, id) })
-	if name != "" {
-		args = append(args, "--name", name)
-	}
-	r := p.must(t, append([]string{"up"}, args...)...)
-	if !strings.Contains(r.stdout, id+" is up") {
-		t.Errorf("stend up: want %q in the output:\n%s", id+" is up",
-			r.stdout)
-	}
-	return r
-}
-
-// remove removes the compose project id with its containers, networks and
-// volumes and the images compose built for it, whatever state a failed
-// test left it in: by its name, without compose files, as stend prune
-// does.
-func remove(t *testing.T, id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	out, err := docker(ctx, "compose", "--project-name", id, "down",
-		"--volumes", "--remove-orphans")
-	if err != nil {
-		t.Errorf("remove the stand %s: %v\n%s", id, err, out)
-	}
-	out, err = docker(ctx, "image", "ls", "--filter",
-		"label="+projectLabel+"="+id, "--format", "{{.Repository}}:{{.Tag}}")
-	if err != nil {
-		t.Errorf("images of the stand %s: %v\n%s", id, err, out)
-		return
-	}
-	if images := strings.Fields(out); len(images) > 0 {
-		out, err := docker(ctx, append([]string{"image", "rm"}, images...)...)
-		if err != nil {
-			t.Errorf("remove the images of the stand %s: %v\n%s", id, err,
-				out)
-		}
-	}
-}
-
-// checkGone checks that no container, network or volume of the compose
-// project id is left.
-func checkGone(t *testing.T, id string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	filter := "label=" + projectLabel + "=" + id
-	for _, args := range [][]string{
-		{"container", "ls", "--all", "--quiet", "--filter", filter},
-		{"network", "ls", "--quiet", "--filter", filter},
-		{"volume", "ls", "--quiet", "--filter", filter},
-	} {
-		out, err := docker(ctx, args...)
-		if err != nil {
-			t.Errorf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
-			continue
-		}
-		if left := strings.Fields(out); len(left) > 0 {
-			t.Errorf("the stand %s left %d %s(s): %v", id, len(left),
-				args[0], left)
-		}
-	}
+	return &project{standtest.NewProject(t)}
 }
 
 // fixedPorts are the host ports of the fixture's docker-compose.yml.
@@ -338,9 +63,9 @@ var fixedPorts = []string{"48080", "45432"}
 // published on ephemeral ports of 127.0.0.1.
 func checkReplaced(t *testing.T, id string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), standtest.Timeout)
 	defer cancel()
-	filter := "label=" + projectLabel + "=" + id
+	filter := "label=" + standtest.ProjectLabel + "=" + id
 	for _, c := range []struct {
 		args   []string
 		prefix string
@@ -352,7 +77,7 @@ func checkReplaced(t *testing.T, id string) {
 		{[]string{"volume", "ls", "--filter", filter, "--format",
 			"{{.Name}}"}, id + "_"},
 	} {
-		out, err := docker(ctx, c.args...)
+		out, err := standtest.Docker(ctx, c.args...)
 		if err != nil {
 			t.Errorf("docker %s: %v\n%s", strings.Join(c.args, " "), err, out)
 			continue
@@ -368,8 +93,8 @@ func checkReplaced(t *testing.T, id string) {
 			}
 		}
 	}
-	out, err := docker(ctx, "container", "ls", "--filter", filter, "--format",
-		"{{.Ports}}")
+	out, err := standtest.Docker(ctx, "container", "ls", "--filter", filter,
+		"--format", "{{.Ports}}")
 	if err != nil {
 		t.Fatalf("docker container ls: %v\n%s", err, out)
 	}
@@ -401,7 +126,7 @@ func checkFiles(t *testing.T, dir string, files ...string) {
 // of the UI and of the application.
 func (p *project) addrs(t *testing.T, id string) (ui, app string) {
 	t.Helper()
-	out := p.must(t, "ps").stdout
+	out := p.Must(t, "ps").Stdout
 	in := false
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
@@ -485,23 +210,23 @@ func (p *project) customers(t *testing.T, id string) []string {
 // of the first run, and removes the stand with down -v.
 func TestIntegration_Stand(t *testing.T) {
 	p := newProject(t)
-	r := p.up(t, "")
+	r := p.Up(t, "")
 	for _, want := range []string{"UI", "app"} {
-		if !strings.Contains(r.stdout, "  "+want+" ") {
-			t.Errorf("stend up: no %s in the output:\n%s", want, r.stdout)
+		if !strings.Contains(r.Stdout, "  "+want+" ") {
+			t.Errorf("stend up: no %s in the output:\n%s", want, r.Stdout)
 		}
 	}
-	checkReplaced(t, p.id(""))
+	checkReplaced(t, p.ID(""))
 
-	p.must(t, "suite", "--report")
-	checkFiles(t, filepath.Join(p.dir, ".stend", "state", "report"),
+	p.Must(t, "suite", "--report")
+	checkFiles(t, filepath.Join(p.Dir, ".stend", "state", "report"),
 		"index.html", "report.json", filepath.Join("coverage", "index.html"))
-	if got := p.customers(t, p.id("")); len(got) != 1 {
+	if got := p.customers(t, p.ID("")); len(got) != 1 {
 		t.Errorf("payments of %q, want one", got)
 	}
 	// The matrix of 00.feature started the application with FEATURE of
 	// each pass, and with its own environment after the suite.
-	_, app := p.addrs(t, p.id(""))
+	_, app := p.addrs(t, p.ID(""))
 	var f struct {
 		Feature string `json:"feature"`
 	}
@@ -511,11 +236,11 @@ func TestIntegration_Stand(t *testing.T) {
 	}
 	// Again: 00.feature finds the order of the first run gone, truncated
 	// through the querier of the sidecar.
-	p.must(t, "suite")
+	p.Must(t, "suite")
 	p.commands(t)
 
-	p.must(t, "down", "-v")
-	checkGone(t, p.id(""))
+	p.Must(t, "down", "-v")
+	standtest.CheckGone(t, p.ID(""))
 	p.checkNoState(t, "default")
 }
 
@@ -525,18 +250,18 @@ func TestIntegration_Stand(t *testing.T) {
 // the stand.
 func (p *project) commands(t *testing.T) {
 	t.Helper()
-	r := p.run(t, "exec", "app", "--", "sh", "-c", "exit 3")
+	r := p.Run(t, "exec", "app", "--", "sh", "-c", "exit 3")
 	var ee *exec.ExitError
-	if !errors.As(r.err, &ee) || ee.ExitCode() != 3 {
+	if !errors.As(r.Err, &ee) || ee.ExitCode() != 3 {
 		t.Errorf("stend exec: %s\nwant exit status 3", r)
 	}
-	logs := p.must(t, "logs", "-n", "20", "app").stdout
+	logs := p.Must(t, "logs", "-n", "20", "app").Stdout
 	if !strings.Contains(logs, "orders-api listens on :8080") {
 		t.Errorf("stend logs -n 20 app:\n%s", logs)
 	}
 
-	p.up(t, "")
-	_, app := p.addrs(t, p.id(""))
+	p.Up(t, "")
+	_, app := p.addrs(t, p.ID(""))
 	var orders []struct {
 		ID int `json:"id"`
 	}
@@ -546,18 +271,18 @@ func (p *project) commands(t *testing.T) {
 			orders)
 	}
 
-	other := &project{dir: filepath.Join(t.TempDir(), "orders-api"),
-		name: p.name, home: p.home}
-	copyFixture(t, other.dir)
-	local, err := os.ReadFile(filepath.Join(p.dir, ".stend", "local.yaml"))
+	other := &standtest.Project{Dir: filepath.Join(t.TempDir(), "orders-api"),
+		Name: p.Name, Home: p.Home}
+	standtest.CopyFixture(t, other.Dir)
+	local, err := os.ReadFile(filepath.Join(p.Dir, ".stend", "local.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(other.dir, ".stend", "local.yaml"),
+	standtest.WriteFile(t, filepath.Join(other.Dir, ".stend", "local.yaml"),
 		string(local))
-	r = other.run(t, "down", "-v")
-	want := "the stand " + p.id("") + " belongs to " + p.dir
-	if r.err == nil || !strings.Contains(r.stderr, want) {
+	r = other.Run(t, "down", "-v")
+	want := "the stand " + p.ID("") + " belongs to " + p.Dir
+	if r.Err == nil || !strings.Contains(r.Stderr, want) {
 		t.Errorf("stend down in another checkout: %s\nwant %q", r, want)
 	}
 }
@@ -566,7 +291,7 @@ func (p *project) commands(t *testing.T) {
 // as down -v leaves it.
 func (p *project) checkNoState(t *testing.T, name string) {
 	t.Helper()
-	state := filepath.Join(p.dir, ".stend", "state", "envs", name)
+	state := filepath.Join(p.Dir, ".stend", "state", "envs", name)
 	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("down -v left %s: %v", state, err)
 	}
@@ -578,22 +303,22 @@ func (p *project) checkNoState(t *testing.T, name string) {
 func TestIntegration_Copies(t *testing.T) {
 	p := newProject(t)
 	// One after the other: both build in the same source directory.
-	p.up(t, "a")
-	p.up(t, "b")
-	checkReplaced(t, p.id("a"))
-	checkReplaced(t, p.id("b"))
+	p.Up(t, "a")
+	p.Up(t, "b")
+	checkReplaced(t, p.ID("a"))
+	checkReplaced(t, p.ID("b"))
 
 	names := []string{"a", "b"}
-	results := make([]result, len(names))
+	results := make([]standtest.Result, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Go(func() {
-			results[i] = p.run(t, "suite", "--report", "--name", name)
+			results[i] = p.Run(t, "suite", "--report", "--name", name)
 		})
 	}
 	wg.Wait()
 	for i, r := range results {
-		if r.err != nil {
+		if r.Err != nil {
 			t.Errorf("stend suite --name %s: %s", names[i], r)
 		}
 	}
@@ -603,13 +328,13 @@ func TestIntegration_Copies(t *testing.T) {
 
 	var paid []string
 	for _, name := range names {
-		report := filepath.Join(p.dir, ".stend", "state", "envs", name,
+		report := filepath.Join(p.Dir, ".stend", "state", "envs", name,
 			"report")
 		checkFiles(t, report, "index.html", "report.json",
 			filepath.Join("coverage", "index.html"))
-		got := p.customers(t, p.id(name))
+		got := p.customers(t, p.ID(name))
 		if len(got) != 1 {
-			t.Errorf("%s: payments of %q, want one", p.id(name), got)
+			t.Errorf("%s: payments of %q, want one", p.ID(name), got)
 		}
 		paid = append(paid, got...)
 	}
@@ -618,8 +343,8 @@ func TestIntegration_Copies(t *testing.T) {
 	}
 
 	for _, name := range names {
-		p.must(t, "down", "-v", "--name", name)
-		checkGone(t, p.id(name))
+		p.Must(t, "down", "-v", "--name", name)
+		standtest.CheckGone(t, p.ID(name))
 		p.checkNoState(t, name)
 	}
 }
@@ -628,13 +353,13 @@ func TestIntegration_Copies(t *testing.T) {
 // tests, whose manifest names the sources by a git URL: they are built from
 // the clone in sources_dir.
 func TestIntegration_GitSource(t *testing.T) {
-	setup(t)
+	b := standtest.Setup(t)
 	tmp := t.TempDir()
 
 	// The repository of the application, a bare one in a directory: no
 	// network.
 	app := filepath.Join(tmp, "app")
-	copyFixture(t, app)
+	standtest.CopyFixture(t, app)
 	git(t, app, "init", "--quiet", "--initial-branch=main")
 	git(t, app, "add", "--all", "--force")
 	git(t, app, "commit", "--quiet", "--message", "orders-api")
@@ -645,19 +370,19 @@ func TestIntegration_GitSource(t *testing.T) {
 	// stend does not clone: the clone of this machine is in sources_dir.
 	src := filepath.Join(tmp, "src")
 	git(t, tmp, "clone", "--quiet", repo, filepath.Join(src, "orders-api"))
-	p := &project{name: "orders-api-" + random(),
-		home: filepath.Join(tmp, "home")}
-	writeFile(t, filepath.Join(p.home, "config.yaml"),
+	p := &project{&standtest.Project{Name: "orders-api-" + standtest.Random(),
+		Home: filepath.Join(tmp, "home")}}
+	standtest.WriteFile(t, filepath.Join(p.Home, "config.yaml"),
 		"sources_dir: "+src+"\n")
 
 	// The shared repository: a workspace whose projects hold the tests of
 	// applications kept elsewhere.
 	shared := filepath.Join(tmp, "e2e")
-	writeFile(t, filepath.Join(shared, ".stend", "workspace.yaml"),
+	standtest.WriteFile(t, filepath.Join(shared, ".stend", "workspace.yaml"),
 		"# The image of stend for every project of the workspace.\n"+
-			"stend:\n  image: "+image+"\n")
-	p.dir = filepath.Join(shared, "orders-api")
-	if err := os.CopyFS(filepath.Join(p.dir, "e2e"),
+			"stend:\n  image: "+b.Image+"\n")
+	p.Dir = filepath.Join(shared, "orders-api")
+	if err := os.CopyFS(filepath.Join(p.Dir, "e2e"),
 		os.DirFS(filepath.Join(fixture, "e2e"))); err != nil {
 		t.Fatal(err)
 	}
@@ -665,29 +390,30 @@ func TestIntegration_GitSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(p.dir, "docker-compose.yml"), string(compose))
-	writeFile(t, filepath.Join(p.dir, ".stend", "stend.yaml"),
-		manifest(t, "project: "+p.name, `source: { git: "`+repo+`" }`))
+	standtest.WriteFile(t, filepath.Join(p.Dir, "docker-compose.yml"),
+		string(compose))
+	standtest.WriteFile(t, filepath.Join(p.Dir, ".stend", "stend.yaml"),
+		manifest(t, "project: "+p.Name, `source: { git: "`+repo+`" }`))
 
-	r := p.up(t, "")
+	r := p.Up(t, "")
 	want := "[INFO] sources: " + filepath.Join(src, "orders-api")
-	if !strings.Contains(r.stderr, want) {
-		t.Errorf("stend up: no %q in the output:\n%s", want, r.stderr)
+	if !strings.Contains(r.Stderr, want) {
+		t.Errorf("stend up: no %q in the output:\n%s", want, r.Stderr)
 	}
 	checkFiles(t, src, filepath.Join("orders-api", "bin", "orders-api"))
-	p.must(t, "suite")
-	if got := p.customers(t, p.id("")); len(got) != 1 {
+	p.Must(t, "suite")
+	if got := p.customers(t, p.ID("")); len(got) != 1 {
 		t.Errorf("payments of %q, want one", got)
 	}
 
 	// stend ps in the root of the workspace shows its stands.
-	ps := (&project{dir: shared, home: p.home}).must(t, "ps").stdout
-	if want := p.id("") + " (orders-api)"; !strings.Contains(ps, want) {
+	ps := (&standtest.Project{Dir: shared, Home: p.Home}).Must(t, "ps").Stdout
+	if want := p.ID("") + " (orders-api)"; !strings.Contains(ps, want) {
 		t.Errorf("stend ps in the workspace: no %q in\n%s", want, ps)
 	}
 
-	p.must(t, "down", "-v")
-	checkGone(t, p.id(""))
+	p.Must(t, "down", "-v")
+	standtest.CheckGone(t, p.ID(""))
 	p.checkNoState(t, "default")
 }
 
@@ -716,7 +442,7 @@ func manifest(t *testing.T, project, source string) string {
 // git runs git with args in dir, without the settings of this machine.
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), standtest.Timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
@@ -735,16 +461,17 @@ func git(t *testing.T, dir string, args ...string) {
 // lists, and no otherwise.
 func TestIntegration_Prune(t *testing.T) {
 	p := newProject(t)
-	p.up(t, "", "--no-cover")
-	if err := os.RemoveAll(p.dir); err != nil {
+	p.Up(t, "", "--no-cover")
+	if err := os.RemoveAll(p.Dir); err != nil {
 		t.Fatalf("delete the checkout: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	ctx, cancel := context.WithTimeout(t.Context(), standtest.Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, stendBin, "prune")
-	cmd.Dir = emptyDir
-	cmd.Env = environ(p.home)
+	b := standtest.Setup(t)
+	cmd := exec.CommandContext(ctx, b.Bin, "prune")
+	cmd.Dir = b.Dir
+	cmd.Env = standtest.Environ(p.Home)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -761,7 +488,7 @@ func TestIntegration_Prune(t *testing.T) {
 	br := bufio.NewReader(stdout)
 	listed, out, asked := pruneList(br)
 	answer := "n\n"
-	if asked && slices.Equal(listed, []string{p.id("")}) {
+	if asked && slices.Equal(listed, []string{p.ID("")}) {
 		answer = "y\n"
 	}
 	_, _ = io.WriteString(stdin, answer)
@@ -773,13 +500,13 @@ func TestIntegration_Prune(t *testing.T) {
 		out)
 	if answer != "y\n" || err != nil {
 		t.Fatalf("stend prune lists %q, want only %s; answered %q: %v\n"+
-			"stdout:\n%s\nstderr:\n%s", listed, p.id(""),
+			"stdout:\n%s\nstderr:\n%s", listed, p.ID(""),
 			strings.TrimSpace(answer), err, out, stderr.String())
 	}
-	if !strings.Contains(out, p.id("")+" removed") {
-		t.Errorf("stend prune: no %q in\n%s", p.id("")+" removed", out)
+	if !strings.Contains(out, p.ID("")+" removed") {
+		t.Errorf("stend prune: no %q in\n%s", p.ID("")+" removed", out)
 	}
-	checkGone(t, p.id(""))
+	standtest.CheckGone(t, p.ID(""))
 }
 
 // pruneList reads the output of stend prune up to its question and returns
