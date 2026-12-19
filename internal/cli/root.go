@@ -41,6 +41,7 @@ type Opts struct {
 	Exec     execCommand     `command:"exec"     description:"run a command in a service of the stand of the project, stend exec SERVICE -- CMD [ARG...], and exit with its exit code"`
 	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
 	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
+	Runs     runsCommand     `command:"runs"     description:"the runs of the history of this machine, which every stend suite records: list|show"`
 }
 
 // startEnviron is the environment stend was started with, before it loaded

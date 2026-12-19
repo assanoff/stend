@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -566,6 +567,56 @@ FROM runs WHERE id = :id`, map[string]any{"id": id})
 		return Run{}, err
 	}
 	return r.run(), nil
+}
+
+// idChars are the characters of the id of a run: hurl.NewRunID gives
+// base32 text.
+const idChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+// shownIDs is how many runs RunID names when a prefix is the start of
+// several.
+const shownIDs = 5
+
+// RunID returns the id of the run that prefix names, as a person types it:
+// the whole id or the start of it, in either case. A prefix that starts no
+// id is ErrNotFound; one that starts several is ErrInvalid, naming some of
+// them.
+func (s *Store) RunID(ctx context.Context, prefix string) (string, error) {
+	p := strings.ToUpper(prefix)
+	if p == "" {
+		return "", errorf(ErrInvalid, "a run id is needed")
+	}
+	if strings.Trim(p, idChars) != "" {
+		return "", errorf(ErrNotFound, "no run %s", prefix)
+	}
+	// GLOB matches case-sensitively, so it can use the index of the id.
+	type match struct {
+		ID string `db:"id"`
+		N  int    `db:"n"`
+	}
+	ms, err := dbx.NamedQueryList[match](ctx, s.db, `SELECT id,
+count(*) OVER () AS n FROM runs WHERE id GLOB :glob ORDER BY id
+LIMIT :limit`, map[string]any{"glob": p + "*", "limit": shownIDs})
+	if err != nil {
+		return "", err
+	}
+	switch len(ms) {
+	case 0:
+		return "", errorf(ErrNotFound, "no run %s", prefix)
+	case 1:
+		return ms[0].ID, nil
+	}
+	ids := make([]string, len(ms))
+	for i, m := range ms {
+		ids[i] = m.ID
+	}
+	more := ""
+	if n := ms[0].N; n > len(ms) {
+		more = fmt.Sprintf(" and %d more", n-len(ms))
+	}
+	return "", errorf(ErrInvalid, "%s is the start of the ids of %d runs: "+
+		"%s%s; give more of the id", prefix, ms[0].N, strings.Join(ids, ", "),
+		more)
 }
 
 // Runs returns the runs f selects, without their results, newest first.

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/assanoff/skit/dbx"
 )
 
 // Stands and processes of the run tests.
@@ -844,5 +846,62 @@ func TestChanged(t *testing.T) {
 	}
 	if ch.Runs[0].Failed != 1 || !ch.Envs[0].Hold.Until.Equal(until) {
 		t.Errorf("changed rows %+v, %+v", ch.Runs[0], ch.Envs[0])
+	}
+}
+
+// TestRunID: a run is found by its id or the start of it, in either case;
+// a prefix of no run is not found, one of several is refused naming them.
+func TestRunID(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	ids := []string{"ABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNO2", "ABCZZZZZZZZZZZZZ",
+		"QRSTUVWXYZ234567", "ABD2222222222222", "ABD3333333333333",
+		"ABD4444444444444", "ABD5555555555555", "ABD6666666666666",
+		"ABD7777777777777", "ABDAAAAAAAAAAAAA"}
+	for _, id := range ids {
+		old := addRun(t, f.s, f.orders.ID, Passed)
+		err := dbx.NamedExec(ctx, f.s.db,
+			`UPDATE runs SET id = :id WHERE id = :old`,
+			map[string]any{"id": id, "old": old})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		prefix, id string
+		kind       error
+		msg        string
+	}{
+		{prefix: "QRSTUVWXYZ234567", id: "QRSTUVWXYZ234567"},
+		{prefix: "Q", id: "QRSTUVWXYZ234567"},
+		{prefix: "abcz", id: "ABCZZZZZZZZZZZZZ"},
+		{prefix: "ABCDEFGHIJKLMNOP", id: "ABCDEFGHIJKLMNOP"},
+		{prefix: "abcdefghijklmno", kind: ErrInvalid,
+			msg: "abcdefghijklmno is the start of the ids of 2 runs: " +
+				"ABCDEFGHIJKLMNO2, ABCDEFGHIJKLMNOP; give more of the id"},
+		{prefix: "ABD", kind: ErrInvalid,
+			msg: "ABD is the start of the ids of 7 runs: ABD2222222222222, " +
+				"ABD3333333333333, ABD4444444444444, ABD5555555555555, " +
+				"ABD6666666666666 and 2 more; give more of the id"},
+		{prefix: "Z", kind: ErrNotFound, msg: "no run Z"},
+		{prefix: "QRSTUVWXYZ2345678", kind: ErrNotFound,
+			msg: "no run QRSTUVWXYZ2345678"},
+		{prefix: "A*", kind: ErrNotFound, msg: "no run A*"},
+		{prefix: "A?", kind: ErrNotFound, msg: "no run A?"},
+		{prefix: "AB%", kind: ErrNotFound, msg: "no run AB%"},
+		{prefix: "", kind: ErrInvalid, msg: "a run id is needed"},
+	} {
+		id, err := f.s.RunID(ctx, tt.prefix)
+		if tt.kind == nil {
+			if err != nil || id != tt.id {
+				t.Errorf("RunID(%q) = %q, %v; want %s", tt.prefix, id, err,
+					tt.id)
+			}
+			continue
+		}
+		if !errors.Is(err, tt.kind) || err.Error() != tt.msg || id != "" {
+			t.Errorf("RunID(%q) = %q, %v; want %v: %s", tt.prefix, id, err,
+				tt.kind, tt.msg)
+		}
 	}
 }
