@@ -1,0 +1,655 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/assanoff/skit/dbx"
+
+	"github.com/assanoff/stend/internal/hurl"
+)
+
+// The heartbeat of a run: the process that executes it calls Beat every
+// HeartbeatEvery; a running run whose heartbeat is older than StaleAfter
+// has lost its process and is marked Interrupted by whoever notices first
+// (InterruptStale, and Claim, CreateRun and RequestCancel before they look
+// at the running runs).
+const (
+	HeartbeatEvery = 10 * time.Second
+	StaleAfter     = 60 * time.Second
+)
+
+// Status is the state of a run.
+type Status string
+
+// The states of a run: queued until the agent claims it, running while a
+// process executes it, then one of the final states.
+const (
+	Queued      Status = "queued"      // waits for the agent
+	Running     Status = "running"     // a process executes it
+	Passed      Status = "passed"      // every file run passed
+	Failed      Status = "failed"      // a file run failed
+	Aborted     Status = "aborted"     // an error stopped it before its end
+	Canceled    Status = "canceled"    // a person canceled it
+	Interrupted Status = "interrupted" // its process went away
+)
+
+// Final tells whether s is the state of a run that has ended.
+func (s Status) Final() bool {
+	switch s {
+	case Passed, Failed, Aborted, Canceled, Interrupted:
+		return true
+	}
+	return false
+}
+
+// Trigger is what made a run.
+type Trigger string
+
+// The triggers of a run. A run of the CLI is executed by the stend suite
+// that made it; the others are queued for the agent.
+const (
+	TriggerCLI   Trigger = "cli"   // stend suite in a terminal
+	TriggerRerun Trigger = "rerun" // stend rerun
+	TriggerUI    Trigger = "ui"    // a button of the server's pages
+)
+
+// valid tells whether t is one of the triggers.
+func (t Trigger) valid() bool {
+	return t == TriggerCLI || t == TriggerRerun || t == TriggerUI
+}
+
+// Run is a run of the suites of a project.
+type Run struct {
+	ID        string // [A-Z2-7]{16}, as hurl.NewRunID makes it
+	ProjectID int64
+	Project   string // name of the project
+	Dir       string // absolute project directory the run came from
+	// Stand is the environ ID of the stand it runs on: stend-<project>
+	// [_<name>]; "" for a project without a manifest.
+	Stand        string
+	Name         string // copy name; "" for the default stand
+	Status       Status
+	Trigger      Trigger
+	RerunOf      string // id of the run it repeats; "" for none
+	Revision     string // git HEAD of the sources; "" outside git
+	Dirty        bool   // the sources had uncommitted changes
+	StendVersion string
+	Total        int // file runs to go: files x matrix variants
+	Passed       int // file runs that passed
+	Failed       int // file runs that failed
+	// PID is the process that executes the run: stend suite for a run of
+	// the CLI, the agent for the others; 0 while queued.
+	PID int
+	// PGID is the process group of the agent's children; 0 when none.
+	PGID    int
+	AliveAt time.Time // the last heartbeat; zero while queued
+	// CancelRequested is set by RequestCancel: the agent stops the run,
+	// and it ends Canceled.
+	CancelRequested bool
+	Error           string // the error it ended with; "" for none
+	CreatedAt       time.Time
+	StartedAt       time.Time // zero while queued
+	FinishedAt      time.Time // zero until it ends
+	UpdatedAt       time.Time // the time of its latest write
+	Results         []Result  // in order; only Store.Run fills them
+}
+
+// Agent tells whether the agent executes r: a run that was queued, not
+// made by stend suite in a terminal.
+func (r Run) Agent() bool {
+	return r.Trigger != TriggerCLI
+}
+
+// Result is the result of one file run of a run: a file of a suite, in one
+// matrix variant.
+type Result struct {
+	Seq int // order in the run, from 1; set by AddResult
+	// File is the path of the file in the project, with slashes:
+	// tests/<suite>/<file>.hurl.
+	File string
+	// TestID is the id of the test across runs; set by AddResult (see
+	// TestID).
+	TestID    string
+	Variant   string // the matrix variant: locale=de, region=eu
+	OK        bool
+	TimeMS    int
+	AssertsOK int // asserts that passed
+	Asserts   int // asserts in all
+}
+
+// NewRun is what CreateRun records of a new run.
+type NewRun struct {
+	ProjectID int64
+	Dir       string // absolute project directory
+	// Stand is the environ ID of its stand; "" without a manifest. A queued
+	// run needs one.
+	Stand        string
+	Name         string // copy name; "" for the default stand
+	Trigger      Trigger
+	RerunOf      string // id of the run it repeats; "" for none
+	Revision     string
+	Dirty        bool
+	StendVersion string
+	// PID is the process that executes the run, which starts running: a
+	// run of TriggerCLI needs one. 0 queues the run for the agent, as a
+	// run of the other triggers must be.
+	PID int
+}
+
+// validate returns ErrInvalid when the run n cannot be recorded.
+func (n NewRun) validate() error {
+	switch {
+	case n.Dir == "":
+		return errorf(ErrInvalid, "a run needs a directory")
+	case !n.Trigger.valid():
+		return errorf(ErrInvalid, "a run has no trigger %q", n.Trigger)
+	case n.PID < 0:
+		return errorf(ErrInvalid, "a run has no pid %d", n.PID)
+	case n.Trigger == TriggerCLI && n.PID == 0:
+		return errorf(ErrInvalid, "a run of the CLI needs its pid")
+	case n.Trigger != TriggerCLI && n.PID != 0:
+		return errorf(ErrInvalid, "a run of %s is queued: it has no pid",
+			n.Trigger)
+	case n.PID == 0 && n.Stand == "":
+		return errorf(ErrInvalid, "a queued run needs a stand")
+	}
+	return nil
+}
+
+// RunFilter selects the runs of Runs; its zero value selects all.
+type RunFilter struct {
+	Project string // name of the project; "" for all
+	Status  Status // "" for all
+	Limit   int    // the newest Limit runs; 0 for all
+}
+
+// Cursor is where Changed goes on from: the time of the latest write it
+// returned, of runs and of environments. The zero Cursor starts from the
+// beginning.
+type Cursor struct {
+	Runs time.Time
+	Envs time.Time
+}
+
+// Changes are the runs and environments written since a Cursor.
+type Changes struct {
+	Runs []Run // without results, by the time of their latest write
+	Envs []Env // by the time of their latest write
+	Next Cursor
+}
+
+// runRow is a row of runs, with the name of its project.
+type runRow struct {
+	ID           string  `db:"id"`
+	ProjectID    int64   `db:"project_id"`
+	Project      string  `db:"project"`
+	Dir          string  `db:"dir"`
+	Stand        string  `db:"stand"`
+	Name         string  `db:"name"`
+	Status       string  `db:"status"`
+	Trigger      string  `db:"trigger"`
+	RerunOf      *string `db:"rerun_of"`
+	Revision     string  `db:"revision"`
+	Dirty        bool    `db:"dirty"`
+	StendVersion string  `db:"stend_version"`
+	Total        int     `db:"total"`
+	Passed       int     `db:"passed"`
+	Failed       int     `db:"failed"`
+	PID          *int64  `db:"pid"`
+	PGID         *int64  `db:"pgid"`
+	AliveAt      *int64  `db:"alive_at"`
+	Cancel       bool    `db:"cancel"`
+	Error        string  `db:"error"`
+	CreatedAt    int64   `db:"created_at"`
+	StartedAt    *int64  `db:"started_at"`
+	FinishedAt   *int64  `db:"finished_at"`
+	UpdatedAt    int64   `db:"updated_at"`
+}
+
+// runColumns are the columns of a runRow, selected from runs.
+const runColumns = `id, project_id,
+(SELECT p.name FROM projects p WHERE p.id = runs.project_id) AS project,
+dir, stand, name, status, trigger, rerun_of, revision, dirty,
+stend_version, total, passed, failed, pid, pgid, alive_at, cancel, error,
+created_at, started_at, finished_at, updated_at`
+
+// run returns the Run of r.
+func (r runRow) run() Run {
+	return Run{
+		ID:              r.ID,
+		ProjectID:       r.ProjectID,
+		Project:         r.Project,
+		Dir:             r.Dir,
+		Stand:           r.Stand,
+		Name:            r.Name,
+		Status:          Status(r.Status),
+		Trigger:         Trigger(r.Trigger),
+		RerunOf:         deref(r.RerunOf),
+		Revision:        r.Revision,
+		Dirty:           r.Dirty,
+		StendVersion:    r.StendVersion,
+		Total:           r.Total,
+		Passed:          r.Passed,
+		Failed:          r.Failed,
+		PID:             int(deref(r.PID)),
+		PGID:            int(deref(r.PGID)),
+		AliveAt:         fromNullMillis(r.AliveAt),
+		CancelRequested: r.Cancel,
+		Error:           r.Error,
+		CreatedAt:       fromMillis(r.CreatedAt),
+		StartedAt:       fromNullMillis(r.StartedAt),
+		FinishedAt:      fromNullMillis(r.FinishedAt),
+		UpdatedAt:       fromMillis(r.UpdatedAt),
+	}
+}
+
+// resultRow is a row of results.
+type resultRow struct {
+	Seq       int    `db:"seq"`
+	File      string `db:"file"`
+	TestID    string `db:"test_id"`
+	Variant   string `db:"variant"`
+	OK        bool   `db:"ok"`
+	TimeMS    int    `db:"time_ms"`
+	AssertsOK int    `db:"asserts_ok"`
+	Asserts   int    `db:"asserts"`
+}
+
+// CreateRun records a new run with a new id: running, executed by n.PID,
+// or queued for the agent when n.PID is 0. A running run on a stand that
+// already has a live run is refused (ErrConflict, naming that run); a
+// project the history does not know is ErrNotFound.
+func (s *Store) CreateRun(ctx context.Context, n NewRun) (Run, error) {
+	if err := n.validate(); err != nil {
+		return Run{}, err
+	}
+	id := hurl.NewRunID()
+	var r Run
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		_, err := dbx.NamedQueryOne[int64](ctx, tx,
+			`SELECT id FROM projects WHERE id = :id`,
+			map[string]any{"id": n.ProjectID})
+		if errors.Is(err, dbx.ErrDBNotFound) {
+			return errorf(ErrNotFound, "no project with id %d", n.ProjectID)
+		}
+		if err != nil {
+			return err
+		}
+		arg := map[string]any{
+			"id": id, "project_id": n.ProjectID, "dir": n.Dir,
+			"stand": n.Stand, "name": n.Name, "status": Queued,
+			"trigger": n.Trigger, "rerun_of": nullString(n.RerunOf),
+			"revision": n.Revision, "dirty": n.Dirty,
+			"stend_version": n.StendVersion, "pid": nil, "started": nil,
+			"now": now,
+		}
+		if n.PID > 0 {
+			if err := standFree(ctx, tx, n.Stand, now); err != nil {
+				return err
+			}
+			arg["status"], arg["pid"], arg["started"] = Running, n.PID, now
+		}
+		err = dbx.NamedExec(ctx, tx, `INSERT INTO runs (id, project_id, dir,
+stand, name, status, trigger, rerun_of, revision, dirty, stend_version, pid,
+alive_at, created_at, started_at, updated_at) VALUES (:id, :project_id,
+:dir, :stand, :name, :status, :trigger, :rerun_of, :revision, :dirty,
+:stend_version, :pid, :started, :now, :started, :now)`, arg)
+		if err != nil {
+			return err
+		}
+		r, err = runByID(ctx, tx, id)
+		return err
+	})
+	return r, err
+}
+
+// standFree returns ErrConflict when stand, a stand of a project with a
+// manifest, has a running run; runs that lost their process are marked
+// interrupted first. Runs without a stand never conflict.
+func standFree(ctx context.Context, tx *dbx.Tx, stand string,
+	now int64) error {
+	if stand == "" {
+		return nil
+	}
+	if _, err := interruptStale(ctx, tx, now); err != nil {
+		return err
+	}
+	r, err := dbx.NamedQueryOne[runRow](ctx, tx, `SELECT `+runColumns+`
+FROM runs WHERE stand = :stand AND status = 'running'
+ORDER BY created_at, rowid LIMIT 1`, map[string]any{"stand": stand})
+	if errors.Is(err, dbx.ErrDBNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errorf(ErrConflict, "stand %s is busy: run %s is running on it "+
+		"(pid %d)", stand, r.ID, deref(r.PID))
+}
+
+// SetTotal records the number of file runs the running run id has to go,
+// once it knows them. It tells whether it did: false when the run is not
+// running.
+func (s *Store) SetTotal(ctx context.Context, id string,
+	total int) (bool, error) {
+	if total < 0 {
+		return false, errorf(ErrInvalid, "a run has no total %d", total)
+	}
+	return s.updateRunning(ctx, `UPDATE runs
+SET total = :total, updated_at = :now
+WHERE id = :id AND status = 'running'`, map[string]any{
+		"id": id, "total": total})
+}
+
+// AddResult records the result of the next file run of the running run id
+// and counts it as passed or failed; the store sets its Seq and TestID. It
+// tells whether it did: false when the run is not running, and then
+// nothing changes.
+func (s *Store) AddResult(ctx context.Context, id string,
+	res Result) (bool, error) {
+	if res.File == "" {
+		return false, errorf(ErrInvalid, "a result needs its file")
+	}
+	pass, fail := 0, 1
+	if res.OK {
+		pass, fail = 1, 0
+	}
+	arg := map[string]any{
+		"id": id, "file": res.File, "test_id": TestID(res.File, res.Variant),
+		"variant": res.Variant, "ok": pass, "time_ms": res.TimeMS,
+		"asserts_ok": res.AssertsOK, "asserts": res.Asserts,
+		"pass": pass, "fail": fail,
+	}
+	var added bool
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		arg["now"] = now
+		n, err := dbx.NamedExecRowsAffected(ctx, tx, `UPDATE runs
+SET passed = passed + :pass, failed = failed + :fail, updated_at = :now
+WHERE id = :id AND status = 'running'`, arg)
+		if added = n > 0; err != nil || !added {
+			return err
+		}
+		return dbx.NamedExec(ctx, tx, `INSERT INTO results (run_id, seq, file,
+test_id, variant, ok, time_ms, asserts_ok, asserts) VALUES (:id,
+(SELECT COALESCE(MAX(seq), 0) + 1 FROM results WHERE run_id = :id), :file,
+:test_id, :variant, :ok, :time_ms, :asserts_ok, :asserts)`, arg)
+	})
+	return added, err
+}
+
+// Beat refreshes the heartbeat of the running run id that the process pid
+// executes. It tells whether it did: false when the run is no longer
+// running, or not by pid. A heartbeat is no change of what the run shows:
+// it leaves the time of its latest write.
+func (s *Store) Beat(ctx context.Context, id string, pid int) (bool, error) {
+	return s.updateRunning(ctx, `UPDATE runs SET alive_at = :now
+WHERE id = :id AND status = 'running' AND pid = :pid`, map[string]any{
+		"id": id, "pid": pid})
+}
+
+// FinishRun ends the running run id with status, a final one, and the
+// error that ended it ("" for none); a run whose cancel was requested ends
+// Canceled instead. It tells whether it ended the run: false when the run
+// was no longer running, and then nothing changes.
+func (s *Store) FinishRun(ctx context.Context, id string, status Status,
+	msg string) (bool, error) {
+	if !status.Final() {
+		return false, errorf(ErrInvalid, "a run cannot end %s", status)
+	}
+	return s.updateRunning(ctx, `UPDATE runs
+SET status = CASE cancel WHEN 1 THEN 'canceled' ELSE :status END,
+  error = :error, finished_at = :now, updated_at = :now
+WHERE id = :id AND status = 'running'`, map[string]any{
+		"id": id, "status": status, "error": msg})
+}
+
+// updateRunning runs the update q of a running run with arg and the time
+// of the store, and tells whether it changed a row.
+func (s *Store) updateRunning(ctx context.Context, q string,
+	arg map[string]any) (bool, error) {
+	var changed bool
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		arg["now"] = now
+		n, err := dbx.NamedExecRowsAffected(ctx, tx, q, arg)
+		changed = n > 0
+		return err
+	})
+	return changed, err
+}
+
+// RequestCancel cancels the run id: a queued run is canceled at once; a
+// running run of the agent gets its cancel requested, and the agent stops
+// it. A running run of the CLI is refused with its pid (ErrConflict), as is
+// a run that has ended. It returns the run as the request left it.
+func (s *Store) RequestCancel(ctx context.Context, id string) (Run, error) {
+	var r Run
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		if _, err := interruptStale(ctx, tx, now); err != nil {
+			return err
+		}
+		cur, err := runByID(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		arg := map[string]any{"id": id, "now": now}
+		switch {
+		case cur.Status == Queued:
+			err = dbx.NamedExec(ctx, tx, `UPDATE runs
+SET status = 'canceled', cancel = 1, finished_at = :now, updated_at = :now
+WHERE id = :id AND status = 'queued'`, arg)
+		case cur.Status == Running && !cur.Agent():
+			return errorf(ErrConflict, "run %s runs in a terminal: stop it "+
+				"with Ctrl-C in its terminal (pid %d)", id, cur.PID)
+		case cur.Status == Running:
+			err = dbx.NamedExec(ctx, tx, `UPDATE runs
+SET cancel = 1, updated_at = :now
+WHERE id = :id AND status = 'running' AND cancel = 0`, arg)
+		default:
+			return errorf(ErrConflict, "run %s has ended: %s", id,
+				cur.Status)
+		}
+		if err != nil {
+			return err
+		}
+		r, err = runByID(ctx, tx, id)
+		return err
+	})
+	return r, err
+}
+
+// Claim takes the next run of the queue for the agent, the process pid: in
+// one transaction it marks the runs that lost their process interrupted,
+// then claims the oldest queued run whose stand has no running run and is
+// not held, which starts running by pid. It tells whether there was one.
+func (s *Store) Claim(ctx context.Context, pid int) (Run, bool, error) {
+	if pid <= 0 {
+		return Run{}, false, errorf(ErrInvalid, "the agent has no pid %d",
+			pid)
+	}
+	var (
+		r  Run
+		ok bool
+	)
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		ok = false
+		if _, err := interruptStale(ctx, tx, now); err != nil {
+			return err
+		}
+		arg := map[string]any{"pid": pid, "now": now}
+		id, err := dbx.NamedQueryOne[string](ctx, tx, `SELECT q.id
+FROM runs q
+WHERE q.status = 'queued'
+  AND NOT EXISTS (SELECT 1 FROM runs r
+    WHERE r.stand = q.stand AND r.status = 'running')
+  AND NOT EXISTS (SELECT 1 FROM envs e
+    WHERE e.id = q.stand AND e.held_until > :now)
+ORDER BY q.created_at, q.rowid LIMIT 1`, arg)
+		if errors.Is(err, dbx.ErrDBNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		arg["id"] = id
+		err = dbx.NamedExec(ctx, tx, `UPDATE runs
+SET status = 'running', pid = :pid, alive_at = :now, started_at = :now,
+  updated_at = :now
+WHERE id = :id AND status = 'queued'`, arg)
+		if err != nil {
+			return err
+		}
+		r, err = runByID(ctx, tx, id)
+		ok = err == nil
+		return err
+	})
+	return r, ok, err
+}
+
+// InterruptStale marks the running runs whose heartbeat is older than
+// StaleAfter interrupted: their process went away without ending them. It
+// returns how many it marked.
+func (s *Store) InterruptStale(ctx context.Context) (int, error) {
+	var n int64
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		var err error
+		n, err = interruptStale(ctx, tx, now)
+		return err
+	})
+	return int(n), err
+}
+
+// interruptStale marks the running runs whose heartbeat is older than
+// StaleAfter at now interrupted, ended at their last heartbeat, and
+// returns how many it marked.
+func interruptStale(ctx context.Context, tx *dbx.Tx,
+	now int64) (int64, error) {
+	return dbx.NamedExecRowsAffected(ctx, tx, `UPDATE runs
+SET status = 'interrupted',
+  error = printf('its process (pid %d) gave no heartbeat for %d s', pid,
+    :after),
+  finished_at = COALESCE(alive_at, :now), updated_at = :now
+WHERE status = 'running' AND (alive_at IS NULL OR alive_at < :stale)`,
+		map[string]any{"now": now, "stale": now - StaleAfter.Milliseconds(),
+			"after": int64(StaleAfter / time.Second)})
+}
+
+// Run returns the run id with its results.
+func (s *Store) Run(ctx context.Context, id string) (Run, error) {
+	r, err := runByID(ctx, s.db, id)
+	if err != nil {
+		return Run{}, err
+	}
+	rows, err := dbx.NamedQueryList[resultRow](ctx, s.db, `SELECT seq, file,
+test_id, variant, ok, time_ms, asserts_ok, asserts FROM results
+WHERE run_id = :id ORDER BY seq`, map[string]any{"id": id})
+	if err != nil {
+		return Run{}, err
+	}
+	for _, row := range rows {
+		r.Results = append(r.Results, Result(row))
+	}
+	return r, nil
+}
+
+// runByID returns the run id, without its results; an unknown run is
+// ErrNotFound.
+func runByID(ctx context.Context, q dbx.Querier, id string) (Run, error) {
+	r, err := dbx.NamedQueryOne[runRow](ctx, q, `SELECT `+runColumns+`
+FROM runs WHERE id = :id`, map[string]any{"id": id})
+	if errors.Is(err, dbx.ErrDBNotFound) {
+		return Run{}, errorf(ErrNotFound, "no run %s", id)
+	}
+	if err != nil {
+		return Run{}, err
+	}
+	return r.run(), nil
+}
+
+// Runs returns the runs f selects, without their results, newest first.
+func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
+	var where []string
+	if f.Project != "" {
+		where = append(where,
+			`project_id = (SELECT id FROM projects WHERE name = :project)`)
+	}
+	if f.Status != "" {
+		where = append(where, `status = :status`)
+	}
+	q := `SELECT ` + runColumns + ` FROM runs`
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, ` AND `)
+	}
+	q += ` ORDER BY created_at DESC, rowid DESC`
+	if f.Limit > 0 {
+		q += ` LIMIT :limit`
+	}
+	return queryRuns(ctx, s.db, q, map[string]any{
+		"project": f.Project, "status": f.Status, "limit": f.Limit})
+}
+
+// Changed returns the runs and environments written at or after the times
+// of since, and the Cursor of the next call. Writes take their time once
+// they hold the write lock, so the times grow in the order the writes
+// commit: a caller that goes on from Next misses no write, and gets the
+// rows of the millisecond of Next again.
+func (s *Store) Changed(ctx context.Context, since Cursor) (Changes, error) {
+	ch := Changes{Next: since}
+	runs, err := queryRuns(ctx, s.db, `SELECT `+runColumns+` FROM runs
+WHERE updated_at >= :since ORDER BY updated_at, rowid`,
+		map[string]any{"since": millis(since.Runs)})
+	if err != nil {
+		return Changes{}, err
+	}
+	envs, err := dbx.NamedQueryList[envRow](ctx, s.db, `SELECT `+envColumns+`
+FROM envs WHERE updated_at >= :since ORDER BY updated_at, id`,
+		map[string]any{"since": millis(since.Envs)})
+	if err != nil {
+		return Changes{}, err
+	}
+	ch.Runs = runs
+	if len(runs) > 0 {
+		ch.Next.Runs = runs[len(runs)-1].UpdatedAt
+	}
+	for _, e := range envs {
+		ch.Envs = append(ch.Envs, e.env())
+	}
+	if len(envs) > 0 {
+		ch.Next.Envs = ch.Envs[len(envs)-1].UpdatedAt
+	}
+	return ch, nil
+}
+
+// queryRuns returns the runs of the query q of runRows with arg.
+func queryRuns(ctx context.Context, db dbx.Querier, q string,
+	arg map[string]any) ([]Run, error) {
+	rows, err := dbx.NamedQueryList[runRow](ctx, db, q, arg)
+	if err != nil {
+		return nil, err
+	}
+	runs := make([]Run, len(rows))
+	for i, r := range rows {
+		runs[i] = r.run()
+	}
+	return runs, nil
+}
+
+// nullString returns s as a value of a column that may be NULL: NULL for
+// "".
+func nullString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// deref returns the value p points to, or the zero value for nil.
+func deref[T any](p *T) T {
+	var v T
+	if p != nil {
+		v = *p
+	}
+	return v
+}

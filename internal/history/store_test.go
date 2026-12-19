@@ -7,21 +7,31 @@ import (
 	"time"
 
 	"github.com/assanoff/skit/dbx"
+
+	"github.com/assanoff/stend/internal/hurl"
 )
 
-// addRun adds a run of the project projectID with status, as a row: the
-// runs of the store come with task 3.
-func addRun(t *testing.T, s *Store, id string, projectID int64,
-	status string) {
+// addRun records a run of the project projectID that is in status by now,
+// through the store, and returns its id: a queued run on a stand of its
+// own, a running run of the CLI, or a run of the CLI that ended in status.
+func addRun(t *testing.T, s *Store, projectID int64, status Status) string {
 	t.Helper()
-	err := dbx.NamedExec(t.Context(), s.db, `INSERT INTO runs (id,
-project_id, dir, stand, name, status, trigger, revision, dirty,
-stend_version, created_at, updated_at) VALUES (:id, :project_id, '/src',
-'', '', :status, 'cli', '', 0, 'dev', 0, 0)`, map[string]any{
-		"id": id, "project_id": projectID, "status": status})
+	ctx := t.Context()
+	n := NewRun{ProjectID: projectID, Dir: "/src", Trigger: TriggerCLI,
+		PID: 4242, StendVersion: "dev"}
+	if status == Queued {
+		n.Trigger, n.PID, n.Stand = TriggerRerun, 0, "stend-q-"+hurl.NewRunID()
+	}
+	r, err := s.CreateRun(ctx, n)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if status.Final() {
+		if ok, err := s.FinishRun(ctx, r.ID, status, ""); err != nil || !ok {
+			t.Fatalf("FinishRun(%s): %t, %v", status, ok, err)
+		}
+	}
+	return r.ID
 }
 
 // names returns the names of ps.
@@ -90,7 +100,7 @@ func TestProjects(t *testing.T) {
 			orders = p
 		}
 	}
-	addRun(t, s, "RUN1", orders.ID, "passed")
+	addRun(t, s, orders.ID, Passed)
 
 	if err := s.RemoveProject(ctx, "orders"); err != nil {
 		t.Fatal(err)
@@ -127,7 +137,8 @@ func TestProjects(t *testing.T) {
 // a queued or running run is refused until its runs end.
 func TestRemoveProject(t *testing.T) {
 	ctx := t.Context()
-	s := openTestStore(t, newTestClock())
+	clock := newTestClock()
+	s := openTestStore(t, clock)
 
 	if err := s.RemoveProject(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("rm of an unknown project: %v", err)
@@ -136,18 +147,16 @@ func TestRemoveProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addRun(t, s, "QUEUED", p.ID, "queued")
-	addRun(t, s, "RUNNING", p.ID, "running")
-	addRun(t, s, "FAILED", p.ID, "failed")
+	queued := addRun(t, s, p.ID, Queued)
+	addRun(t, s, p.ID, Running)
+	addRun(t, s, p.ID, Failed)
 
 	err = s.RemoveProject(ctx, "orders")
 	if !errors.Is(err, ErrConflict) ||
 		!strings.Contains(err.Error(), "2 runs queued or running") {
 		t.Errorf("rm with 2 live runs: %v", err)
 	}
-	err = dbx.Exec(ctx, s.db, `UPDATE runs SET status = 'canceled'
-WHERE id = 'QUEUED'`)
-	if err != nil {
+	if _, err := s.RequestCancel(ctx, queued); err != nil {
 		t.Fatal(err)
 	}
 	err = s.RemoveProject(ctx, "orders")
@@ -155,10 +164,9 @@ WHERE id = 'QUEUED'`)
 		!strings.Contains(err.Error(), "1 run queued or running") {
 		t.Errorf("rm with 1 live run: %v", err)
 	}
-	err = dbx.Exec(ctx, s.db, `UPDATE runs SET status = 'interrupted'
-WHERE id = 'RUNNING'`)
-	if err != nil {
-		t.Fatal(err)
+	clock.move(StaleAfter + time.Millisecond)
+	if n, err := s.InterruptStale(ctx); err != nil || n != 1 {
+		t.Fatalf("InterruptStale: %d, %v", n, err)
 	}
 	if err := s.RemoveProject(ctx, "orders"); err != nil {
 		t.Fatal(err)

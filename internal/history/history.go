@@ -8,6 +8,12 @@
 // agent's children, the server): the database is in WAL mode, every
 // transaction begins immediate, and a busy writer is waited for. Times are
 // stored as Unix milliseconds.
+//
+// The runs table is also the queue of the agent: a run is queued, the
+// agent claims it (Claim), a process executes it and keeps it alive with a
+// heartbeat (Beat), and it ends in one of the final states. Every change
+// of a running run is conditional on its being running, so a late write of
+// a process whose run has ended changes nothing.
 package history
 
 import (
@@ -118,6 +124,17 @@ func (s *Store) Home() string {
 // the home directory. It is created by whoever writes the first file.
 func (s *Store) RunDir(id string) string {
 	return filepath.Join(s.home, runsDir, id)
+}
+
+// write runs fn in a transaction with the time of the store's clock, as
+// stored. Every transaction begins immediate, so the time is taken once it
+// holds the write lock: the times writes store grow in the order the
+// writes commit, which Changed relies on.
+func (s *Store) write(ctx context.Context,
+	fn func(tx *dbx.Tx, now int64) error) error {
+	return dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
+		return fn(tx, millis(s.now()))
+	})
 }
 
 // millis returns t as stored: Unix milliseconds.

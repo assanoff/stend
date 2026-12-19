@@ -154,6 +154,10 @@ type envRow struct {
 	UpdatedAt int64  `db:"updated_at"`
 }
 
+// envColumns are the columns of an envRow.
+const envColumns = `id, project_id, dir, name, held_until, held_by,
+updated_at`
+
 // env returns the Env of r.
 func (r envRow) env() Env {
 	return Env{
@@ -181,16 +185,17 @@ ON CONFLICT (id) DO UPDATE SET
   name = excluded.name, updated_at = excluded.updated_at
 WHERE project_id <> excluded.project_id OR dir <> excluded.dir
   OR name <> excluded.name`
-	return dbx.NamedExec(ctx, s.db, q, map[string]any{
-		"id": id, "project_id": projectID, "dir": dir, "name": name,
-		"now": millis(s.now()),
+	return s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		return dbx.NamedExec(ctx, tx, q, map[string]any{
+			"id": id, "project_id": projectID, "dir": dir, "name": name,
+			"now": now,
+		})
 	})
 }
 
 // Envs returns the environments, by id.
 func (s *Store) Envs(ctx context.Context) ([]Env, error) {
-	const q = `SELECT id, project_id, dir, name, held_until, held_by,
-updated_at FROM envs ORDER BY id`
+	const q = `SELECT ` + envColumns + ` FROM envs ORDER BY id`
 	rows, err := dbx.QueryList[envRow](ctx, s.db, q)
 	if err != nil {
 		return nil, err
@@ -207,16 +212,15 @@ updated_at FROM envs ORDER BY id`
 // not replace a person's hold that has not ended.
 func (s *Store) Hold(ctx context.Context, id string, until time.Time,
 	by string) error {
-	now := s.now()
 	if by == "" {
 		return errorf(ErrInvalid, "a hold needs a holder")
 	}
-	if !until.After(now) {
-		return errorf(ErrInvalid, "a hold must end in the future")
-	}
-	return dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
+	return s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		if millis(until) <= now {
+			return errorf(ErrInvalid, "a hold must end in the future")
+		}
 		arg := map[string]any{"id": id, "until": millis(until), "by": by,
-			"user": ByUser, "now": millis(now)}
+			"user": ByUser, "now": now}
 		if err := envExists(ctx, tx, arg); err != nil {
 			return err
 		}
@@ -231,8 +235,8 @@ WHERE id = :id AND (:by = :user OR held_by <> :user
 // whoever holds it when by is empty; it tells whether it ended one.
 func (s *Store) Release(ctx context.Context, id, by string) (bool, error) {
 	var released bool
-	err := dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
-		arg := map[string]any{"id": id, "by": by, "now": millis(s.now())}
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		arg := map[string]any{"id": id, "by": by, "now": now}
 		if err := envExists(ctx, tx, arg); err != nil {
 			return err
 		}
@@ -250,9 +254,8 @@ WHERE id = :id AND held_until IS NOT NULL AND (:by = '' OR held_by = :by)`,
 // it; an environment the history does not know is not held.
 func (s *Store) Held(ctx context.Context, id string,
 	now time.Time) (Hold, bool, error) {
-	r, err := dbx.NamedQueryOne[envRow](ctx, s.db, `SELECT id, project_id,
-dir, name, held_until, held_by, updated_at FROM envs WHERE id = :id`,
-		map[string]any{"id": id})
+	r, err := dbx.NamedQueryOne[envRow](ctx, s.db, `SELECT `+envColumns+`
+FROM envs WHERE id = :id`, map[string]any{"id": id})
 	if errors.Is(err, dbx.ErrDBNotFound) {
 		return Hold{}, false, nil
 	}
