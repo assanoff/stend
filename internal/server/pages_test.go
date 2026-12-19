@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"html"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/version"
 )
@@ -166,7 +169,7 @@ func TestPages_Shell(t *testing.T) {
 			`Environments</a>`,
 	}
 	for path, title := range map[string]string{"/projects": "Projects",
-		"/runs": "Runs"} {
+		"/runs": "Runs", "/envs": "Environments"} {
 		a := page(t, s, path, 200)
 		wantHas(t, a.body, "<title>"+title+" - stend</title>",
 			`<script src="/assets/hx-sse.js"></script>`,
@@ -410,7 +413,7 @@ func TestPages_HistoryError(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/projects", "/runs",
-		"/runs/AAAAAAAAAAAAAAAA"} {
+		"/runs/AAAAAAAAAAAAAAAA", "/envs"} {
 		a := call(s, "GET", path, "")
 		if a.status != 500 || !strings.HasPrefix(a.header.Get(
 			"Content-Type"), "text/plain") {
@@ -423,7 +426,8 @@ func TestPages_HistoryError(t *testing.T) {
 		t.Errorf("POST /projects: %d %s, want 500", a.status, a.body)
 	}
 	for _, path := range []string{"/runs/AAAAAAAAAAAAAAAA/rerun",
-		"/runs/AAAAAAAAAAAAAAAA/cancel"} {
+		"/runs/AAAAAAAAAAAAAAAA/cancel", "/envs/stend-orders/hold",
+		"/envs/stend-orders/release"} {
 		a := postForm(s, path, nil)
 		if a.status != 500 || !strings.HasPrefix(a.header.Get(
 			"Content-Type"), "text/plain") {
@@ -939,5 +943,340 @@ func TestRunPage_Cancel(t *testing.T) {
 		running.CancelRequested {
 		t.Errorf("the run in a terminal after a refused cancel: %+v, %v",
 			running, err)
+	}
+}
+
+// envsBed is a running server whose history holds a stand of each kind the
+// environments page shows: of the project orders, stend-orders, up, held
+// by a person, whose latest run passed; stend-orders_b, not up, held by
+// its failed run of the agent; stend-orders_c, not up, whose hold ended,
+// with a queued run; and stend-billing, of another checkout, without runs.
+type envsBed struct {
+	s     *Server
+	drv   *countingDriver
+	dir   string // the directory of orders
+	until time.Time
+	// passed ran on stend-orders, failed on stend-orders_b and holds it,
+	// queued waits for stend-orders_c.
+	passed, failed, queued history.Run
+}
+
+// newEnvsBed returns an envsBed on a server that runs no agent.
+func newEnvsBed(t *testing.T) *envsBed {
+	t.Helper()
+	ctx := t.Context()
+	drv := &countingDriver{calls: map[string]int{}}
+	drv.services = map[string][]environ.Service{"stend-orders": upServices}
+	drv.errs = map[string]error{"stend-billing": &compose.ForeignError{
+		ID: "stend-billing", Dir: "/elsewhere/billing"}}
+	b := &envsBed{drv: drv, dir: newProject(t, "orders")}
+	var orders history.Project
+	b.s, orders = newEventsServer(t, drv, b.dir)
+	s := b.s
+	billingDir := newProject(t, "billing")
+	billing, err := s.store.EnsureProject(ctx, "billing", billingDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []struct {
+		id, dir, name string
+		project       int64
+	}{
+		{"stend-orders", b.dir, "", orders.ID},
+		{"stend-orders_b", b.dir, "b", orders.ID},
+		{"stend-orders_c", b.dir, "c", orders.ID},
+		{"stend-billing", billingDir, "", billing.ID},
+	} {
+		if err := s.store.EnsureEnv(ctx, e.id, e.project, e.dir,
+			e.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must := func(r history.Run, err error) history.Run {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	b.passed = finished(t, s, history.NewRun{ProjectID: orders.ID,
+		Dir: b.dir, Stand: "stend-orders"}, history.Passed, true)
+	b.until = time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	if err := s.store.Hold(ctx, "stend-orders", b.until,
+		history.ByUser); err != nil {
+		t.Fatal(err)
+	}
+
+	b.failed = must(s.store.CreateRun(ctx, history.NewRun{
+		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_b",
+		Name: "b", Trigger: history.TriggerUI}))
+	if got, ok, err := s.store.Claim(ctx, 777); err != nil || !ok ||
+		got.ID != b.failed.ID {
+		t.Fatalf("Claim: %+v, %t, %v", got, ok, err)
+	}
+	if _, err := s.store.FinishRun(ctx, b.failed.ID, history.Failed,
+		""); err != nil {
+		t.Fatal(err)
+	}
+	b.failed = must(s.store.Run(ctx, b.failed.ID))
+	if err := s.store.Hold(ctx, "stend-orders_b",
+		time.Now().Add(30*time.Minute), b.failed.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// A hold of a person that ended an hour ago, then a run that waits.
+	past := time.Now().Add(-2 * time.Hour)
+	st, err := history.Open(ctx, s.cfg.Home,
+		history.WithClock(func() time.Time { return past }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.Hold(ctx, "stend-orders_c", past.Add(time.Hour), history.ByUser)
+	if err := errors.Join(err, st.Close()); err != nil {
+		t.Fatal(err)
+	}
+	b.queued = must(s.store.CreateRun(ctx, history.NewRun{
+		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_c",
+		Name: "c", Trigger: history.TriggerUI}))
+	return b
+}
+
+// envRowsRE finds the rows of the environments list, with their ids.
+var envRowsRE = regexp.MustCompile(`(?s)<tr id="env-([^"]+)".*?</tr>`)
+
+// envRows returns the rows of the environments list in body, by id, and
+// the ids in their order.
+func envRows(body string) (map[string]string, []string) {
+	rows := map[string]string{}
+	var ids []string
+	for _, m := range envRowsRE.FindAllStringSubmatch(body, -1) {
+		rows[m[1]] = m[0]
+		ids = append(ids, m[1])
+	}
+	return rows, ids
+}
+
+// TestEnvsPage: the stands of the history by id, each with its state and
+// why it is not up, its hold and who holds it, its latest run, the link to
+// its UI through the proxy and the buttons that hold it, and release it
+// while it is held; a hold that has ended is not shown. The page shows the
+// list its live events start with.
+func TestEnvsPage(t *testing.T) {
+	b := newEnvsBed(t)
+	a := page(t, b.s, "/envs", 200)
+	wantHas(t, a.body, "<title>Environments - stend</title>",
+		`<a href="/envs" class="nav-link active" hx-boost="true">`+
+			`Environments</a>`,
+		`<div hidden hx-sse:connect="/events?page=envs" `+
+			`hx-config="sse.reconnectMaxDelay:5s"></div>`,
+		`<table class="table envs-table">`, "<th>Actions</th>")
+	wantHasNot(t, a.body, "alert-error", "envs-empty")
+	rows, ids := envRows(a.body)
+	if got := strings.Join(ids, " "); got != "stend-billing stend-orders "+
+		"stend-orders_b stend-orders_c" {
+		t.Errorf("stands %s, want all of them by id", got)
+	}
+	hold := func(id string) []string {
+		return []string{
+			`<form class="inline-form" method="post" action="/envs/` + id +
+				`/hold"><input type="hidden" name="for" value="30m">`,
+			`title="Keep the agent off the stand for 30 minutes from now">`,
+			"Hold 30 m</button>",
+			`<input type="hidden" name="for" value="2h">`,
+			`title="Keep the agent off the stand for 2 hours from now">`,
+			"Hold 2 h</button>",
+		}
+	}
+	release := func(id string) string {
+		return `<form class="inline-form" method="post" action="/envs/` +
+			id + `/release">`
+	}
+	tests := []struct {
+		id       string
+		has, not []string
+	}{
+		{id: "stend-orders", has: append(hold("stend-orders"),
+			`<tr id="env-stend-orders" class="env-row is-up">`,
+			`<a href="/envs/stend-orders/" title="Open its UI through `+
+				`stend server at orders.localhost">stend-orders<svg`,
+			`<td class="env-dir">`+html.EscapeString(b.dir)+`</td>`,
+			`<span class="tag tag-success env-state">up</span></td>`,
+			`<td class="env-hold">held until `+timeHTML(b.until)+
+				` by a person</td>`,
+			`<td class="env-last"><a href="/runs/`+b.passed.ID+`">`+
+				b.passed.ID+`</a> <span class="tag tag-success `+
+				`run-status">passed</span></td>`,
+			release("stend-orders")),
+			not: []string{"env-message"}},
+		{id: "stend-orders_b", has: append(hold("stend-orders_b"),
+			`<tr id="env-stend-orders_b" class="env-row is-down">`,
+			`title="Open its UI through stend server at `+
+				`b.orders.localhost"`,
+			`<span class="tag tag-gray env-state">down</span>`+
+				`<p class="env-message">the stand stend-orders_b is not up: `,
+			"by the failed run <a class=\"run-id\" href=\"/runs/"+
+				b.failed.ID+"\">"+b.failed.ID+"</a></td>",
+			`run-status">failed</span>`, release("stend-orders_b"))},
+		{id: "stend-orders_c", has: append(hold("stend-orders_c"),
+			`<tr id="env-stend-orders_c" class="env-row is-down">`,
+			`<td class="env-hold"><span class="text-muted">not held</span>`,
+			`<a href="/runs/`+b.queued.ID+`">`,
+			`<span class="tag tag-gray run-status">queued</span>`),
+			not: []string{"held until", "waiting", "/release"}},
+		{id: "stend-billing", has: append(hold("stend-billing"),
+			`<tr id="env-stend-billing" class="env-row is-foreign">`,
+			`<span class="tag tag-warning env-state">foreign</span>`+
+				`<p class="env-message">`,
+			"belongs to /elsewhere/billing",
+			`<td class="env-hold"><span class="text-muted">not held</span>`,
+			`<td class="env-last"></td>`),
+			not: []string{"/release"}},
+	}
+	for _, tt := range tests {
+		wantHas(t, rows[tt.id], tt.has...)
+		wantHasNot(t, rows[tt.id], tt.not...)
+	}
+
+	// The stream of the page starts with the same list.
+	tbody := regexp.MustCompile(`(?s)<tbody id="envs-rows"[^>]*>.*?</tbody>`).
+		FindString(a.body)
+	e := openEvents(t, b.s, "?page=envs")
+	sent := strings.Replace(e.next(), ` hx-swap-oob="true"`, "", 1)
+	if sent != tbody {
+		t.Errorf("the page shows\n%s\nthe stream sends\n%s", tbody, sent)
+	}
+}
+
+// TestEnvsPage_Empty: a history without stands shows a list that says so,
+// connected to the events that bring the first one.
+func TestEnvsPage_Empty(t *testing.T) {
+	s := newServer(t, Config{Driver: &fakeDriver{}})
+	a := page(t, s, "/envs", 200)
+	wantHas(t, a.body,
+		`<div hidden hx-sse:connect="/events?page=envs" `+
+			`hx-config="sse.reconnectMaxDelay:5s"></div>`,
+		"<tbody id=\"envs-rows\">\n<tr class=\"envs-empty\"><td colspan=\"6\">"+
+			"No environments yet: stend suite records the stand of a "+
+			"project with .stend/stend.yaml here.</td></tr>\n</tbody>")
+}
+
+// TestEnvsPage_Hold: the buttons hold a stand for a person for 30 minutes
+// or 2 hours from now, over any hold, as stend env hold does, and go back
+// to the page; a hold the page cannot give is refused on the page with
+// why, and changes nothing.
+func TestEnvsPage_Hold(t *testing.T) {
+	b := newEnvsBed(t)
+	ctx := t.Context()
+	held := func(id string) history.Hold {
+		t.Helper()
+		h, ok, err := b.s.store.Held(ctx, id, time.Now())
+		if err != nil || !ok {
+			t.Fatalf("%s: %+v, %t, %v: want it held", id, h, ok, err)
+		}
+		return h
+	}
+	tests := []struct {
+		id, for_ string
+		d        time.Duration
+	}{
+		{"stend-orders_c", "30m", 30 * time.Minute}, // its hold ended
+		{"stend-billing", "2h", 2 * time.Hour},      // never held
+		{"stend-orders_b", "30m", 30 * time.Minute}, // held by its run
+		{"stend-orders", "2h", 2 * time.Hour},       // held by a person
+		{"stend-orders", "", 30 * time.Minute},      // the field missing
+		{"stend-orders", " 2h\n", 2 * time.Hour},
+	}
+	for _, tt := range tests {
+		before := time.Now()
+		values := url.Values{}
+		if tt.for_ != "" {
+			values.Set("for", tt.for_)
+		}
+		a := postForm(b.s, "/envs/"+tt.id+"/hold", values)
+		after := time.Now()
+		if a.status != 303 || a.header.Get("Location") != "/envs" {
+			t.Fatalf("hold %s for %q: %d to %q, want 303 to /envs", tt.id,
+				tt.for_, a.status, a.header.Get("Location"))
+		}
+		h := held(tt.id)
+		if h.By != history.ByUser ||
+			h.Until.Before(before.Add(tt.d).Truncate(time.Millisecond)) ||
+			h.Until.After(after.Add(tt.d)) {
+			t.Errorf("hold %s for %q: %+v, want a person's for %s", tt.id,
+				tt.for_, h, tt.d)
+		}
+	}
+	page := page(t, b.s, "/envs", 200)
+	rows, _ := envRows(page.body)
+	wantHas(t, rows["stend-orders_b"], "by a person", "/release")
+	wantHasNot(t, rows["stend-orders_b"], "failed run")
+
+	was := held("stend-orders")
+	for _, refused := range []struct {
+		id, for_ string
+		status   int
+		msg      string
+	}{
+		{"stend-orders", "soon", 400, "for soon: want how long to hold " +
+			"the environment, as 30m or 2h"},
+		{"stend-orders", "-5m", 400, "for -5m: want how long"},
+		{"stend-orders", "0s", 400, "for 0s: want how long"},
+		{"stend-nope", "30m", 404, "no environment stend-nope"},
+		{"<b>x</b>", "30m", 404, "no environment <b>x</b>"},
+	} {
+		a := postForm(b.s, "/envs/"+url.PathEscape(refused.id)+"/hold",
+			url.Values{"for": {refused.for_}})
+		wantPage(t, a, refused.status)
+		wantHas(t, a.body, `<div class="alert alert-error envs-alert" `+
+			`role="alert">`+html.EscapeString(refused.msg),
+			`<tr id="env-stend-orders" `, `hx-sse:connect="/events?page=envs"`)
+	}
+	if h := held("stend-orders"); h != was {
+		t.Errorf("the hold after the refused ones %+v, want %+v", h, was)
+	}
+
+	req := httptest.NewRequest("POST", "http://localhost:7070/envs/"+
+		"stend-billing/hold", strings.NewReader("for=30m"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	if a := serve(b.s.Handler(), req); a.status != 403 {
+		t.Errorf("a hold of another site: %d %s, want 403", a.status, a.body)
+	}
+}
+
+// TestEnvsPage_Release: the button Release ends the hold of a stand,
+// whoever holds it, as stend env hold --release does, and goes back to the
+// page; a stand that is not held stays so; one the history does not know
+// is refused on the page.
+func TestEnvsPage_Release(t *testing.T) {
+	b := newEnvsBed(t)
+	ctx := t.Context()
+	// held by a person, by a failed run, held no more, never held
+	for _, id := range []string{"stend-orders", "stend-orders_b",
+		"stend-orders_c", "stend-billing"} {
+		a := postForm(b.s, "/envs/"+id+"/release", nil)
+		if a.status != 303 || a.header.Get("Location") != "/envs" {
+			t.Fatalf("release of %s: %d to %q, want 303 to /envs", id,
+				a.status, a.header.Get("Location"))
+		}
+		if h, ok, err := b.s.store.Held(ctx, id, time.Now()); err != nil ||
+			ok {
+			t.Errorf("%s after the release: %+v, %t, %v", id, h, ok, err)
+		}
+	}
+	a := page(t, b.s, "/envs", 200)
+	wantHasNot(t, a.body, "held until", "/release")
+	wantHas(t, a.body, `<a href="/runs/`+b.failed.ID+`">`)
+
+	a = postForm(b.s, "/envs/stend-nope/release", nil)
+	wantPage(t, a, 404)
+	wantHas(t, a.body, `<div class="alert alert-error envs-alert" `+
+		`role="alert">no environment stend-nope</div>`)
+	if a := call(b.s, "GET", "/envs/stend-orders/release", ""); a.status !=
+		302 || a.header.Get("Location") !=
+		"http://orders.localhost:7070/release" {
+		t.Errorf("GET of a button: %d to %q, want the UI of the stand",
+			a.status, a.header.Get("Location"))
 	}
 }

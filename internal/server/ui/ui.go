@@ -107,6 +107,17 @@ type RunView struct {
 	Error string
 }
 
+// EnvsView is the environments page.
+type EnvsView struct {
+	// Events is the URL of the live events of the list.
+	Events string
+	// RowsHTML is the markup of the body of the list, <tbody
+	// id="envs-rows">, which the events swap.
+	RowsHTML string
+	// Error says why a hold or a release was refused.
+	Error string
+}
+
 // runsURL is the runs page of the project.
 func runsURL(project string) templ.SafeURL {
 	return templ.SafeURL("/runs?" + url.Values{"project": {project}}.Encode())

@@ -478,7 +478,7 @@ func part(name string) string {
 
 // newEventsServer returns a running server whose poller polls every few
 // milliseconds, with the project orders in dir.
-func newEventsServer(t *testing.T, drv *fakeDriver,
+func newEventsServer(t *testing.T, drv environ.Driver,
 	dir string) (*Server, history.Project) {
 	t.Helper()
 	s := newServer(t, Config{Driver: drv})
@@ -740,9 +740,12 @@ func TestEvents_Envs(t *testing.T) {
 	e := openEvents(t, s, "?page=envs")
 	m := e.want("the list", `<tbody id="envs-rows" hx-swap-oob="true">`,
 		`<tr id="env-stend-orders" class="env-row is-up">`,
-		`<a href="/envs/stend-orders/">`, `env-state" title="">up<`,
-		`<td class="env-last"></td>`)
-	if strings.Contains(m, "held until") {
+		`<a href="/envs/stend-orders/" title="Open its UI through stend `+
+			`server at orders.localhost">stend-orders<svg`,
+		`<span class="tag tag-success env-state">up</span></td>`,
+		`<td class="env-hold"><span class="text-muted">not held</span>`,
+		`<td class="env-last"></td>`, `action="/envs/stend-orders/hold"`)
+	if strings.Contains(m, "held until") || strings.Contains(m, "release") {
 		t.Errorf("a hold in the list:\n%s", m)
 	}
 
@@ -774,7 +777,7 @@ func TestEvents_Envs(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.want("the hold", `<tr id="env-stend-orders"`, "held until",
-		"by a person")
+		"by a person", `action="/envs/stend-orders/release"`)
 
 	if err := s.store.EnsureEnv(ctx, "stend-orders_b", orders.ID, dir,
 		"b"); err != nil {
@@ -787,6 +790,133 @@ func TestEvents_Envs(t *testing.T) {
 		strings.Index(m, `"env-stend-orders_b"`) {
 		t.Errorf("the list is not by id:\n%s", m)
 	}
+}
+
+// TestEvents_HoldEnds: when the hold of a stand ends by itself, which
+// writes nothing, the stream of each page sends what the page shows of it
+// again, without the hold and without looking the stand up: the row of the
+// stand, the row of its queued run and the status of that run.
+func TestEvents_HoldEnds(t *testing.T) {
+	drv := &countingDriver{calls: map[string]int{}}
+	drv.services = map[string][]environ.Service{}
+	drv.errs = map[string]error{}
+	dir := newProject(t, "orders")
+	s, orders := newEventsServer(t, drv, dir)
+	ctx := t.Context()
+	if err := s.store.EnsureEnv(ctx, "stend-orders", orders.ID, dir,
+		""); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: orders.ID,
+		Dir: dir, Stand: "stend-orders", Trigger: history.TriggerUI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Second).Truncate(time.Millisecond)
+	err = s.store.Hold(ctx, "stend-orders", until, history.ByUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	envs := openEvents(t, s, "?page=envs")
+	envs.want("the list", `<tbody id="envs-rows"`, "held until",
+		`run-status">waiting: held until`, "/release")
+	runs := openEvents(t, s, "?page=runs")
+	runs.want("the list", `<tbody id="runs-rows"`,
+		`run-status">waiting: held until`)
+	run := openEvents(t, s, "?run="+r.ID)
+	run.want("status", part(partStatus), "waiting: held until",
+		"the stand is held until")
+	for range 5 {
+		run.next() // the other parts and the log
+	}
+	if time.Now().After(until) {
+		t.Fatal("the hold ended before the pages were shown")
+	}
+	lookups := drv.count("stend-orders")
+
+	m := envs.want("the row", `<tr id="env-stend-orders" `+
+		`class="env-row is-down" hx-swap-oob="true">`,
+		`<span class="text-muted">not held</span>`,
+		`run-status">queued</span>`)
+	if strings.Contains(m, "held until") || strings.Contains(m, "/release") {
+		t.Errorf("the row of a hold that ended:\n%s", m)
+	}
+	if time.Now().Before(until) {
+		t.Error("the row came before the hold ended")
+	}
+	runs.want("the row of the queued run", `<tr id="run-`+r.ID+
+		`" class="run-row is-queued" hx-swap-oob="true">`,
+		`<span class="tag tag-gray run-status">queued</span>`)
+	m = run.want("status", part(partStatus), `run-status">queued<`)
+	if strings.Contains(m, "held") {
+		t.Errorf("the status of a hold that ended:\n%s", m)
+	}
+	if n := drv.count("stend-orders"); n != lookups {
+		t.Errorf("%d lookups of the stand when its hold ended, want none",
+			n-lookups)
+	}
+}
+
+// TestEvents_EnvStates: the stream of the environments page looks up the
+// states of its stands again once a while, and sends the row of a stand
+// whose state changed, which stend up and stend down in a terminal do
+// without a write: only those rows, and one round of lookups at a time.
+func TestEvents_EnvStates(t *testing.T) {
+	drv := &countingDriver{calls: map[string]int{}}
+	drv.services = map[string][]environ.Service{}
+	drv.errs = map[string]error{}
+	s := newServer(t, Config{Driver: drv})
+	s.hub.every = 2 * time.Millisecond
+	s.hub.states = 50 * time.Millisecond
+	start(t, s)
+	ctx := t.Context()
+	dir := newProject(t, "orders")
+	orders, err := s.store.EnsureProject(ctx, "orders", dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "b"} {
+		id := "stend-orders"
+		if name != "" {
+			id += "_" + name
+		}
+		if err := s.store.EnsureEnv(ctx, id, orders.ID, dir,
+			name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	e := openEvents(t, s, "?page=envs")
+	e.want("the list", `<tr id="env-stend-orders" class="env-row is-down">`,
+		`<tr id="env-stend-orders_b" class="env-row is-down">`)
+
+	drv.set("stend-orders", upServices, nil)
+	m := e.want("the stand up", `<tr id="env-stend-orders" `+
+		`class="env-row is-up" hx-swap-oob="true">`)
+	if strings.Contains(m, "env-stend-orders_b") {
+		t.Errorf("a row that did not change:\n%s", m)
+	}
+
+	// Nothing changes: no row, and the lookups go on at their pace.
+	began, before := time.Now(), drv.count("stend-orders_b")
+	select {
+	case m := <-e.msgs:
+		t.Errorf("a message while nothing changed:\n%s", m)
+	case <-time.After(300 * time.Millisecond):
+	}
+	n := drv.count("stend-orders_b") - before
+	most := int(time.Since(began)/s.hub.states) + 1
+	if n < 1 || n > most {
+		t.Errorf("%d rounds of lookups in %s, want 1 to %d", n,
+			time.Since(began), most)
+	}
+
+	drv.set("stend-orders_b", nil, fmt.Errorf("cannot connect to the "+
+		"Docker daemon"))
+	e.want("the error of a stand", `<tr id="env-stend-orders_b" `+
+		`class="env-row is-error" hx-swap-oob="true">`,
+		`<p class="env-message">cannot connect to the Docker daemon</p>`)
 }
 
 // TestEvents_Stop: the server stops at once with a page open: its stream

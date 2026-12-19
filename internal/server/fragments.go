@@ -521,12 +521,17 @@ func suiteFile(file string) (suite, name string) {
 }
 
 // envsBody is the body of the environments list: a row for each of views
-// at now; an out-of-band swap if oob.
+// at now, or a row that says there is none; an out-of-band swap if oob.
 func envsBody(views []envView, now time.Time, oob bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<tbody id="%s"%s>`+"\n", envsBodyID, oobAttr(oob))
 	for _, v := range views {
 		b.WriteString(envRow(v, now, false))
+	}
+	if len(views) == 0 {
+		b.WriteString(`<tr class="envs-empty"><td colspan="6">No ` +
+			`environments yet: stend suite records the stand of a project ` +
+			`with .stend/stend.yaml here.</td></tr>` + "\n")
 	}
 	b.WriteString("</tbody>\n")
 	return b.String()
@@ -541,30 +546,83 @@ var stateClasses = map[string]string{
 }
 
 // envRow is the row of the environment of v in the environments list:
-// its id, which opens its UI (/envs/<id>/), its directory, the state of
-// its stand, its hold at now and its latest run; an out-of-band swap if
-// oob.
+// its id, which opens its UI through the proxy (/envs/<id>/), its
+// directory, the state of its stand and why it is not up, its hold at now,
+// its latest run and the buttons that hold and release it; an out-of-band
+// swap if oob. A hold that ended by now is not shown.
 func envRow(v envView, now time.Time, oob bool) string {
 	e := v.env
+	id := esc(e.ID)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<tr id="%s" class="env-row is-%s"%s>`,
 		esc(envRowID(e.ID)), esc(v.state), oobAttr(oob))
-	fmt.Fprintf(&b, `<td class="env-id"><a href="/envs/%s/">%s</a></td>`,
-		esc(e.ID), esc(e.ID))
+	open := "Open its UI through stend server"
+	if host, ok := standHost(e.ID); ok {
+		open += " at " + host
+	}
+	fmt.Fprintf(&b, `<td class="env-id"><a href="/envs/%s/" title="%s">%s%s`+
+		`</a></td>`, id, esc(open), id,
+		shell.IconHTML("external-link", false, "icon-sm"))
 	fmt.Fprintf(&b, `<td class="env-dir">%s</td>`, esc(e.Dir))
-	fmt.Fprintf(&b, `<td><span class="tag %s env-state" title="%s">%s`+
-		`</span></td>`, stateClasses[v.state], esc(v.message), esc(v.state))
-	b.WriteString(`<td class="env-hold">`)
-	if e.Hold.Active(now) {
-		fmt.Fprintf(&b, `held until %s by %s`, timeHTML(e.Hold.Until),
-			esc(holder(e.Hold.By)))
+	fmt.Fprintf(&b, `<td class="env-state-cell"><span class="tag %s `+
+		`env-state">%s</span>`, stateClasses[v.state], esc(v.state))
+	if v.message != "" {
+		fmt.Fprintf(&b, `<p class="env-message">%s</p>`, esc(v.message))
+	}
+	b.WriteString(`</td><td class="env-hold">`)
+	held := e.Hold.Active(now)
+	switch {
+	case held && e.Hold.By == history.ByUser:
+		fmt.Fprintf(&b, `held until %s by a person`, timeHTML(e.Hold.Until))
+	case held:
+		fmt.Fprintf(&b, `held until %s by the failed run <a class="run-id" `+
+			`href="/runs/%s">%s</a>`, timeHTML(e.Hold.Until),
+			esc(e.Hold.By), esc(e.Hold.By))
+	default:
+		b.WriteString(`<span class="text-muted">not held</span>`)
 	}
 	b.WriteString(`</td><td class="env-last">`)
 	if v.last.ID != "" {
 		fmt.Fprintf(&b, `<a href="/runs/%s">%s</a> %s`, esc(v.last.ID),
 			esc(v.last.ID), statusTag(v.last, e.Hold, now))
 	}
+	b.WriteString(`</td><td class="env-actions">`)
+	b.WriteString(holdButtons(e.ID, held))
 	b.WriteString("</td></tr>\n")
+	return b.String()
+}
+
+// holdFors are the holds the buttons of an environment offer: the value of
+// the field for, as POST /envs/{id}/hold takes it, the text of the button
+// and how long it holds, in words.
+var holdFors = []struct{ value, text, long string }{
+	{"30m", "30 m", "30 minutes"},
+	{"2h", "2 h", "2 hours"},
+}
+
+// holdButtons are the buttons that hold the environment id for a person,
+// as stend env hold --for does, and, when it is held, the one that ends
+// its hold, whoever holds it, as stend env hold --release does.
+func holdButtons(id string, held bool) string {
+	id = esc(id)
+	var b strings.Builder
+	b.WriteString(`<div class="btn-group">`)
+	for _, f := range holdFors {
+		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
+			`action="/envs/%s/hold"><input type="hidden" name="for" `+
+			`value="%s"><button type="submit" class="btn btn-outline btn-xs" `+
+			`title="Keep the agent off the stand for %s from now">%sHold %s`+
+			`</button></form>`, id, f.value, f.long,
+			shell.IconHTML("lock", false, ""), f.text)
+	}
+	if held {
+		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
+			`action="/envs/%s/release"><button type="submit" `+
+			`class="btn btn-ghost btn-xs" title="End the hold: the agent `+
+			`runs the queue on the stand again">%sRelease</button></form>`,
+			id, shell.IconHTML("lock-open", false, ""))
+	}
+	b.WriteString(`</div>`)
 	return b.String()
 }
 

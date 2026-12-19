@@ -365,22 +365,32 @@ func (s *Server) hold(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	d := defaultHold
-	if req.For != "" {
-		var err error
-		if d, err = time.ParseDuration(req.For); err != nil || d <= 0 {
-			badRequest(w, r, fmt.Sprintf("for %s: want how long to hold "+
-				"the environment, as 30m or 2h", req.For))
-			return
-		}
+	d, err := holdFor(req.For)
+	if err != nil {
+		badRequest(w, r, err.Error())
+		return
 	}
 	id := r.PathValue("id")
-	err := s.store.Hold(r.Context(), id, time.Now().Add(d), history.ByUser)
+	err = s.store.Hold(r.Context(), id, time.Now().Add(d), history.ByUser)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	s.respondEnv(w, r, id)
+}
+
+// holdFor returns how long the hold of a person that "for" asks holds an
+// environment: a duration above 0, as 30m or 2h; defaultHold for "".
+func holdFor(v string) (time.Duration, error) {
+	if v == "" {
+		return defaultHold, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("for %s: want how long to hold the "+
+			"environment, as 30m or 2h", v)
+	}
+	return d, nil
 }
 
 // release ends the hold of the environment {id}, whoever holds it, and

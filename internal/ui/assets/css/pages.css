@@ -2,7 +2,7 @@
  * → pages). Every page loads every layer (shell.HeadAssets), so a boosted
  * navigation never misses a page's styles. Sections:
  *   hurl runner · markdown (doc.md) · scenario builder · querier · api docs ·
- *   mockserver · stend server (projects, runs, a run) */
+ *   mockserver · stend server (projects, runs, a run, environments) */
 
 /* ===== hurl runner ======================================================= */
 
@@ -2465,4 +2465,57 @@ summary.case-head::-webkit-details-marker {
 
 .run-log:not(:empty) + .run-log-note {
   display: none;
+}
+
+/* the environments: a row a stand, its state and why it is not up, its hold
+ * and the buttons that hold and release it */
+.envs-alert {
+  margin-bottom: var(--space-4);
+}
+
+.envs-table .env-id {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.envs-table .env-id a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.env-dir {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+.env-message {
+  max-width: 24rem;
+  margin-top: var(--space-1);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.env-hold,
+.env-last {
+  font-size: var(--text-xs);
+}
+
+.env-actions {
+  white-space: nowrap;
+}
+
+.env-actions .btn-group {
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+
+.envs-empty td {
+  padding: var(--space-6) var(--space-2);
+  color: var(--muted-foreground);
+  text-align: center;
 }

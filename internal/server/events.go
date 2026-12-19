@@ -36,8 +36,8 @@ package server
 //     part log emptied, then the complete lines of runs/<id>/log.txt so
 //     far, as lines (sse.Lines): those of its last logMax bytes, after a
 //     line that says where the rest is when there is more;
-//   - when the run is written, or the hold of its stand changes: the parts
-//     of the run that changed;
+//   - when the run is written, or the hold of its stand changes or ends:
+//     the parts of the run that changed;
 //   - once a second, the new complete lines of the log: lines (sse.Lines),
 //     one <div> each, which go to the end of the log, the target of the
 //     section.
@@ -56,19 +56,24 @@ package server
 //     hx-swap-oob="true">, newest first, or with a row that says there is
 //     none;
 //   - when a run of the list is written, or the hold of the stand of a
-//     queued one changes: its row, <tr id="run-<id>" hx-swap-oob="true">.
+//     queued one changes or ends: its row, <tr id="run-<id>"
+//     hx-swap-oob="true">.
 //
-// The environments page, GET /events?page=envs:
+// The environments page (GET /envs of pages.go), GET /events?page=envs:
 //
 //	<div hidden hx-sse:connect="/events?page=envs"></div>
 //	<table>…<tbody id="envs-rows">envRow…</tbody></table>
 //
 //   - at the start, and when an environment new to the list is written:
-//     the whole list, <tbody id="envs-rows" hx-swap-oob="true">, by id;
-//   - when an environment is written (its hold), or the latest run of its
-//     stand is another one or has another status: its row, <tr
-//     id="env-<id>" hx-swap-oob="true">, with the state of its stand
-//     looked up again.
+//     the whole list, <tbody id="envs-rows" hx-swap-oob="true">, by id,
+//     or with a row that says there is none;
+//   - the row of an environment, <tr id="env-<id>" hx-swap-oob="true">,
+//     when it differs from the one the page shows: when the environment
+//     is written (its hold), or the latest run of its stand is another one
+//     or has another status, with the state of its stand looked up again;
+//     when the hold it shows ends; and when the state of its stand
+//     changed, which the stream looks up for every stand once stateEvery,
+//     since stend up and stend down in a terminal write nothing.
 //
 // The lists are tables, so a list is swapped as its <tbody> and a row as
 // its <tr>, never inside the <div> of sse.Part: the HTML parser drops a
@@ -114,6 +119,10 @@ const (
 	// logMax is the most of a log that one message carries: the end of
 	// the log at the start of a stream, then each read of new lines.
 	logMax = 256 << 10
+	// stateEvery is how often the stream of the environments page looks up
+	// the states of its stands again: stend up and stend down in a
+	// terminal change them without a write to the history.
+	stateEvery = 15 * time.Second
 )
 
 // The parts of the run page that its stream fills (sse.Part): the elements
@@ -174,6 +183,7 @@ type hub struct {
 	log    *slog.Logger
 	every  time.Duration // pollEvery
 	sweep  time.Duration // sweepEvery
+	states time.Duration // stateEvery
 	buffer int           // streamBuffer
 
 	mu     sync.Mutex
@@ -186,7 +196,8 @@ type hub struct {
 // newHub returns a hub of the history store that logs to log.
 func newHub(store *history.Store, log *slog.Logger) *hub {
 	return &hub{store: store, log: log, every: pollEvery, sweep: sweepEvery,
-		buffer: streamBuffer, subs: map[chan batch]struct{}{}}
+		states: stateEvery, buffer: streamBuffer,
+		subs: map[chan batch]struct{}{}}
 }
 
 // subscribe adds a stream: it returns the batches for it and the cancel of
@@ -480,6 +491,7 @@ type runStream struct {
 	s     *Server
 	id    string
 	run   history.Run       // the run as the page shows it
+	held  time.Time         // the end of the hold of its stand it shows
 	shown map[string]string // the markup of the parts the page shows
 	logAt int64             // the end of the log the page shows
 }
@@ -501,12 +513,14 @@ func (st *runStream) start(ctx context.Context) ([]message, error) {
 }
 
 // update returns the parts of the run that changed when b writes it or its
-// stand, and the new lines of its log.
+// stand, or when the hold of its stand that the page shows ended, and the
+// new lines of its log.
 func (st *runStream) update(ctx context.Context,
 	b batch) ([]message, error) {
 	var msgs []message
 	stand := st.run.Stand
-	if b.hasRun(st.id) || (stand != "" && b.hasEnv(stand)) {
+	ended := !st.held.IsZero() && !st.held.After(time.Now())
+	if ended || b.hasRun(st.id) || (stand != "" && b.hasEnv(stand)) {
 		run, err := st.s.store.Run(ctx, st.id)
 		if err != nil {
 			return nil, err
@@ -533,6 +547,7 @@ func (st *runStream) parts(ctx context.Context,
 			return nil, err
 		}
 	}
+	st.held = v.hold.Until
 	var msgs []message
 	for _, p := range v.parts() {
 		if old, ok := st.shown[p.name]; ok && old == p.markup {
@@ -665,6 +680,7 @@ type runsStream struct {
 	ids    []string                // the runs the page shows, in order
 	shown  map[string]history.Run  // the same, as shown
 	holds  map[string]history.Hold // the holds of the stands, by id
+	at     time.Time               // the time the rows were last drawn at
 }
 
 // start returns the whole list.
@@ -686,16 +702,23 @@ func (st *runsStream) start(ctx context.Context) ([]message, error) {
 	for i, r := range runs {
 		st.ids[i], st.shown[r.ID] = r.ID, r
 	}
-	return []message{{markup: runsBody(runs, st.holds, time.Now(), true)}},
-		nil
+	st.at = time.Now()
+	return []message{{markup: runsBody(runs, st.holds, st.at, true)}}, nil
 }
 
 // update returns the rows of the list that b changes: its runs, and the
-// queued ones whose stand b holds or releases. A run b brings into the
-// filter, a new one, gives the whole list again.
+// queued ones whose stand b holds or releases, or whose hold ended since
+// the rows were drawn. A run b brings into the filter, a new one, gives
+// the whole list again.
 func (st *runsStream) update(ctx context.Context,
 	b batch) ([]message, error) {
+	now := time.Now()
 	stands := map[string]bool{}
+	for id, h := range st.holds {
+		if h.Active(st.at) && !h.Active(now) {
+			stands[id] = true
+		}
+	}
 	for _, e := range b.envs {
 		if !reflect.DeepEqual(st.holds[e.ID], e.Hold) {
 			st.holds[e.ID] = e.Hold
@@ -724,10 +747,10 @@ func (st *runsStream) update(ctx context.Context,
 			rows = append(rows, r)
 		}
 	}
+	st.at = now
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	now := time.Now()
 	var out strings.Builder
 	for _, r := range rows {
 		out.WriteString(runRow(r, st.holds[r.Stand], now, true))
@@ -746,73 +769,111 @@ func (st *runsStream) matches(r history.Run) bool {
 // the history, with the state of their stands and their latest runs.
 type envsStream struct {
 	s     *Server
-	envs  map[string]history.Env // the environments, as the page shows them
-	lasts map[string]history.Run // the latest run of each, as shown
+	views map[string]envView // the environments as last looked up, by id
+	rows  map[string]string  // the markup of their rows as the page shows
+	at    time.Time          // the time the rows were last drawn at
+	// looked is when the states of all the stands were last looked up.
+	looked time.Time
 }
 
 // start returns the whole list, looking up the state of every stand.
 func (st *envsStream) start(ctx context.Context) ([]message, error) {
-	envs, err := st.s.store.Envs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	views, err := st.s.envViews(ctx, envs)
-	if err != nil {
-		return nil, err
-	}
-	st.envs = make(map[string]history.Env, len(envs))
-	st.lasts = make(map[string]history.Run, len(envs))
-	for _, v := range views {
-		st.envs[v.env.ID], st.lasts[v.env.ID] = v.env, v.last
-	}
-	return []message{{markup: envsBody(views, time.Now(), true)}}, nil
-}
-
-// update returns the rows of the environments that b writes, and of those
-// whose latest run b changes into another run or another status. An
-// environment new to the list gives the whole list again.
-func (st *envsStream) update(ctx context.Context,
-	b batch) ([]message, error) {
-	changed := map[string]bool{}
-	for _, e := range b.envs {
-		old, ok := st.envs[e.ID]
-		if !ok {
-			return st.start(ctx)
-		}
-		if !reflect.DeepEqual(old, e) {
-			st.envs[e.ID] = e
-			changed[e.ID] = true
-		}
-	}
-	for _, r := range b.runs {
-		if _, ok := st.envs[r.Stand]; !ok || changed[r.Stand] {
-			continue
-		}
-		last, err := st.s.lastRun(ctx, r.Stand)
-		if err != nil {
-			return nil, err
-		}
-		shown := st.lasts[r.Stand]
-		if last.ID != shown.ID || last.Status != shown.Status {
-			changed[r.Stand] = true
-		}
-	}
-	if len(changed) == 0 {
-		return nil, nil
-	}
-	var envs []history.Env
-	for _, id := range slices.Sorted(maps.Keys(changed)) {
-		envs = append(envs, st.envs[id])
-	}
-	views, err := st.s.envViews(ctx, envs)
+	views, err := st.s.allEnvViews(ctx)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	var out strings.Builder
+	st.views = make(map[string]envView, len(views))
+	st.rows = make(map[string]string, len(views))
 	for _, v := range views {
-		st.lasts[v.env.ID] = v.last
-		out.WriteString(envRow(v, now, true))
+		st.views[v.env.ID] = v
+		st.rows[v.env.ID] = envRow(v, now, true)
+	}
+	st.at, st.looked = now, now
+	return []message{{markup: envsBody(views, now, true)}}, nil
+}
+
+// update returns the rows that differ from those the page shows: of the
+// environments that b writes and of those whose latest run b changes into
+// another run or another status, with the states of their stands looked
+// up again; of those whose hold ended since the rows were drawn; and,
+// every stateEvery, of those whose stand changed its state, which stend up
+// and stend down in a terminal do without a write. An environment new to
+// the list gives the whole list again.
+func (st *envsStream) update(ctx context.Context,
+	b batch) ([]message, error) {
+	now := time.Now()
+	lookup := map[string]bool{}
+	for _, e := range b.envs {
+		v, ok := st.views[e.ID]
+		if !ok {
+			return st.start(ctx)
+		}
+		if !reflect.DeepEqual(v.env, e) {
+			v.env = e
+			st.views[e.ID] = v
+			lookup[e.ID] = true
+		}
+	}
+	stands := map[string]bool{}
+	for _, r := range b.runs {
+		if _, ok := st.views[r.Stand]; ok && !lookup[r.Stand] {
+			stands[r.Stand] = true
+		}
+	}
+	redraw := map[string]bool{}
+	for stand := range stands {
+		last, err := st.s.lastRun(ctx, stand)
+		if err != nil {
+			return nil, err
+		}
+		v := st.views[stand]
+		if last.ID != v.last.ID || last.Status != v.last.Status {
+			lookup[stand] = true
+			continue
+		}
+		v.last = last
+		st.views[stand] = v
+		redraw[stand] = true
+	}
+	for id, v := range st.views {
+		if v.env.Hold.Active(st.at) && !v.env.Hold.Active(now) {
+			redraw[id] = true
+		}
+	}
+	if time.Since(st.looked) >= st.s.hub.states {
+		for id := range st.views {
+			lookup[id] = true
+		}
+	}
+	if len(lookup) > 0 {
+		var envs []history.Env
+		for _, id := range slices.Sorted(maps.Keys(lookup)) {
+			envs = append(envs, st.views[id].env)
+		}
+		views, err := st.s.envViews(ctx, envs)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range views {
+			st.views[v.env.ID] = v
+			redraw[v.env.ID] = true
+		}
+		if len(lookup) == len(st.views) {
+			st.looked = time.Now()
+		}
+	}
+	st.at = now
+	var out strings.Builder
+	for _, id := range slices.Sorted(maps.Keys(redraw)) {
+		row := envRow(st.views[id], now, true)
+		if row != st.rows[id] {
+			st.rows[id] = row
+			out.WriteString(row)
+		}
+	}
+	if out.Len() == 0 {
+		return nil, nil
 	}
 	return []message{{markup: out.String()}}, nil
 }
@@ -825,6 +886,16 @@ type envView struct {
 	state   string
 	message string
 	last    history.Run
+}
+
+// allEnvViews returns the views of the environments of the history, by
+// id, looking them up at the same time.
+func (s *Server) allEnvViews(ctx context.Context) ([]envView, error) {
+	envs, err := s.store.Envs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.envViews(ctx, envs)
 }
 
 // envViews returns the views of envs, in their order, looking them up at

@@ -1,10 +1,10 @@
 package server
 
 // The pages of the server, in the browser: the projects of the history,
-// its runs and the page of a run, live through the events of events.go. A
-// page is a templ component of internal/server/ui; the rows and the parts
-// that the events swap are the fragments of fragments.go, rendered the
-// same way on the page and in its stream.
+// its runs, the page of a run and its environments, live through the
+// events of events.go. A page is a templ component of internal/server/ui;
+// the rows and the parts that the events swap are the fragments of
+// fragments.go, rendered the same way on the page and in its stream.
 
 import (
 	"bytes"
@@ -38,6 +38,11 @@ func (s *Server) pageRoutes(r *router.Router) {
 	r.HandleFunc("GET /runs/{id}", s.runPage)
 	r.HandleFunc("POST /runs/{id}/rerun", s.rerunPage)
 	r.HandleFunc("POST /runs/{id}/cancel", s.cancelPage)
+	// GET /envs/{id}/ is the UI of a stand (proxy.go): the page of the
+	// environments is /envs alone, and its buttons post below an id.
+	r.HandleFunc("GET /envs", s.envsPage)
+	r.HandleFunc("POST /envs/{id}/hold", s.holdPage)
+	r.HandleFunc("POST /envs/{id}/release", s.releasePage)
 }
 
 // home sends the root to the first page of the navigation.
@@ -254,7 +259,7 @@ func (s *Server) rerunPage(w http.ResponseWriter, r *http.Request) {
 	run, err := s.store.Rerun(r.Context(), r.PathValue("id"),
 		history.TriggerUI, version.String())
 	if err != nil {
-		s.refused(w, r, err)
+		s.refused(w, r, err, s.showRun)
 		return
 	}
 	http.Redirect(w, r, runPath(run.ID), http.StatusSeeOther)
@@ -267,7 +272,7 @@ func (s *Server) rerunPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) cancelPage(w http.ResponseWriter, r *http.Request) {
 	run, err := s.store.RequestCancel(r.Context(), r.PathValue("id"))
 	if err != nil {
-		s.refused(w, r, err)
+		s.refused(w, r, err, s.showRun)
 		return
 	}
 	http.Redirect(w, r, runPath(run.ID), http.StatusSeeOther)
@@ -278,17 +283,17 @@ func runPath(id string) string {
 	return "/runs/" + url.PathEscape(id)
 }
 
-// refused answers an action on the run {id} that the history refused with
-// err: the page of the run that says why, with the status the kind of err
+// refused answers an action that the history refused with err: the page
+// that show answers, which says why, with the status the kind of err
 // means; an error that is not the person's is plain text (500, logged).
-func (s *Server) refused(w http.ResponseWriter, r *http.Request,
-	err error) {
+func (s *Server) refused(w http.ResponseWriter, r *http.Request, err error,
+	show func(http.ResponseWriter, *http.Request, int, string)) {
 	status := s.statusOf(r, err)
 	if status == http.StatusInternalServerError {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	s.showRun(w, r, status, err.Error())
+	show(w, r, status, err.Error())
 }
 
 // showRun answers r with status and the page of the run {id}, which says
@@ -360,6 +365,75 @@ func logNote(r history.Run) string {
 			"stend suite print for the run."
 	}
 	return "No log is kept for this run."
+}
+
+// envsEvents is the URL of the live events of the environments list.
+const envsEvents = "/events?page=envs"
+
+// envsPage answers the environments page: the stands of the history with
+// their states, looked up at the same time, their holds and their latest
+// runs, which its live events keep up to date.
+func (s *Server) envsPage(w http.ResponseWriter, r *http.Request) {
+	s.showEnvs(w, r, http.StatusOK, "")
+}
+
+// holdPage holds the environment {id} for a person for the duration of the
+// field for (30m without it), as stend env hold and POST
+// /api/envs/{id}/hold do, and sends the browser back to the environments
+// page; a hold that is refused is the page with why.
+func (s *Server) holdPage(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	if err := r.ParseForm(); err != nil {
+		s.showEnvs(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	d, err := holdFor(strings.TrimSpace(r.PostFormValue("for")))
+	if err != nil {
+		s.showEnvs(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	err = s.store.Hold(r.Context(), r.PathValue("id"), time.Now().Add(d),
+		history.ByUser)
+	if err != nil {
+		s.refused(w, r, err, s.showEnvs)
+		return
+	}
+	http.Redirect(w, r, "/envs", http.StatusSeeOther)
+}
+
+// releasePage ends the hold of the environment {id}, whoever holds it, as
+// stend env hold --release and DELETE /api/envs/{id}/hold do, and sends
+// the browser back to the environments page; one the history does not know
+// is the page with why.
+func (s *Server) releasePage(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.store.Release(r.Context(), r.PathValue("id"),
+		""); err != nil {
+		s.refused(w, r, err, s.showEnvs)
+		return
+	}
+	http.Redirect(w, r, "/envs", http.StatusSeeOther)
+}
+
+// showEnvs answers r with status and the environments page, which says
+// msg unless it is "". The runs whose process went away are marked
+// interrupted first, as on the runs page.
+func (s *Server) showEnvs(w http.ResponseWriter, r *http.Request,
+	status int, msg string) {
+	ctx := r.Context()
+	if _, err := s.store.InterruptStale(ctx); err != nil {
+		s.failPage(w, r, err)
+		return
+	}
+	views, err := s.allEnvViews(ctx)
+	if err != nil {
+		s.failPage(w, r, err)
+		return
+	}
+	s.render(w, r, status, ui.EnvsPage(ui.EnvsView{
+		Events:   envsEvents,
+		RowsHTML: envsBody(views, time.Now(), false),
+		Error:    msg,
+	}))
 }
 
 // render answers r with status and the page c.
