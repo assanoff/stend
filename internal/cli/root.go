@@ -42,6 +42,10 @@ type Opts struct {
 	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
 	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
 	Runs     runsCommand     `command:"runs"     description:"the runs of the history of this machine, which every stend suite records: list|show"`
+	Rerun    rerunCommand    `command:"rerun"    description:"queue a run that repeats a run of the history on the same project, directory and stand, for the agent of stend server --agent; prints the id of the new run"`
+	Cancel   cancelCommand   `command:"cancel"   description:"cancel a run of the history: a queued run at once, a run of the agent by asking the agent to stop it; a run of stend suite in a terminal stops with Ctrl-C there"`
+	Env      envCommand      `command:"env"      description:"the stands of the history, which the agent runs the queued runs on: hold"`
+	Project  projectCommand  `command:"project"  description:"the projects of the history, which the pages of stend server show: add|list|rm"`
 	Server   serverCommand   `command:"server"   description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/, and with --agent runs the queued runs; it listens on a loopback address only and has no authentication"`
 }
 

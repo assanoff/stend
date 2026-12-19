@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -108,6 +109,14 @@ func Open(ctx context.Context, home string, opts ...Option) (*Store, error) {
 		opt(s)
 	}
 	return s, nil
+}
+
+// Exists tells whether home holds a history: a run was recorded there, or
+// a command opened it. A command that only reads the history, or ends a
+// hold, need not make one where none is.
+func Exists(home string) bool {
+	_, err := os.Stat(filepath.Join(home, dbFile))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // Close closes the database.

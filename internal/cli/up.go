@@ -104,7 +104,8 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 }
 
 // run stops and removes the stand; with -v also its volumes and its state
-// directory. A stand that is not here is not an error.
+// directory. A stand that is not here is not an error. The hold of a stand
+// it removes ends (see stands.release).
 func (c *downCommand) run(ctx context.Context, s *stands) error {
 	env, err := s.find(c.Name)
 	if err != nil {
@@ -123,6 +124,7 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 	}
 	if !c.Volumes {
 		fmt.Fprintf(s.stdout, "%s is down\n", env.ID())
+		s.release(ctx, env.ID())
 		return nil
 	}
 	if err := os.RemoveAll(env.StateDir()); err != nil {
@@ -135,6 +137,7 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 	}
 	fmt.Fprintf(s.stdout, "%s is down, its volumes and state removed\n",
 		env.ID())
+	s.release(ctx, env.ID())
 	return nil
 }
 

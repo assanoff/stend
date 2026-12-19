@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -24,7 +23,6 @@ import (
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/history"
-	"github.com/assanoff/stend/internal/manifest"
 	"github.com/assanoff/stend/internal/stand"
 	"github.com/assanoff/stend/internal/version"
 )
@@ -210,7 +208,7 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 			req.Dir))
 		return
 	}
-	name, dir, hasManifest, err := projectOf(filepath.Clean(req.Dir))
+	name, dir, hasManifest, err := stand.ProjectOf(filepath.Clean(req.Dir))
 	if err != nil {
 		badRequest(w, r, err.Error())
 		return
@@ -221,33 +219,6 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, r, http.StatusOK, toProject(p))
-}
-
-// projectOf returns the project of the history that the directory dir is,
-// as stend suite records it: the project of the manifest found from dir
-// upwards, with the directory that holds .stend/; without one, dir itself,
-// named after it.
-func projectOf(dir string) (name, root string, hasManifest bool,
-	err error) {
-	fi, err := os.Stat(dir)
-	if err != nil {
-		return "", "", false, err
-	}
-	if !fi.IsDir() {
-		return "", "", false, fmt.Errorf("%s is not a directory", dir)
-	}
-	paths, err := manifest.Find(dir)
-	if errors.Is(err, manifest.ErrNotFound) {
-		return filepath.Base(dir), dir, false, nil
-	}
-	if err != nil {
-		return "", "", false, err
-	}
-	m, err := manifest.Load(paths)
-	if err != nil {
-		return "", "", false, err
-	}
-	return m.Project, paths.Root, true, nil
 }
 
 // removeProject hides the project {name}; its runs stay.

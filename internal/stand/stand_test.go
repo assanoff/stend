@@ -224,6 +224,51 @@ func TestOpen_Errors(t *testing.T) {
 	}
 }
 
+// TestProjectOf: a directory of a project with a manifest, or below it, is
+// the project of its manifest at the directory that holds .stend/; one
+// without is a project named after it. Variables of the manifest are not
+// needed.
+func TestProjectOf(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"orders/.stend/stend.yaml": minimal +
+			"env_files: [missing.env]\nvars: { a: '${UNSET_VAR}' }\n",
+		"orders/e2e/tests/.keep":   "",
+		"plain/users/tests/.keep":  "",
+		"broken/.stend/stend.yaml": "project: orders-api\n",
+		"file":                     "",
+	})
+	tests := []struct {
+		dir, name, root string
+		manifest        bool
+	}{
+		{dir: "orders", name: "orders-api", root: "orders", manifest: true},
+		{dir: "orders/e2e/tests", name: "orders-api", root: "orders",
+			manifest: true},
+		{dir: "plain/users", name: "users", root: "plain/users"},
+	}
+	for _, tt := range tests {
+		name, dir, ok, err := ProjectOf(filepath.Join(root, tt.dir))
+		if err != nil || name != tt.name ||
+			dir != filepath.Join(root, tt.root) || ok != tt.manifest {
+			t.Errorf("ProjectOf(%s) = %s, %s, %t, %v; want %s, %s, %t",
+				tt.dir, name, dir, ok, err, tt.name, tt.root, tt.manifest)
+		}
+	}
+
+	for dir, want := range map[string]string{
+		"missing": "no such file or directory",
+		"file":    "file is not a directory",
+		"broken":  ".stend/stend.yaml: app.service: required",
+	} {
+		name, _, _, err := ProjectOf(filepath.Join(root, dir))
+		if err == nil || !strings.Contains(err.Error(), want) || name != "" {
+			t.Errorf("ProjectOf(%s) = %q, %v; want the error %q", dir,
+				name, err, want)
+		}
+	}
+}
+
 // TestStarted: the sources of a stand that no stend up started are those
 // the manifest names; when they are not found, the stand opens and srcErr
 // tells why.

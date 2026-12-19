@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -79,6 +80,35 @@ func (l Loader) Open(dir, name string) (*environ.Env, error) {
 		return nil, err
 	}
 	return env, nil
+}
+
+// ProjectOf returns the project of the history that the directory dir is,
+// as stend suite records it: the project of the manifest found from dir
+// upwards, with the directory that holds .stend/; without one, dir itself,
+// named after it. The manifest is only loaded, for its project: its
+// variables are not expanded. stend project add and the API of stend
+// server register projects this way.
+func ProjectOf(dir string) (name, root string, hasManifest bool,
+	err error) {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return "", "", false, err
+	}
+	if !fi.IsDir() {
+		return "", "", false, fmt.Errorf("%s is not a directory", dir)
+	}
+	paths, err := manifest.Find(dir)
+	if errors.Is(err, manifest.ErrNotFound) {
+		return filepath.Base(dir), dir, false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	m, err := manifest.Load(paths)
+	if err != nil {
+		return "", "", false, err
+	}
+	return m.Project, paths.Root, true, nil
 }
 
 // Load loads the manifest of the project at paths, its variables expanded

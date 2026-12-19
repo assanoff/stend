@@ -145,6 +145,31 @@ func TestOpen_Reopen(t *testing.T) {
 	}
 }
 
+// TestExists: a home holds a history once Open made it there; a missing
+// home, or one with other files, holds none.
+func TestExists(t *testing.T) {
+	home := t.TempDir()
+	missing := filepath.Join(home, "missing")
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), nil,
+		0o644); err != nil {
+		t.Fatal(err)
+	}
+	if Exists(home) || Exists(missing) {
+		t.Fatalf("Exists before Open: %t, missing %t", Exists(home),
+			Exists(missing))
+	}
+	s, err := Open(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !Exists(home) {
+		t.Error("Exists after Open: false")
+	}
+}
+
 // TestOpen_NewerSchema: a database written by a newer stend is refused,
 // and the message names both versions and the file.
 func TestOpen_NewerSchema(t *testing.T) {
