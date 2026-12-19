@@ -20,6 +20,7 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/hurl"
+	"github.com/assanoff/stend/internal/manifest"
 	"github.com/assanoff/stend/internal/version"
 )
 
@@ -432,7 +433,7 @@ func TestRecord_Off(t *testing.T) {
 				"01.s/01.a.hurl": "", "01.s/suite.conf": "before = none\n"})
 			tb := manifestBed(t, root, ev, srv)
 			home := bedHome(t, tb)
-			t.Setenv(historyVar, tt.value)
+			t.Setenv(manifest.HistoryVar, tt.value)
 			tb.open(t, "")
 
 			err := (&suiteCommand{}).run(context.Background(), tb.tg)
@@ -964,7 +965,7 @@ func TestRecord_Attach(t *testing.T) {
 				}
 			}
 			if tt.off {
-				t.Setenv(historyVar, "0")
+				t.Setenv(manifest.HistoryVar, "0")
 			}
 			tb.open(t, "")
 			id := cmp.Or(tt.id, claimed.ID)

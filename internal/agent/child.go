@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
 )
 
 // runVar is the variable of the environment of a child of the agent that
@@ -133,22 +135,17 @@ func exitText(ps *os.ProcessState) string {
 // upArgs are the arguments of the child that brings up the stand of the
 // run r: stend -C <dir> up [--name N], with the defaults of stend up.
 func upArgs(r history.Run) []string {
-	return withName([]string{"-C", r.Dir, "up"}, r.Name)
+	return stand.UpArgs(r.Dir, r.Name)
 }
 
 // suiteArgs are the arguments of the child that runs the suites of the run
 // r into it: stend -C <dir> suite --run <id> --report [--name N].
 func suiteArgs(r history.Run) []string {
-	return withName([]string{"-C", r.Dir, "suite", "--run", r.ID,
-		"--report"}, r.Name)
-}
-
-// withName adds --name of the copy name to args, when there is one.
-func withName(args []string, name string) []string {
-	if name == "" {
-		return args
+	args := []string{"-C", r.Dir, "suite", "--run", r.ID, "--report"}
+	if r.Name != "" {
+		args = append(args, "--name", r.Name)
 	}
-	return append(args, "--name", name)
+	return args
 }
 
 // childEnv returns the environment of a child of the run id: base without
@@ -158,12 +155,13 @@ func childEnv(base []string, home, id string) []string {
 	env := slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		switch name {
-		case "STEND_HISTORY", "STEND_MANIFEST", "STEND_HOME", runVar:
+		case manifest.HistoryVar, manifest.ManifestVar, manifest.HomeVar,
+			runVar:
 			return true
 		}
 		return false
 	})
-	return append(env, "STEND_HOME="+home, runVar+"="+id)
+	return append(env, manifest.HomeVar+"="+home, runVar+"="+id)
 }
 
 // leaderRuns tells whether the process pgid still lives, leads its process

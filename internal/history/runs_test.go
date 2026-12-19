@@ -872,6 +872,53 @@ func TestRuns(t *testing.T) {
 	}
 }
 
+// TestLatestRuns: the newest run of each project, as Runs of the project
+// returns it first; a project without runs has none, and of two runs of
+// the same millisecond the later one is the newest.
+func TestLatestRuns(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	users, err := f.s.EnsureProject(ctx, "users", "/src/users", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.s.EnsureProject(ctx, "billing", "/src/billing", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRun(t, f.s, f.orders.ID, Failed)
+	f.clock.move(time.Second)
+	addRun(t, f.s, users.ID, Passed)
+	f.queue(standA)
+	newest := f.queue(standB).ID // the same millisecond, later
+	f.clock.move(time.Second)
+	running := addRun(t, f.s, users.ID, Running)
+
+	latest, err := f.s.LatestRuns(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]string{}
+	for id, r := range latest {
+		got[id] = r.ID
+		if r.ProjectID != id || r.Project == "" || r.Results != nil {
+			t.Errorf("the latest run of the project %d: %+v", id, r)
+		}
+	}
+	want := map[int64]string{f.orders.ID: newest, users.ID: running}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("LatestRuns = %v, want %v", got, want)
+	}
+	for _, p := range []string{"orders", "users"} {
+		runs, err := f.s.Runs(ctx, RunFilter{Project: p, Limit: 1})
+		if err != nil || len(runs) != 1 ||
+			latest[runs[0].ProjectID].ID != runs[0].ID {
+			t.Errorf("the latest run of %s: %+v, %v, LatestRuns %v", p, runs,
+				err, got)
+		}
+	}
+}
+
 // TestChanged: Changed returns what was written since its cursor, runs and
 // environments apart, and the rows of the cursor's millisecond again; a
 // heartbeat is no change.

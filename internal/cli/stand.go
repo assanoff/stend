@@ -28,11 +28,6 @@ import (
 	"github.com/assanoff/stend/internal/stand"
 )
 
-// manifestVar turns the manifest off for the commands that test a project:
-// with STEND_MANIFEST=0 they test it as a project without one, to compare
-// both ways during a migration.
-const manifestVar = "STEND_MANIFEST"
-
 // closeTimeout bounds the cleanup in the sidecar after a run, which may
 // follow a Ctrl-C.
 const closeTimeout = 10 * time.Second
@@ -124,7 +119,7 @@ func findManifest(dir, name string) (manifest.Paths, bool, error) {
 		if name != "" {
 			return manifest.Paths{}, false, fmt.Errorf("--name %s: %s=0 "+
 				"turns .stend/stend.yaml off, and with it the copies of its "+
-				"stand", name, manifestVar)
+				"stand", name, manifest.ManifestVar)
 		}
 		return manifest.Paths{}, false, nil
 	}
@@ -137,7 +132,8 @@ func findManifest(dir, name string) (manifest.Paths, bool, error) {
 		return manifest.Paths{}, false, nil
 	case errors.Is(err, manifest.ErrUntrusted):
 		return manifest.Paths{}, false, fmt.Errorf("%w; or set %s=0 to "+
-			"test the project without .stend/stend.yaml", err, manifestVar)
+			"test the project without .stend/stend.yaml", err,
+			manifest.ManifestVar)
 	case err != nil:
 		return manifest.Paths{}, false, err
 	}
@@ -146,14 +142,14 @@ func findManifest(dir, name string) (manifest.Paths, bool, error) {
 
 // manifestOff tells whether STEND_MANIFEST turns the manifest off.
 func manifestOff() (bool, error) {
-	v := os.Getenv(manifestVar)
+	v := os.Getenv(manifest.ManifestVar)
 	if v == "" {
 		return false, nil
 	}
 	on, err := strconv.ParseBool(v)
 	if err != nil {
 		return false, fmt.Errorf("%s=%s: set 0 to test the project "+
-			"without .stend/stend.yaml, or 1", manifestVar, v)
+			"without .stend/stend.yaml, or 1", manifest.ManifestVar, v)
 	}
 	return !on, nil
 }

@@ -672,7 +672,7 @@ func checkOwner(ctx context.Context, c *Command, env *environ.Env) error {
 		switch {
 		case !o.managed:
 			return &ForeignError{ID: c.Project, Dir: o.dir, Unmanaged: true}
-		case foreign != nil, o.dir == "", sameDir(o.dir, root):
+		case foreign != nil, o.dir == "", environ.SameDir(o.dir, root):
 			continue
 		}
 		foreign = &ForeignError{ID: c.Project, Dir: o.dir, Gone: gone(o.dir)}
@@ -733,17 +733,6 @@ func (c *Command) runByName(ctx context.Context, s environ.Stdio,
 	bare := &Command{Project: c.Project, Environ: c.Environ, Runner: c.Runner}
 	return bare.run(ctx, "docker compose "+args[0], append([]string{
 		"compose", "--project-name", c.Project}, args...), s)
-}
-
-// sameDir tells whether the paths a and b name one directory, also through
-// a symbolic link.
-func sameDir(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	fa, errA := os.Stat(a)
-	fb, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 // container is a container of the stand, as `docker compose ps` shows it.

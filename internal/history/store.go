@@ -73,14 +73,18 @@ ON CONFLICT (name) DO UPDATE SET
   manifest = excluded.manifest OR projects.manifest,
   removed_at = NULL
 RETURNING ` + projectColumns
-	r, err := dbx.NamedQueryOne[projectRow](ctx, s.db, q, map[string]any{
-		"name": name, "dir": dir, "manifest": manifest,
-		"now": millis(s.now()),
+	var p Project
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		r, err := dbx.NamedQueryOne[projectRow](ctx, tx, q, map[string]any{
+			"name": name, "dir": dir, "manifest": manifest, "now": now,
+		})
+		p = r.project()
+		return err
 	})
 	if err != nil {
 		return Project{}, err
 	}
-	return r.project(), nil
+	return p, nil
 }
 
 // Projects returns the projects that are not removed, by name.
@@ -102,8 +106,8 @@ WHERE removed_at IS NULL ORDER BY name`
 // and its next run brings it back. A project with a queued or running run
 // is not removed (ErrConflict).
 func (s *Store) RemoveProject(ctx context.Context, name string) error {
-	return dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
-		arg := map[string]any{"name": name, "now": millis(s.now())}
+	return s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		arg := map[string]any{"name": name, "now": now}
 		id, err := dbx.NamedQueryOne[int64](ctx, tx, `SELECT id FROM projects
 WHERE name = :name AND removed_at IS NULL`, arg)
 		if errors.Is(err, dbx.ErrDBNotFound) {
@@ -247,14 +251,21 @@ func (s *Store) Release(ctx context.Context, id, by string) (bool, error) {
 		if err := envExists(ctx, tx, arg); err != nil {
 			return err
 		}
-		n, err := dbx.NamedExecRowsAffected(ctx, tx, `UPDATE envs
-SET held_until = NULL, held_by = '', updated_at = :now
-WHERE id = :id AND held_until IS NOT NULL AND (:by = '' OR held_by = :by)`,
-			arg)
+		n, err := releaseHold(ctx, tx, `:by = '' OR held_by = :by`, arg)
 		released = n > 0
 		return err
 	})
 	return released, err
+}
+
+// releaseHold ends the hold of the environment :id at :now when the
+// condition holder, on held_by and the parameters of arg, selects its
+// holder; it returns how many holds it ended, 0 or 1.
+func releaseHold(ctx context.Context, tx *dbx.Tx, holder string,
+	arg map[string]any) (int64, error) {
+	return dbx.NamedExecRowsAffected(ctx, tx, `UPDATE envs
+SET held_until = NULL, held_by = '', updated_at = :now
+WHERE id = :id AND held_until IS NOT NULL AND (`+holder+`)`, arg)
 }
 
 // Env returns the environment id; one the history does not know is

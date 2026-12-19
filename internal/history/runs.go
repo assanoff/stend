@@ -343,16 +343,14 @@ func (s *Store) Rerun(ctx context.Context, id string, t Trigger,
 				".stend/stend.yaml: only a run of a stand can be rerun; run "+
 				"stend suite in that directory", id, cur.Dir)
 		}
-		arg := map[string]any{"project_id": cur.ProjectID,
-			"stand": cur.Stand, "user": ByUser, "now": now}
 		err = dbx.NamedExec(ctx, tx, `UPDATE projects SET removed_at = NULL
-WHERE id = :project_id AND removed_at IS NOT NULL`, arg)
+WHERE id = :project_id AND removed_at IS NOT NULL`,
+			map[string]any{"project_id": cur.ProjectID})
 		if err != nil {
 			return err
 		}
-		err = dbx.NamedExec(ctx, tx, `UPDATE envs
-SET held_until = NULL, held_by = '', updated_at = :now
-WHERE id = :stand AND held_until IS NOT NULL AND held_by <> :user`, arg)
+		_, err = releaseHold(ctx, tx, `held_by <> :user`, map[string]any{
+			"id": cur.Stand, "user": ByUser, "now": now})
 		if err != nil {
 			return err
 		}
@@ -502,11 +500,13 @@ WHERE id = :id AND pgid IS NOT NULL`, map[string]any{"id": id})
 // of the group may still run; the agent stops it when the group is still
 // that of the run, and forgets it with ClearGroup.
 func (s *Store) Orphans(ctx context.Context) ([]Run, error) {
+	arg, err := staleArgs(millis(s.now()), nil)
+	if err != nil {
+		return nil, err
+	}
 	return queryRuns(ctx, s.db, `SELECT `+runColumns+` FROM runs
-WHERE pgid IS NOT NULL AND (status = 'interrupted'
-  OR (status = 'running' AND (alive_at IS NULL OR alive_at < :stale)))
-ORDER BY created_at, rowid`, map[string]any{
-		"stale": millis(s.now()) - StaleAfter.Milliseconds()})
+WHERE pgid IS NOT NULL AND (status = 'interrupted' OR (`+staleRuns+`))
+ORDER BY created_at, rowid`, arg)
 }
 
 // FinishRun ends the running run id with status, a final one, and the
@@ -825,6 +825,24 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
 	return queryRuns(ctx, s.db, q, map[string]any{
 		"project": f.Project, "stand": f.Stand, "status": f.Status,
 		"limit": f.Limit})
+}
+
+// LatestRuns returns the newest run of each project that has one, without
+// its results, by the ID of the project: the run that Runs of the project
+// returns first, all in one query.
+func (s *Store) LatestRuns(ctx context.Context) (map[int64]Run, error) {
+	runs, err := queryRuns(ctx, s.db, `SELECT `+runColumns+` FROM runs
+WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER (
+  PARTITION BY project_id ORDER BY created_at DESC, rowid DESC) AS n
+  FROM runs) WHERE n = 1)`, map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	latest := make(map[int64]Run, len(runs))
+	for _, r := range runs {
+		latest[r.ProjectID] = r
+	}
+	return latest, nil
 }
 
 // Latest returns the Cursor of the latest writes of runs and of

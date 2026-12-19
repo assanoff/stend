@@ -24,13 +24,9 @@ import (
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
 	"github.com/assanoff/stend/internal/version"
 )
-
-// historyVar turns the history off: with STEND_HISTORY=0 stend suite
-// records nothing, as a CI job without a server should, whose history
-// would go with it.
-const historyVar = "STEND_HISTORY"
 
 // gitTimeout bounds each git command that reads the state of the sources;
 // a variable for the tests.
@@ -39,12 +35,6 @@ var gitTimeout = 5 * time.Second
 // heartbeatEvery is how often a run of the CLI beats its heartbeat; a
 // variable for the tests.
 var heartbeatEvery = history.HeartbeatEvery
-
-// The directories of the files of a run, in runs/<id>/ of the history.
-const (
-	runReport   = "report"   // the report of hurl
-	runCoverage = "coverage" // the coverage report
-)
 
 // recorder records a run of stend suite in the history. It is best effort:
 // it prints nothing while it works, and the first error of the history
@@ -111,15 +101,15 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 	if r.store, err = history.Open(ctx, home); err != nil {
 		return err
 	}
-	name, dir, hasManifest := t.project()
-	p, err := r.store.EnsureProject(r.ctx, name, dir, hasManifest)
+	ref := t.project()
+	p, err := r.store.EnsureProject(r.ctx, ref.Name, ref.Dir, ref.Manifest)
 	if err != nil {
 		return err
 	}
-	stand, copyName := "", ""
+	standID, copyName := "", ""
 	if t.env != nil {
-		stand, copyName = t.env.ID(), t.env.Name
-		err := r.store.EnsureEnv(r.ctx, stand, p.ID, dir, copyName)
+		standID, copyName = t.env.ID(), t.env.Name
+		err := r.store.EnsureEnv(r.ctx, standID, p.ID, ref.Dir, copyName)
 		if err != nil {
 			return err
 		}
@@ -127,8 +117,8 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 	rev, dirty := gitState(ctx, t.sources())
 	run, err := r.store.CreateRun(r.ctx, history.NewRun{
 		ProjectID:    p.ID,
-		Dir:          dir,
-		Stand:        stand,
+		Dir:          ref.Dir,
+		Stand:        standID,
 		Name:         copyName,
 		Trigger:      history.TriggerCLI,
 		Revision:     rev,
@@ -148,8 +138,8 @@ func attachRecord(ctx context.Context, id string,
 	warn io.Writer) (*recorder, history.Run, error) {
 	off, err := historyOff()
 	if err == nil && off {
-		err = fmt.Errorf("%s=%s turns the history off", historyVar,
-			os.Getenv(historyVar))
+		err = fmt.Errorf("%s=%s turns the history off",
+			manifest.HistoryVar, os.Getenv(manifest.HistoryVar))
 	}
 	if err != nil {
 		return nil, history.Run{}, fmt.Errorf("--run %s: %w", id, err)
@@ -170,7 +160,7 @@ func (r *recorder) open(id string) (history.Run, error) {
 		return history.Run{}, err
 	}
 	if r.store, err = history.Open(r.ctx, home); err != nil {
-		return history.Run{}, err
+		return history.Run{}, fmt.Errorf("history: %w", err)
 	}
 	run, err := r.store.Run(r.ctx, id)
 	if err != nil {
@@ -197,18 +187,18 @@ func (r *recorder) revision(t *target) {
 // checkAttached returns an error when run, which --run names, is not a run
 // of the target t: of another directory, or of another stand.
 func checkAttached(run history.Run, t *target) error {
-	_, dir, _ := t.project()
-	if !sameDir(run.Dir, dir) {
+	dir := t.project().Dir
+	if !environ.SameDir(run.Dir, dir) {
 		return fmt.Errorf("--run %s: the run is of %s, not of %s", run.ID,
 			run.Dir, dir)
 	}
-	stand := ""
+	standID := ""
 	if t.env != nil {
-		stand = t.env.ID()
+		standID = t.env.ID()
 	}
-	if run.Stand != stand {
+	if run.Stand != standID {
 		return fmt.Errorf("--run %s: the run is on %s, not on %s", run.ID,
-			standOf(run.Stand), standOf(stand))
+			standOf(run.Stand), standOf(standID))
 	}
 	return nil
 }
@@ -221,27 +211,17 @@ func standOf(id string) string {
 	return "the stand " + id
 }
 
-// sameDir tells whether the directories a and b are the same.
-func sameDir(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	ia, errA := os.Stat(a)
-	ib, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(ia, ib)
-}
-
 // historyOff tells whether STEND_HISTORY turns the history off; a value
 // that is not a boolean is an error, and turns it off.
 func historyOff() (bool, error) {
-	v := os.Getenv(historyVar)
+	v := os.Getenv(manifest.HistoryVar)
 	if v == "" {
 		return false, nil
 	}
 	on, err := strconv.ParseBool(v)
 	if err != nil {
 		return true, fmt.Errorf("%s=%s: set 0 to turn the history off, "+
-			"or 1", historyVar, v)
+			"or 1", manifest.HistoryVar, v)
 	}
 	return !on, nil
 }
@@ -258,12 +238,13 @@ func (t *target) home() (string, error) {
 // project returns the project of the history that the target t is: the
 // project of its manifest with the directory that holds .stend/, or
 // without one the working directory, named after it.
-func (t *target) project() (name, dir string, hasManifest bool) {
+func (t *target) project() stand.ProjectRef {
 	if t.env == nil {
-		return filepath.Base(t.root), t.root, false
+		return stand.NoManifest(t.root)
 	}
 	m := t.env.Manifest
-	return m.Project, m.Paths.Root, true
+	return stand.ProjectRef{Name: m.Project, Dir: m.Paths.Root,
+		Manifest: true}
 }
 
 // sources returns the directory of the sources the target t tests, whose
@@ -273,8 +254,7 @@ func (t *target) sources() string {
 	if t.env != nil && t.env.Source != "" {
 		return t.env.Source
 	}
-	_, dir, _ := t.project()
-	return dir
+	return t.project().Dir
 }
 
 // gitState returns the revision of HEAD of the git repository of dir and
@@ -391,19 +371,19 @@ func (r *recorder) finish(err error, report, coverReport string) {
 	defer r.close()
 	if report != "" && r.ran {
 		r.write(func() error {
-			return copyTree(report, r.runFile(runReport), skipInReport)
+			return copyTree(report, r.runFile(history.ReportDir), skipInReport)
 		})
 	}
 	if coverReport != "" {
 		r.write(func() error {
-			return copyTree(coverReport, r.runFile(runCoverage), nil)
+			return copyTree(coverReport, r.runFile(history.CoverageDir), nil)
 		})
 	}
 	status, msg := runStatus(err)
 	if _, err := r.store.FinishRun(r.ctx, r.id, status, msg); err != nil {
 		r.fail(err)
 	}
-	r.on()
+	r.warnOnce()
 }
 
 // runStatus returns the final state of a run whose suites ended with err,
@@ -435,18 +415,22 @@ func (r *recorder) close() {
 			r.fail(err)
 		}
 	}
-	r.on()
+	r.warnOnce()
 }
 
 // write runs fn, a write of the history, unless the recorder is off; its
 // error turns the recorder off with a warning.
 func (r *recorder) write(fn func() error) {
-	if r == nil || !r.on() {
+	if r == nil {
+		return
+	}
+	if r.failed() {
+		r.warnOnce()
 		return
 	}
 	if err := fn(); err != nil {
 		r.fail(err)
-		r.on()
+		r.warnOnce()
 	}
 }
 
@@ -467,26 +451,30 @@ func (r *recorder) failed() bool {
 	return r.err != nil
 }
 
-// on tells whether the recorder records; once it does not, it prints the
-// warning of its error, once. Only the goroutine of the run calls it, so
-// that the warning comes between the lines of the run.
-func (r *recorder) on() bool {
+// warnTo sends the warnings of the recorder to w from now on: those of a
+// run attached before its target was found go where the target's output
+// goes.
+func (r *recorder) warnTo(w io.Writer) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.err == nil {
-		return true
-	}
-	if !r.warned {
+	r.warn = w
+}
+
+// warnOnce prints the warning of the error that turned the recorder off,
+// once; nothing while the recorder records. Only the goroutine of the run
+// calls it, so that the warning comes between the lines of the run.
+func (r *recorder) warnOnce() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil && !r.warned {
 		r.warned = true
 		warnHistory(r.warn, r.err)
 	}
-	return false
 }
 
 // warnHistory prints the warning of err, an error of the history, to w.
 func warnHistory(w io.Writer, err error) {
-	msg := strings.TrimPrefix(err.Error(), "history: ")
-	fmt.Fprintf(w, "[WARN] history: %s; the run goes on unrecorded\n", msg)
+	fmt.Fprintf(w, "[WARN] history: %s; the run goes on unrecorded\n", err)
 }
 
 // skipInReport tells whether the entry name at the top of a report

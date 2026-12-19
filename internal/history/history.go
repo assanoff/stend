@@ -88,7 +88,7 @@ func WithClock(now func() time.Time) Option {
 // migrated; one written by a newer stend is refused. Close releases it.
 func Open(ctx context.Context, home string, opts ...Option) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(home, runsDir), 0o755); err != nil {
-		return nil, fmt.Errorf("history: %w", err)
+		return nil, err
 	}
 	path := filepath.Join(home, dbFile)
 	// No JournalMode: migrateSchema switches a new file to WAL, once.
@@ -98,11 +98,11 @@ func Open(ctx context.Context, home string, opts ...Option) (*Store, error) {
 		ForeignKeys: true,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("history: %w", err)
+		return nil, err
 	}
 	err = migrateSchema(ctx, db, path, filepath.Join(home, lockName))
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("history: %w", err), db.Close())
+		return nil, errors.Join(err, db.Close())
 	}
 	s := &Store{db: db, home: home, now: time.Now}
 	for _, opt := range opts {

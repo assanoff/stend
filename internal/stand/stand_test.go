@@ -248,11 +248,12 @@ func TestProjectOf(t *testing.T) {
 		{dir: "plain/users", name: "users", root: "plain/users"},
 	}
 	for _, tt := range tests {
-		name, dir, ok, err := ProjectOf(filepath.Join(root, tt.dir))
-		if err != nil || name != tt.name ||
-			dir != filepath.Join(root, tt.root) || ok != tt.manifest {
-			t.Errorf("ProjectOf(%s) = %s, %s, %t, %v; want %s, %s, %t",
-				tt.dir, name, dir, ok, err, tt.name, tt.root, tt.manifest)
+		p, err := ProjectOf(filepath.Join(root, tt.dir))
+		want := ProjectRef{Name: tt.name, Dir: filepath.Join(root, tt.root),
+			Manifest: tt.manifest}
+		if err != nil || p != want {
+			t.Errorf("ProjectOf(%s) = %+v, %v; want %+v", tt.dir, p, err,
+				want)
 		}
 	}
 
@@ -261,10 +262,11 @@ func TestProjectOf(t *testing.T) {
 		"file":    "file is not a directory",
 		"broken":  ".stend/stend.yaml: app.service: required",
 	} {
-		name, _, _, err := ProjectOf(filepath.Join(root, dir))
-		if err == nil || !strings.Contains(err.Error(), want) || name != "" {
-			t.Errorf("ProjectOf(%s) = %q, %v; want the error %q", dir,
-				name, err, want)
+		p, err := ProjectOf(filepath.Join(root, dir))
+		if err == nil || !strings.Contains(err.Error(), want) ||
+			p != (ProjectRef{}) {
+			t.Errorf("ProjectOf(%s) = %+v, %v; want the error %q", dir, p,
+				err, want)
 		}
 	}
 }

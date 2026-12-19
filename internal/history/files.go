@@ -3,7 +3,6 @@ package history
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,7 +19,7 @@ import (
 func (s *Store) RemoveFiles(ctx context.Context, t time.Time) (int, error) {
 	entries, err := os.ReadDir(filepath.Join(s.home, runsDir))
 	if err != nil {
-		return 0, fmt.Errorf("history: %w", err)
+		return 0, err
 	}
 	var ids []string
 	for _, e := range entries {
@@ -45,7 +44,7 @@ WHERE id IN (SELECT value FROM json_each(:ids)) AND finished_at < :before`,
 	var errs []error
 	for _, id := range ended {
 		if err := os.RemoveAll(s.RunDir(id)); err != nil {
-			errs = append(errs, fmt.Errorf("history: %w", err))
+			errs = append(errs, err)
 			continue
 		}
 		n++
@@ -67,14 +66,23 @@ func (s *Store) OpenRunDir(id string) (*os.Root, error) {
 		return nil, errorf(ErrNotFound, "no files of the run %s", id)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("history: %w", err)
+		return nil, err
 	}
 	return root, nil
 }
 
-// LogFile is the log of a run in its directory, runs/<id>/: the output of
-// the children the agent runs for it.
-const LogFile = "log.txt"
+// The files of a run in its directory, runs/<id>/.
+const (
+	// ReportDir is the copy of the report of hurl.
+	ReportDir = "report"
+	// CoverageDir is the copy of the coverage report.
+	CoverageDir = "coverage"
+	// IndexFile is the page of ReportDir and of CoverageDir.
+	IndexFile = "index.html"
+	// LogFile is the log of the run: the output of the children the agent
+	// runs for it.
+	LogFile = "log.txt"
+)
 
 // OpenLog opens the log of the run id, runs/<id>/log.txt, to append to it,
 // creating it and the directory of the run when they are missing. An id
@@ -86,12 +94,12 @@ func (s *Store) OpenLog(id string) (*os.File, error) {
 	}
 	dir := s.RunDir(id)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("history: %w", err)
+		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, LogFile),
 		os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
-		return nil, fmt.Errorf("history: %w", err)
+		return nil, err
 	}
 	return f, nil
 }

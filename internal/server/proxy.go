@@ -34,6 +34,7 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
 )
 
 const (
@@ -65,22 +66,17 @@ func standOfHost(h string) (id string, ok bool) {
 		environ.CheckName(name) != nil {
 		return "", false
 	}
-	id = environ.IDPrefix + project
-	if name != "" {
-		id += "_" + name
-	}
-	return id, true
+	return environ.StandID(project, name), true
 }
 
 // standHost returns the host name of the UI of the stand id, an environ ID:
 // <project>.localhost or <name>.<project>.localhost. ok is false for an id
 // that is not one of a stand.
 func standHost(id string) (host string, ok bool) {
-	rest, ok := strings.CutPrefix(id, environ.IDPrefix)
+	project, name, ok := environ.ParseStandID(id)
 	if !ok {
 		return "", false
 	}
-	project, name, _ := strings.Cut(rest, "_")
 	host = project + proxyDomain
 	if name != "" {
 		host = name + "." + host
@@ -347,9 +343,9 @@ func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string,
 	default:
 		d.Title = "The UI of " + id + " cannot be shown"
 	}
-	hold, held, holdErr := p.srv.store.Held(r.Context(), id, time.Now())
+	hold, held, holdErr := p.srv.store.Held(r.Context(), id, p.now())
 	if holdErr != nil {
-		p.log.ErrorContext(r.Context(), "stend server: the hold of a stand",
+		p.log.ErrorContext(r.Context(), "Failed to read the hold of a stand",
 			"stand", id, "error", holdErr)
 	}
 	if held {
@@ -364,13 +360,13 @@ func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string,
 }
 
 // upCommand returns the command that starts the stand of the environment
-// env: stend -C <dir> up [--name N].
+// env, for a shell: stend -C <dir> up [--name N].
 func upCommand(env history.Env) string {
-	cmd := "stend -C " + shellWord(env.Dir) + " up"
-	if env.Name != "" {
-		cmd += " --name " + env.Name
+	args := stand.UpArgs(env.Dir, env.Name)
+	for i, a := range args {
+		args[i] = shellWord(a)
 	}
-	return cmd
+	return "stend " + strings.Join(args, " ")
 }
 
 // plainWord is a word a shell reads as it is.
@@ -394,7 +390,7 @@ func (p *proxy) write(w http.ResponseWriter, r *http.Request, status int,
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	if err := standPage.Execute(w, d); err != nil {
-		p.log.ErrorContext(r.Context(), "stend server: the page of a stand",
+		p.log.ErrorContext(r.Context(), "Failed to write the page of a stand",
 			"error", err)
 	}
 }
@@ -472,8 +468,8 @@ func (s *Server) openEnv(w http.ResponseWriter, r *http.Request) {
 				http.StatusNotFound)
 			return
 		}
-		s.log.ErrorContext(r.Context(), "stend server", "path", r.URL.Path,
-			"error", err)
+		s.log.ErrorContext(r.Context(), "Failed to read the stand of a "+
+			"request", "path", r.URL.Path, "error", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

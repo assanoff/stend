@@ -76,33 +76,51 @@ func (l Loader) Open(dir, name string) (*environ.Env, error) {
 	return env, nil
 }
 
+// ProjectRef is a project as the history records it, EnsureProject of
+// internal/history taking its fields.
+type ProjectRef struct {
+	// Name is the project of the manifest; without one, the name of Dir.
+	Name string
+	// Dir is the directory that holds .stend/ of the manifest; without
+	// one, the directory tested.
+	Dir string
+	// Manifest tells whether Dir has .stend/stend.yaml: the agent can run
+	// the project.
+	Manifest bool
+}
+
+// NoManifest returns the project of the directory dir tested without
+// .stend/stend.yaml: dir itself, named after it.
+func NoManifest(dir string) ProjectRef {
+	return ProjectRef{Name: filepath.Base(dir), Dir: dir}
+}
+
 // ProjectOf returns the project of the history that the directory dir is,
 // as stend suite records it: the project of the manifest found from dir
 // upwards, with the directory that holds .stend/; without one, dir itself,
 // named after it. The manifest is only loaded, for its project: its
 // variables are not expanded. stend project add and the API of stend
 // server register projects this way.
-func ProjectOf(dir string) (name, root string, hasManifest bool,
-	err error) {
+func ProjectOf(dir string) (ProjectRef, error) {
 	fi, err := os.Stat(dir)
 	if err != nil {
-		return "", "", false, err
+		return ProjectRef{}, err
 	}
 	if !fi.IsDir() {
-		return "", "", false, fmt.Errorf("%s is not a directory", dir)
+		return ProjectRef{}, fmt.Errorf("%s is not a directory", dir)
 	}
 	paths, err := manifest.Find(dir)
 	if errors.Is(err, manifest.ErrNotFound) {
-		return filepath.Base(dir), dir, false, nil
+		return NoManifest(dir), nil
 	}
 	if err != nil {
-		return "", "", false, err
+		return ProjectRef{}, err
 	}
 	m, err := manifest.Load(paths)
 	if err != nil {
-		return "", "", false, err
+		return ProjectRef{}, err
 	}
-	return m.Project, paths.Root, true, nil
+	return ProjectRef{Name: m.Project, Dir: paths.Root, Manifest: true}, nil
 }
 
 // Load loads the manifest of the project at paths, its variables expanded
@@ -273,8 +291,20 @@ func ServiceState(sv environ.Service) string {
 
 // upHint returns the command that starts the stand env.
 func upHint(env *environ.Env) string {
-	if env.Name == "" {
-		return "stend up"
+	return "stend " + strings.Join(UpArgs("", env.Name), " ")
+}
+
+// UpArgs returns the arguments of stend that start the stand name ("": the
+// default one) of the project in dir: -C <dir> up [--name N], with the
+// defaults of stend up; up [--name N] in the working directory for dir "".
+func UpArgs(dir, name string) []string {
+	var args []string
+	if dir != "" {
+		args = []string{"-C", dir}
 	}
-	return "stend up --name " + env.Name
+	args = append(args, "up")
+	if name != "" {
+		args = append(args, "--name", name)
+	}
+	return args
 }

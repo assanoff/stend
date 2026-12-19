@@ -102,8 +102,8 @@ func (c *pruneCommand) leaveHeld(ctx context.Context, s *stands,
 	}
 	holds, err := s.holds(ctx, ids, now)
 	if err != nil {
-		return nil, fmt.Errorf("%w: prune cannot tell which stands are held",
-			err)
+		return nil, fmt.Errorf("history: %w: prune cannot tell which stands "+
+			"are held", err)
 	}
 	if len(holds) == 0 {
 		return gone, nil

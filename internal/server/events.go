@@ -100,6 +100,7 @@ import (
 	"time"
 
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/server/ui"
 	"github.com/assanoff/stend/internal/ui/sse"
 )
 
@@ -285,11 +286,11 @@ func (h *hub) poll(ctx context.Context, cur history.Cursor) {
 		}
 		if time.Since(swept) >= h.sweepEvery {
 			swept = time.Now()
-			h.logOnce(ctx, &sweepErr, "runs whose process went away "+
-				"cannot be marked interrupted", h.interrupt(ctx))
+			h.logOnce(ctx, &sweepErr, "Failed to interrupt the runs whose "+
+				"process went away", h.interrupt(ctx))
 		}
 		ch, err := h.read(ctx, cur)
-		h.logOnce(ctx, &readErr, "the history cannot be read", err)
+		h.logOnce(ctx, &readErr, "Failed to read the history", err)
 		if err != nil {
 			continue
 		}
@@ -307,7 +308,7 @@ func (h *hub) logOnce(ctx context.Context, last *string, msg string,
 		*last = ""
 	case ctx.Err() == nil && err.Error() != *last:
 		*last = err.Error()
-		h.log.WarnContext(ctx, "live events: "+msg, "error", err)
+		h.log.WarnContext(ctx, msg, "error", err)
 	}
 }
 
@@ -422,7 +423,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			msgs, err := st.update(ctx, b)
 			if err != nil {
 				if ctx.Err() == nil {
-					s.log.WarnContext(ctx, "live events: a stream ends",
+					s.log.WarnContext(ctx, "Live events stream ended",
 						"url", r.URL.String(), "error", err)
 				}
 				return
@@ -571,7 +572,7 @@ func (st *runStream) logStart() ([]message, error) {
 		cut := bytes.IndexByte(buf, '\n') + 1
 		buf, from = buf[cut:], from+int64(cut)
 		lines = append(lines, fmt.Sprintf("[%d bytes of the log before "+
-			"these lines: /runs/%s/%s]", from, st.id, history.LogFile))
+			"these lines: %s/%s]", from, ui.RunPath(st.id), history.LogFile))
 	}
 	end := bytes.LastIndexByte(buf, '\n') + 1
 	st.logAt = from + int64(end)

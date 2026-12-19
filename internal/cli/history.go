@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -200,20 +201,11 @@ func (c *envHoldCmd) run(ctx context.Context, s *history.Store,
 // stands stend suite ran on.
 func knownStand(ctx context.Context, s *history.Store,
 	arg string) (history.Env, error) {
-	envs, err := s.Envs(ctx)
-	if err != nil {
-		return history.Env{}, err
-	}
 	project, name, _ := strings.Cut(arg, "/")
-	id := environ.IDPrefix + project
-	if name != "" {
-		id += "_" + name
-	}
-	for _, want := range []string{arg, id} {
-		for _, e := range envs {
-			if e.ID == want {
-				return e, nil
-			}
+	for _, id := range []string{arg, environ.StandID(project, name)} {
+		e, err := s.Env(ctx, id)
+		if !errors.Is(err, history.ErrNotFound) {
+			return e, err
 		}
 	}
 	return history.Env{}, fmt.Errorf("no stand %s in the history: name a "+
@@ -253,11 +245,11 @@ func (c *projectAddCmd) run(ctx context.Context, s *history.Store,
 	if err != nil {
 		return err
 	}
-	name, root, hasManifest, err := stand.ProjectOf(dir)
+	ref, err := stand.ProjectOf(dir)
 	if err != nil {
 		return err
 	}
-	p, err := s.EnsureProject(ctx, name, root, hasManifest)
+	p, err := s.EnsureProject(ctx, ref.Name, ref.Dir, ref.Manifest)
 	if err != nil {
 		return err
 	}

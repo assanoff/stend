@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -205,12 +206,13 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	name, dir, hasManifest, err := projectOfDir(req.Dir)
+	ref, err := projectOfDir(req.Dir)
 	if err != nil {
 		badRequest(w, r, err.Error())
 		return
 	}
-	p, err := s.store.EnsureProject(r.Context(), name, dir, hasManifest)
+	p, err := s.store.EnsureProject(r.Context(), ref.Name, ref.Dir,
+		ref.Manifest)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -221,14 +223,13 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 // projectOfDir returns the project of the directory dir, an absolute
 // path, as stand.ProjectOf finds it; the error says why dir is not the
 // directory of a project.
-func projectOfDir(dir string) (name, root string, manifest bool,
-	err error) {
+func projectOfDir(dir string) (stand.ProjectRef, error) {
 	switch {
 	case dir == "":
-		return "", "", false,
+		return stand.ProjectRef{},
 			errors.New("dir: the directory of the project is needed")
 	case !filepath.IsAbs(dir):
-		return "", "", false,
+		return stand.ProjectRef{},
 			fmt.Errorf("dir %s: want an absolute path", dir)
 	}
 	return stand.ProjectOf(filepath.Clean(dir))
@@ -269,6 +270,17 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	}{out})
 }
 
+// statusList lists statuses for a person: queued, running, … or
+// interrupted.
+func statusList() string {
+	words := make([]string, len(statuses))
+	for i, st := range statuses {
+		words[i] = string(st)
+	}
+	last := len(words) - 1
+	return strings.Join(words[:last], ", ") + " or " + words[last]
+}
+
 // runFilter returns the filter of the runs the query q selects: the runs
 // of ?project= in ?status=, the newest ?limit= of them (0 for all,
 // defaultLimit without it).
@@ -279,8 +291,7 @@ func runFilter(q url.Values) (history.RunFilter, error) {
 		Limit:   defaultLimit,
 	}
 	if st := f.Status; st != "" && !slices.Contains(statuses, st) {
-		return f, fmt.Errorf("status %s: want queued, running, passed, "+
-			"failed, aborted, canceled or interrupted", st)
+		return f, fmt.Errorf("status %s: want %s", st, statusList())
 	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -530,8 +541,8 @@ func (s *Server) statusOf(r *http.Request, err error) int {
 	case errors.Is(err, history.ErrInvalid):
 		return http.StatusBadRequest
 	}
-	s.log.ErrorContext(r.Context(), "stend server", "method", r.Method,
-		"path", r.URL.Path, "error", err)
+	s.log.ErrorContext(r.Context(), "Failed to answer a request", "method",
+		r.Method, "path", r.URL.Path, "error", err)
 	return http.StatusInternalServerError
 }
 

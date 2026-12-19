@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,8 +271,8 @@ func TestOpen_LockHeld(t *testing.T) {
 
 	began := time.Now()
 	_, err = Open(t.Context(), home)
-	want := "history: lock " + path + ": another stend has held it for " +
-		"100ms while it migrates the history"
+	want := "lock " + path + ": another stend has held it for 100ms " +
+		"while it migrates the history"
 	if err == nil || err.Error() != want {
 		t.Errorf("Open: %v, want %q", err, want)
 	}
@@ -299,7 +300,7 @@ func TestOpen_Unwritable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	_, err := Open(t.Context(), filepath.Join(dir, "home"))
-	if err == nil || !strings.HasPrefix(err.Error(), "history: ") {
+	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("Open of an unwritable home: %v", err)
 	}
 }

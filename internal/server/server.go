@@ -134,7 +134,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	store, err := history.Open(ctx, cfg.Home)
 	if err != nil {
-		return nil, errors.Join(err, ln.Close())
+		return nil, errors.Join(fmt.Errorf("history: %w", err), ln.Close())
 	}
 	driver := cfg.Driver
 	if driver == nil {
@@ -165,7 +165,8 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, errors.Join(err, s.Close())
 	}
 	if n > 0 {
-		log.Info("runs whose process went away are interrupted", "runs", n)
+		log.InfoContext(ctx, "Runs whose process went away interrupted",
+			"runs", n)
 	}
 	s.handler = middleware.AccessLog(log)(middleware.Panics(log)(
 		dispatch(s.routes(), s.proxy)))
@@ -179,10 +180,7 @@ func checkAddr(addr string) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
-	if strings.EqualFold(host, "localhost") {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if isServerHost(hostname(host)) {
 		return nil
 	}
 	return fmt.Errorf("listen on %s: not a loopback address: stend server "+
@@ -244,8 +242,8 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.agent != nil {
 		runnables = append(runnables, s.agent) // last: it stops first
 	}
-	s.log.Info("stend server listening", "url", "http://"+s.Addr().String(),
-		"home", s.cfg.Home, "agent", s.cfg.Agent)
+	s.log.InfoContext(ctx, "stend server listening", "url",
+		"http://"+s.Addr().String(), "home", s.cfg.Home, "agent", s.cfg.Agent)
 	return app.Run(ctx, app.RunConfig{
 		Logger:          s.log,
 		ShutdownTimeout: shutdownTimeout,
@@ -334,7 +332,7 @@ func dispatch(routes, proxy http.Handler) http.Handler {
 		switch h := hostname(r.Host); {
 		case isServerHost(h):
 			routes.ServeHTTP(w, r)
-		case strings.HasSuffix(h, ".localhost"):
+		case strings.HasSuffix(h, proxyDomain):
 			proxy.ServeHTTP(w, r)
 		default:
 			writeError(w, r, http.StatusMisdirectedRequest, fmt.Sprintf(

@@ -75,7 +75,7 @@ func withHistory(fn func(context.Context, *history.Store) error) (err error) {
 	}
 	s, err := history.Open(ctx, home)
 	if err != nil {
-		return err
+		return fmt.Errorf("history: %w", err)
 	}
 	defer func() { err = errors.Join(err, s.Close()) }()
 	if _, err := s.InterruptStale(ctx); err != nil {
@@ -174,7 +174,6 @@ func longTime(t, now time.Time) string {
 // listWidth, the cells of the column listFit are cut, down to the width of
 // its first cell, the head.
 func printTable(w io.Writer, rows [][]string) {
-	const fit = listFit
 	n := 0
 	for _, r := range rows {
 		n = max(n, len(r))
@@ -195,7 +194,7 @@ func printTable(w io.Writer, rows [][]string) {
 		}
 		over = max(over, line-listWidth)
 	}
-	widths[fit] = max(widths[fit]-over, cellWidth(rows[0][fit]))
+	widths[listFit] = max(widths[listFit]-over, cellWidth(rows[0][listFit]))
 	for _, r := range rows {
 		var b strings.Builder
 		for i, c := range r {
@@ -203,7 +202,7 @@ func printTable(w io.Writer, rows [][]string) {
 				b.WriteString(c)
 				break
 			}
-			if i == fit {
+			if i == listFit {
 				c = cut(c, widths[i])
 			}
 			b.WriteString(c)
@@ -313,10 +312,10 @@ func runFields(r history.Run, hold history.Hold, now time.Time) []row {
 // it; hold is the hold of its stand at now.
 func runStatusText(r history.Run, hold history.Hold, now time.Time) string {
 	switch {
-	case r.Status == history.Queued && hold.Active(now):
+	case r.Waiting(hold, now):
 		return fmt.Sprintf("queued, waiting: the stand is held until %s "+
 			"by %s", longTime(hold.Until, now), hold.Holder())
-	case r.Status == history.Running && r.CancelRequested:
+	case r.Canceling():
 		return fmt.Sprintf("running (pid %d), cancel requested", r.PID)
 	case r.Status == history.Running:
 		return fmt.Sprintf("running (pid %d)", r.PID)
@@ -332,25 +331,16 @@ func printResults(w io.Writer, results []history.Result) error {
 		fmt.Fprintln(w, "no results")
 		return nil
 	}
-	var suites []string
-	bySuite := map[string][]history.Result{}
-	for _, res := range results {
-		suite, _ := history.SuiteFile(res.File)
-		if _, ok := bySuite[suite]; !ok {
-			suites = append(suites, suite)
-		}
-		bySuite[suite] = append(bySuite[suite], res)
-	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, suite := range suites {
-		list := bySuite[suite]
-		slices.SortStableFunc(list, func(a, b history.Result) int {
-			return failedFirst(a.OK) - failedFirst(b.OK)
+	for _, suite := range history.GroupResults(results, history.SuiteOf) {
+		list := suite.Results
+		history.FailedFirst(list, func(r history.Result) bool {
+			return !r.OK
 		})
 		matrix := slices.ContainsFunc(list, func(r history.Result) bool {
 			return r.Variant != ""
 		})
-		fmt.Fprintln(tw, suite)
+		fmt.Fprintln(tw, suite.Name)
 		for _, res := range list {
 			mark := "ok"
 			if !res.OK {
@@ -370,46 +360,32 @@ func printResults(w io.Writer, results []history.Result) error {
 	return tw.Flush()
 }
 
-// failedFirst orders a result that failed before one that passed.
-func failedFirst(ok bool) int {
-	if ok {
-		return 1
-	}
-	return 0
-}
-
 // printRunFiles prints the paths of the files of the run r that its
 // directory dir holds: the report, the coverage report and the log.
 func printRunFiles(w io.Writer, r history.Run, dir string) error {
-	files := []row{
-		{"report", filepath.Join(dir, runReport, "index.html")},
-		{"coverage", filepath.Join(dir, runCoverage, "index.html")},
-		{"log", filepath.Join(dir, history.LogFile)},
-	}
+	report := filepath.Join(dir, history.ReportDir, history.IndexFile)
+	coverage := filepath.Join(dir, history.CoverageDir, history.IndexFile)
+	log := filepath.Join(dir, history.LogFile)
+	kept := history.RunFiles{Report: hurl.FileExists(report),
+		Coverage: hurl.FileExists(coverage), Log: hurl.FileExists(log)}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	report, kept := false, false
-	for _, f := range files {
-		if !hurl.FileExists(f.value) {
-			continue
+	for _, f := range []struct {
+		kept bool
+		row
+	}{
+		{kept.Report, row{"report", report}},
+		{kept.Coverage, row{"coverage", coverage}},
+		{kept.Log, row{"log", log}},
+	} {
+		if f.kept {
+			fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
 		}
-		fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
-		report = report || f.name == "report"
-		kept = true
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	switch {
-	case !kept && !r.Status.Final():
-		fmt.Fprintln(w, "no files yet: the report and the coverage report "+
-			"are kept when the run ends")
-	case !kept:
-		fmt.Fprintln(w, "no report, coverage report or log is kept for "+
-			"this run")
-	case report && r.Stand == "":
-		fmt.Fprintln(w, "the report may hold earlier runs too: without "+
-			".stend/stend.yaml hurl adds each run to the report/ of the "+
-			"project")
+	if note := kept.Note(r); note != "" {
+		fmt.Fprintln(w, note)
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/server/ui"
 	"github.com/assanoff/stend/internal/ui/shell"
 )
 
@@ -83,8 +84,8 @@ func runRow(r history.Run, hold history.Hold, now time.Time,
 	var b strings.Builder
 	fmt.Fprintf(&b, `<tr id="%s" class="run-row is-%s"%s>`,
 		esc(runRowID(r.ID)), esc(string(r.Status)), oobAttr(oob))
-	fmt.Fprintf(&b, `<td class="run-id"><a href="/runs/%s">%s</a></td>`,
-		esc(r.ID), esc(r.ID))
+	fmt.Fprintf(&b, `<td class="run-id"><a href="%s">%s</a></td>`,
+		esc(ui.RunPath(r.ID)), esc(r.ID))
 	fmt.Fprintf(&b, `<td class="run-project" title="%s">%s</td>`,
 		esc(r.Dir), esc(project))
 	fmt.Fprintf(&b, `<td>%s</td>`, statusTag(r, hold, now))
@@ -124,7 +125,7 @@ func statusTag(r history.Run, hold history.Hold, now time.Time) string {
 type runView struct {
 	run   history.Run
 	hold  history.Hold
-	files keptFiles
+	files history.RunFiles
 	agent bool
 	now   time.Time
 }
@@ -167,7 +168,7 @@ func runStatus(v runView) string {
 		}
 		b.WriteString(`</span>`)
 	}
-	if r.Status == history.Queued && hold.Active(now) {
+	if r.Waiting(hold, now) {
 		fmt.Fprintf(&b, `<p class="run-waiting">the stand is held until `+
 			`%s by %s</p>`, timeHTML(hold.Until), esc(hold.Holder()))
 	}
@@ -189,15 +190,15 @@ func runStatus(v runView) string {
 // waits in the queue or that the agent runs: a run of stend suite in a
 // terminal is stopped there.
 func runActions(r history.Run) string {
-	id := esc(r.ID)
+	page := esc(ui.RunPath(r.ID))
 	var b, note strings.Builder
 	b.WriteString(`<div class="btn-group">`)
 	rerun := shell.IconHTML("rotate-ccw", false, "") + "Rerun"
 	if r.Stand != "" {
 		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
-			`action="/runs/%s/rerun"><button type="submit" `+
+			`action="%s/rerun"><button type="submit" `+
 			`class="btn btn-outline" title="Queue a run of the same stand">`+
-			`%s</button></form>`, id, rerun)
+			`%s</button></form>`, page, rerun)
 	} else {
 		fmt.Fprintf(&b, `<button type="button" class="btn btn-outline" `+
 			`disabled>%s</button>`, rerun)
@@ -209,8 +210,8 @@ func runActions(r history.Run) string {
 	case r.Status == history.Queued ||
 		r.Status == history.Running && r.Agent() && !r.CancelRequested:
 		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
-			`action="/runs/%s/cancel"><button type="submit" `+
-			`class="btn btn-danger">%s</button></form>`, id, cancel)
+			`action="%s/cancel"><button type="submit" `+
+			`class="btn btn-danger">%s</button></form>`, page, cancel)
 	case r.Status == history.Running:
 		fmt.Fprintf(&b, `<button type="button" class="btn btn-danger" `+
 			`disabled>%s</button>`, cancel)
@@ -262,8 +263,8 @@ func runInputs(r history.Run) string {
 	item("stend", version)
 	item("Trigger", esc(triggers[r.Trigger]))
 	if r.RerunOf != "" {
-		item("Rerun of", fmt.Sprintf(`<a class="run-id" href="/runs/%s">`+
-			`%s</a>`, esc(r.RerunOf), esc(r.RerunOf)))
+		item("Rerun of", fmt.Sprintf(`<a class="run-id" href="%s">%s</a>`,
+			esc(ui.RunPath(r.RerunOf)), esc(r.RerunOf)))
 	}
 	item("Created", timeHTML(r.CreatedAt))
 	b.WriteString("</dl>\n")
@@ -311,47 +312,37 @@ func revisionHTML(r history.Run) string {
 	return "unknown: not in git, or the suites did not start"
 }
 
-// keptFiles tells which files of a run the history keeps: its report, its
-// coverage report and its log.
-type keptFiles struct {
-	report, coverage, log bool
-}
-
 // runFileLinks is the part files of the run page of r: the links to the
 // files the history keeps of it, files, or why there are none.
-func runFileLinks(r history.Run, files keptFiles) string {
-	id := esc(r.ID)
+func runFileLinks(r history.Run, files history.RunFiles) string {
+	page := ui.RunPath(r.ID)
 	var b strings.Builder
-	link := func(kept bool, href, icon, text string) {
+	link := func(kept bool, file, icon, text string) {
 		if kept {
-			fmt.Fprintf(&b, `<li><a href="/runs/%s/%s">%s%s</a></li>`+"\n",
-				id, href, shell.IconHTML(icon, false, "icon-sm"), text)
+			fmt.Fprintf(&b, `<li><a href="%s">%s%s</a></li>`+"\n",
+				esc(page+"/"+file), shell.IconHTML(icon, false, "icon-sm"),
+				text)
 		}
 	}
-	kept := files != keptFiles{}
-	if kept {
+	if files != (history.RunFiles{}) {
 		b.WriteString(`<ul class="run-files">` + "\n")
-		link(files.report, "report/", "file-text", "Report")
-		link(files.coverage, "coverage/", "code", "Coverage report")
-		link(files.log, history.LogFile, "file-text", "Log")
+		link(files.Report, history.ReportDir+"/", "file-text", "Report")
+		link(files.Coverage, history.CoverageDir+"/", "code",
+			"Coverage report")
+		link(files.Log, history.LogFile, "file-text", "Log")
 		b.WriteString("</ul>\n")
 	}
-	var note string
-	switch {
-	case !kept && !r.Status.Final():
-		note = "No files yet: the report and the coverage report are kept " +
-			"when the run ends."
-	case !kept:
-		note = "No report, coverage report or log is kept for this run."
-	case files.report && r.Stand == "":
-		note = "The report may hold earlier runs too: without " +
-			".stend/stend.yaml hurl adds each run to the report/ of the " +
-			"project."
-	}
-	if note != "" {
-		fmt.Fprintf(&b, `<p class="run-files-note">%s</p>`+"\n", esc(note))
+	if note := files.Note(r); note != "" {
+		fmt.Fprintf(&b, `<p class="run-files-note">%s</p>`+"\n",
+			esc(sentence(note)))
 	}
 	return b.String()
+}
+
+// sentence returns s, a note of the history in lower case, as a sentence:
+// with a capital and a full stop.
+func sentence(s string) string {
+	return strings.ToUpper(s[:1]) + s[1:] + "."
 }
 
 // runResults is the part results of the run page: the results as a tree
@@ -364,29 +355,30 @@ func runResults(results []history.Result) string {
 	}
 	var b strings.Builder
 	b.WriteString(`<ul class="run-results">` + "\n")
-	for _, suite := range groupResults(results, suiteOf) {
+	for _, suite := range history.GroupResults(results, history.SuiteOf) {
 		fmt.Fprintf(&b, `<li class="run-suite is-%s"><span `+
 			`class="run-suite-name">%s</span> <span class="run-suite-count">`+
-			`%d/%d</span><ul>`+"\n", suite.state(), esc(suite.name),
-			suite.passed, len(suite.results))
-		files := groupResults(suite.results, fileOf)
-		failedFirst(files)
+			`%d/%d</span><ul>`+"\n", groupState(suite), esc(suite.Name),
+			suite.Passed, len(suite.Results))
+		files := history.GroupResults(suite.Results, fileOf)
+		history.FailedFirst(files, history.ResultGroup.Failed)
 		for _, file := range files {
-			if !file.matrix() {
-				for _, res := range file.results {
+			_, name := history.SuiteFile(file.Name)
+			if !matrix(file) {
+				for _, res := range file.Results {
 					b.WriteString(resultItem(res, `<span class="run-file">`+
-						esc(file.short())+`</span>`))
+						esc(name)+`</span>`))
 				}
 				continue
 			}
 			fmt.Fprintf(&b, `<li class="run-file-group is-%s"><span `+
 				`class="run-file">%s</span> <span class="run-file-count">`+
-				`%d/%d</span><ul>`+"\n", file.state(), esc(file.short()),
-				file.passed, len(file.results))
-			variants := groupResults(file.results, variantOf)
-			failedFirst(variants)
+				`%d/%d</span><ul>`+"\n", groupState(file), esc(name),
+				file.Passed, len(file.Results))
+			variants := history.GroupResults(file.Results, variantOf)
+			history.FailedFirst(variants, history.ResultGroup.Failed)
 			for _, v := range variants {
-				for _, res := range v.results {
+				for _, res := range v.Results {
 					b.WriteString(resultItem(res, `<span class="run-variant">[`+
 						esc(res.Variant)+`]</span>`))
 				}
@@ -414,22 +406,9 @@ func resultItem(res history.Result, name string) string {
 		res.AssertsOK, res.Asserts, res.TimeMS)
 }
 
-// resultGroup is the results of a suite, a file or a variant, in the
-// order they ran, and how many of them passed.
-type resultGroup struct {
-	name    string
-	results []history.Result
-	passed  int
-}
-
-// failed tells whether a result of g failed.
-func (g resultGroup) failed() bool {
-	return g.passed < len(g.results)
-}
-
-// state is failed when a result of g failed, else ok.
-func (g resultGroup) state() string {
-	if g.failed() {
+// groupState is failed when a result of g failed, else ok.
+func groupState(g history.ResultGroup) string {
+	if g.Failed() {
 		return "failed"
 	}
 	return "ok"
@@ -437,68 +416,20 @@ func (g resultGroup) state() string {
 
 // matrix tells whether the results of g, those of a file, are of matrix
 // variants.
-func (g resultGroup) matrix() bool {
-	return slices.ContainsFunc(g.results, func(r history.Result) bool {
+func matrix(g history.ResultGroup) bool {
+	return slices.ContainsFunc(g.Results, func(r history.Result) bool {
 		return r.Variant != ""
 	})
 }
 
-// short is the name of the file of g, a group of a file, in its suite.
-func (g resultGroup) short() string {
-	_, name := history.SuiteFile(g.name)
-	return name
-}
-
-// groupResults returns results grouped by what key gives each, the groups
-// in the order of their first result.
-func groupResults(results []history.Result,
-	key func(history.Result) string) []resultGroup {
-	var groups []resultGroup
-	at := map[string]int{}
-	for _, res := range results {
-		k := key(res)
-		i, ok := at[k]
-		if !ok {
-			i = len(groups)
-			at[k] = i
-			groups = append(groups, resultGroup{name: k})
-		}
-		groups[i].results = append(groups[i].results, res)
-		if res.OK {
-			groups[i].passed++
-		}
-	}
-	return groups
-}
-
-// suiteOf, fileOf and variantOf are the keys of the groups of results.
-func suiteOf(res history.Result) string {
-	suite, _ := history.SuiteFile(res.File)
-	return suite
-}
-
+// fileOf and variantOf are the keys of the groups of the results of a
+// suite and of a file.
 func fileOf(res history.Result) string {
 	return res.File
 }
 
 func variantOf(res history.Result) string {
 	return res.Variant
-}
-
-// failedFirst orders the groups that failed before those that passed,
-// each in the order they ran.
-func failedFirst(groups []resultGroup) {
-	slices.SortStableFunc(groups, func(a, b resultGroup) int {
-		return rank(a) - rank(b)
-	})
-}
-
-// rank is 0 for a group that failed, 1 for one that passed.
-func rank(g resultGroup) int {
-	if g.failed() {
-		return 0
-	}
-	return 1
 }
 
 // envsBody is the body of the environments list: a row for each of views
@@ -557,14 +488,14 @@ func envRow(v envView, now time.Time, oob bool) string {
 		fmt.Fprintf(&b, `held until %s by a person`, timeHTML(e.Hold.Until))
 	case held:
 		fmt.Fprintf(&b, `held until %s by the failed run <a class="run-id" `+
-			`href="/runs/%s">%s</a>`, timeHTML(e.Hold.Until),
-			esc(e.Hold.By), esc(e.Hold.By))
+			`href="%s">%s</a>`, timeHTML(e.Hold.Until),
+			esc(ui.RunPath(e.Hold.By)), esc(e.Hold.By))
 	default:
 		b.WriteString(`<span class="text-muted">not held</span>`)
 	}
 	b.WriteString(`</td><td class="env-last">`)
 	if v.last.ID != "" {
-		fmt.Fprintf(&b, `<a href="/runs/%s">%s</a> %s`, esc(v.last.ID),
+		fmt.Fprintf(&b, `<a href="%s">%s</a> %s`, esc(ui.RunPath(v.last.ID)),
 			esc(v.last.ID), statusTag(v.last, e.Hold, now))
 	}
 	b.WriteString(`</td><td class="env-actions">`)

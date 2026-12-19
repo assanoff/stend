@@ -95,11 +95,12 @@ func (s *Server) addProjectForm(r *http.Request) (history.Project, error) {
 		return history.Project{}, badInput{err}
 	}
 	dir := strings.TrimSpace(r.PostFormValue("dir"))
-	name, root, hasManifest, err := projectOfDir(dir)
+	ref, err := projectOfDir(dir)
 	if err != nil {
 		return history.Project{}, badInput{err}
 	}
-	return s.store.EnsureProject(r.Context(), name, root, hasManifest)
+	return s.store.EnsureProject(r.Context(), ref.Name, ref.Dir,
+		ref.Manifest)
 }
 
 // fillProjects fills v with the projects of the history and their latest
@@ -122,27 +123,27 @@ func (s *Server) fillProjects(w http.ResponseWriter, r *http.Request,
 		s.failPage(w, r, err)
 		return false
 	}
+	latest, err := s.store.LatestRuns(ctx)
+	if err != nil {
+		s.failPage(w, r, err)
+		return false
+	}
 	now := time.Now()
 	v.Projects = make([]ui.ProjectRow, len(projects))
 	for i, p := range projects {
-		runs, err := s.store.Runs(ctx, history.RunFilter{Project: p.Name,
-			Limit: 1})
-		if err != nil {
-			s.failPage(w, r, err)
-			return false
-		}
 		v.Projects[i] = ui.ProjectRow{Name: p.Name, Dir: p.Dir,
 			Manifest: p.Manifest}
-		if len(runs) > 0 {
-			v.Projects[i].Last = lastRun(runs[0], holds[runs[0].Stand], now)
+		if last, ok := latest[p.ID]; ok {
+			v.Projects[i].Last = lastRunView(last, holds[last.Stand], now)
 		}
 	}
 	return true
 }
 
-// lastRun returns the run r as the row of its project shows it, with the
-// hold of its stand at now.
-func lastRun(r history.Run, hold history.Hold, now time.Time) ui.LastRun {
+// lastRunView returns the run r as the row of its project shows it, with
+// the hold of its stand at now.
+func lastRunView(r history.Run, hold history.Hold,
+	now time.Time) ui.LastRun {
 	when := r.StartedAt
 	if when.IsZero() {
 		when = r.CreatedAt
@@ -247,7 +248,7 @@ func (s *Server) rerunPage(w http.ResponseWriter, r *http.Request) {
 		s.refused(w, r, err, s.showRun)
 		return
 	}
-	http.Redirect(w, r, runPath(run.ID), http.StatusSeeOther)
+	http.Redirect(w, r, ui.RunPath(run.ID), http.StatusSeeOther)
 }
 
 // cancelPage cancels the run {id}, or asks the agent to, as POST
@@ -260,12 +261,7 @@ func (s *Server) cancelPage(w http.ResponseWriter, r *http.Request) {
 		s.refused(w, r, err, s.showRun)
 		return
 	}
-	http.Redirect(w, r, runPath(run.ID), http.StatusSeeOther)
-}
-
-// runPath is the path of the page of the run id.
-func runPath(id string) string {
-	return "/runs/" + url.PathEscape(id)
+	http.Redirect(w, r, ui.RunPath(run.ID), http.StatusSeeOther)
 }
 
 // refused answers an action that the history refused with err: the page

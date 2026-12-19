@@ -430,7 +430,7 @@ func TestHub_ReadErrors(t *testing.T) {
 	if len(got.runs) != 1 || got.runs[0].ID != meanwhile.ID {
 		t.Errorf("after the errors: %+v, want the run %s", got, meanwhile.ID)
 	}
-	n := strings.Count(logs.String(), "the history cannot be read")
+	n := strings.Count(logs.String(), "Failed to read the history")
 	if n != 1 {
 		t.Errorf("logged %d times, want once:\n%s", n, logs.String())
 	}

@@ -38,7 +38,7 @@ func (r retention) loop() *worker.Loop {
 func (r retention) sweep(ctx context.Context) error {
 	n, err := r.store.RemoveFiles(ctx, r.now().Add(-r.keep))
 	if n > 0 {
-		r.log.InfoContext(ctx, "files of old runs removed", "runs", n,
+		r.log.InfoContext(ctx, "Files of old runs removed", "runs", n,
 			"retention", r.keep.String())
 	}
 	return err

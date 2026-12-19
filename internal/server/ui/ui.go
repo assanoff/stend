@@ -123,7 +123,13 @@ func runsURL(project string) templ.SafeURL {
 	return templ.SafeURL("/runs?" + url.Values{"project": {project}}.Encode())
 }
 
+// RunPath is the path of the page of the run id: every link to a run is
+// built with it.
+func RunPath(id string) string {
+	return "/runs/" + url.PathEscape(id)
+}
+
 // runURL is the page of the run id.
 func runURL(id string) templ.SafeURL {
-	return templ.SafeURL("/runs/" + url.PathEscape(id))
+	return templ.SafeURL(RunPath(id))
 }

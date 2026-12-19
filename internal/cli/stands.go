@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -158,13 +157,13 @@ func (s *stands) holds(ctx context.Context, ids []string,
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, h.Close()) }()
+	all, err := h.Holds(ctx)
+	if err != nil {
+		return nil, err
+	}
 	held = map[string]history.Hold{}
 	for _, id := range ids {
-		hold, ok, err := h.Held(ctx, id, now)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
+		if hold := all[id]; hold.Active(now) {
 			held[id] = hold
 		}
 	}
@@ -195,7 +194,7 @@ func (s *stands) release(ctx context.Context, id string) {
 	}()
 	if err != nil {
 		fmt.Fprintf(s.stderr, "[WARN] history: %s; a hold of %s stays\n",
-			strings.TrimPrefix(err.Error(), "history: "), id)
+			err, id)
 	}
 }
 

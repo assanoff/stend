@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"path"
 
 	"github.com/assanoff/skit/rest/router"
 
@@ -15,9 +16,9 @@ import (
 
 // fileRoutes adds the routes of the files of a run to r.
 func (s *Server) fileRoutes(r *router.Router) {
-	r.HandleFunc("GET /runs/{id}/report/", s.runFiles)
-	r.HandleFunc("GET /runs/{id}/coverage/", s.runFiles)
-	r.HandleFunc("GET /runs/{id}/log.txt", s.runLog)
+	r.HandleFunc("GET /runs/{id}/"+history.ReportDir+"/", s.runFiles)
+	r.HandleFunc("GET /runs/{id}/"+history.CoverageDir+"/", s.runFiles)
+	r.HandleFunc("GET /runs/{id}/"+history.LogFile, s.runLog)
 }
 
 // runLog serves log.txt of the run {id}: the output of the agent's
@@ -40,8 +41,8 @@ func (s *Server) runFiles(w http.ResponseWriter, r *http.Request) {
 	root, err := s.store.OpenRunDir(id)
 	if err != nil {
 		if !errors.Is(err, history.ErrNotFound) {
-			s.log.ErrorContext(r.Context(), "stend server", "path",
-				r.URL.Path, "error", err)
+			s.log.ErrorContext(r.Context(), "Failed to open the files of "+
+				"a run", "path", r.URL.Path, "error", err)
 		}
 		http.NotFound(w, r)
 		return
@@ -57,20 +58,20 @@ func (s *Server) runFiles(w http.ResponseWriter, r *http.Request) {
 // page links them: report/ and coverage/ with their index.html, and
 // log.txt. A file that cannot be read inside the directory of the run is
 // not kept.
-func (s *Server) keptFiles(id string) keptFiles {
+func (s *Server) keptFiles(id string) history.RunFiles {
 	root, err := s.store.OpenRunDir(id)
 	if err != nil {
-		return keptFiles{}
+		return history.RunFiles{}
 	}
 	defer root.Close()
 	has := func(name string) bool {
 		fi, err := root.Stat(name)
 		return err == nil && fi.Mode().IsRegular()
 	}
-	return keptFiles{
-		report:   has("report/index.html"),
-		coverage: has("coverage/index.html"),
-		log:      has(history.LogFile),
+	return history.RunFiles{
+		Report:   has(path.Join(history.ReportDir, history.IndexFile)),
+		Coverage: has(path.Join(history.CoverageDir, history.IndexFile)),
+		Log:      has(history.LogFile),
 	}
 }
 
