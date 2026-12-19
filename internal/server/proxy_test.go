@@ -211,10 +211,13 @@ func TestProxy_Request(t *testing.T) {
 	}
 }
 
-// TestProxy_CrossOrigin: a page of another origin cannot post to the UI of
-// a stand through the proxy, as a no-cors fetch of a text/plain body would
-// run a command or a query in the stand: the sidecar never gets it. The
-// sidecar's own pages, curl and hurl, and reads of any page still reach
+// TestProxy_CrossOrigin: a page of another origin cannot use the UI of a
+// stand through the proxy, whatever the method: a no-cors fetch of a
+// text/plain body would run a command in the stand, and an image or an
+// EventSource of GET /api/hurl/events would run the suites against it. The
+// sidecar never gets such a request. Its own pages (htmx calls and live
+// streams), an address typed by a person, a link opened in a tab, from
+// another site or the pages of stend server, and curl and hurl still reach
 // it.
 func TestProxy_CrossOrigin(t *testing.T) {
 	b := newProxyBed(t)
@@ -227,35 +230,82 @@ func TestProxy_CrossOrigin(t *testing.T) {
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		}))
-	const url = "http://orders.localhost:7070/api/docker/exec"
+	const (
+		exec   = "/api/docker/exec"
+		events = "/api/hurl/events?suite=all&service=orders"
+	)
+	// fetch returns the Sec-Fetch-* headers of a request of a page: site is
+	// how its origin compares to the stand's, mode and dest what makes it.
+	fetch := func(site, mode, dest string) map[string]string {
+		return map[string]string{"Sec-Fetch-Site": site,
+			"Sec-Fetch-Mode": mode, "Sec-Fetch-Dest": dest}
+	}
+	with := func(h map[string]string, kv ...string) map[string]string {
+		for i := 0; i < len(kv); i += 2 {
+			h[kv[i]] = kv[i+1]
+		}
+		return h
+	}
 	tests := []struct {
-		name, method string
-		header       map[string]string
-		status       int
+		name, method, path string
+		header             map[string]string
+		status             int
 	}{
-		{"a no-cors post of another site", "POST", map[string]string{
-			"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors",
-			"Origin": "https://evil.example", "Content-Type": "text/plain"},
+		{"a no-cors post of another site", "POST", exec, with(
+			fetch("cross-site", "no-cors", "empty"),
+			"Origin", "https://evil.example", "Content-Type", "text/plain"),
 			http.StatusForbidden},
-		{"a post of the page of stend server", "POST", map[string]string{
+		{"a post of the page of stend server", "POST", exec, map[string]string{
 			"Sec-Fetch-Site": "same-site",
 			"Origin":         "http://localhost:7070"}, http.StatusForbidden},
-		{"an origin of another site", "PUT", map[string]string{
+		{"an origin of another site", "PUT", exec, map[string]string{
 			"Origin": "http://evil.example"}, http.StatusForbidden},
-		{"a post of the sidecar's own page", "POST", map[string]string{
-			"Sec-Fetch-Site": "same-origin",
-			"Origin":         "http://orders.localhost:7070"},
+		{"a form of another site posted in a tab", "POST", exec, with(
+			fetch("cross-site", "navigate", "document"),
+			"Origin", "https://evil.example"), http.StatusForbidden},
+		{"an image of another site", "GET", events,
+			fetch("cross-site", "no-cors", "image"), http.StatusForbidden},
+		{"an EventSource of another site", "GET", events, with(
+			fetch("cross-site", "cors", "empty"),
+			"Origin", "https://evil.example", "Accept", "text/event-stream"),
+			http.StatusForbidden},
+		{"a no-cors fetch of the page of stend server", "GET", events,
+			fetch("same-site", "no-cors", "empty"), http.StatusForbidden},
+		{"a frame in a page of another site", "GET", "/",
+			fetch("cross-site", "navigate", "iframe"), http.StatusForbidden},
+		{"an EventSource of an old browser", "GET", events, map[string]string{
+			"Origin": "https://evil.example"}, http.StatusForbidden},
+		{"a page of a sandbox", "GET", events, map[string]string{
+			"Origin": "null"}, http.StatusForbidden},
+		{"a post of the sidecar's own page", "POST", exec, with(
+			fetch("same-origin", "cors", "empty"),
+			"Origin", "http://orders.localhost:7070"), http.StatusNoContent},
+		{"an EventSource of the sidecar's own page", "GET", events, with(
+			fetch("same-origin", "cors", "empty"),
+			"Accept", "text/event-stream"), http.StatusNoContent},
+		{"an htmx call of the sidecar's own page", "GET", "/api/hurl/nav",
+			with(fetch("same-origin", "cors", "empty"), "HX-Request", "true"),
 			http.StatusNoContent},
-		{"curl or hurl", "POST", nil, http.StatusNoContent},
-		{"a read of another site", "GET", map[string]string{
-			"Sec-Fetch-Site": "cross-site"}, http.StatusNoContent},
+		{"a post of an old browser on the sidecar's page", "POST", exec,
+			map[string]string{"Origin": "http://orders.localhost:7070"},
+			http.StatusNoContent},
+		{"an address typed by a person", "GET", "/api/hurl",
+			fetch("none", "navigate", "document"), http.StatusNoContent},
+		{"a link of another site opened in a tab", "GET", "/", with(
+			fetch("cross-site", "navigate", "document"),
+			"Sec-Fetch-User", "?1"), http.StatusNoContent},
+		{"a link on the pages of stend server", "GET", "/",
+			fetch("same-site", "navigate", "document"), http.StatusNoContent},
+		{"curl or hurl", "POST", exec, nil, http.StatusNoContent},
+		{"a read of curl or hurl", "GET", events, nil, http.StatusNoContent},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mu.Lock()
 			got = nil
 			mu.Unlock()
-			req := httptest.NewRequest(tt.method, url,
+			req := httptest.NewRequest(tt.method,
+				"http://orders.localhost:7070"+tt.path,
 				strings.NewReader(`{"cmd":["id"]}`))
 			for k, v := range tt.header {
 				req.Header.Set(k, v)
@@ -272,7 +322,8 @@ func TestProxy_CrossOrigin(t *testing.T) {
 			}
 			if tt.status == http.StatusForbidden {
 				wantError(t, a, http.StatusForbidden, "a page of another "+
-					"origin cannot change what the UI of a stand serves")
+					"origin cannot use the UI of a stand, only open it in "+
+					"a tab")
 			}
 		})
 	}

@@ -432,7 +432,9 @@ func TestDispatch_Host(t *testing.T) {
 // when a page of another origin makes it, the routes of the server and the
 // UIs of the stands alike: the stands' pages are of another origin than
 // the server, and the server's than a stand. One of the same origin, one a
-// person types, one without a browser (curl, hurl) and any read pass.
+// person types and one without a browser (curl, hurl) pass. A read of
+// another origin passes on the routes, not on a stand, where some reads
+// act (TestProxy_CrossOrigin).
 func TestDispatch_CrossOrigin(t *testing.T) {
 	var reached string
 	h := dispatch(
@@ -445,28 +447,28 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 	tests := []struct {
-		name   string
-		method string
-		header map[string]string
-		status int
+		name          string
+		method        string
+		header        map[string]string
+		routes, proxy int // the status on the server and on a stand
 	}{
 		{"another site", "POST",
-			map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
+			map[string]string{"Sec-Fetch-Site": "cross-site"}, 403, 403},
 		{"another origin of the same site", "POST",
-			map[string]string{"Sec-Fetch-Site": "same-site"}, 403},
+			map[string]string{"Sec-Fetch-Site": "same-site"}, 403, 403},
 		{"a delete of another site", "DELETE",
-			map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
+			map[string]string{"Sec-Fetch-Site": "cross-site"}, 403, 403},
 		{"the origin of another site", "POST",
-			map[string]string{"Origin": "http://evil.example"}, 403},
+			map[string]string{"Origin": "http://evil.example"}, 403, 403},
 		{"the same origin", "POST",
-			map[string]string{"Sec-Fetch-Site": "same-origin"}, 204},
+			map[string]string{"Sec-Fetch-Site": "same-origin"}, 204, 204},
 		{"typed by a person", "POST",
-			map[string]string{"Sec-Fetch-Site": "none"}, 204},
+			map[string]string{"Sec-Fetch-Site": "none"}, 204, 204},
 		{"an origin of the same host", "POST",
-			map[string]string{"Origin": "http://<host>"}, 204},
-		{"without a browser", "POST", nil, 204},
+			map[string]string{"Origin": "http://<host>"}, 204, 204},
+		{"without a browser", "POST", nil, 204, 204},
 		{"a read of another site", "GET",
-			map[string]string{"Sec-Fetch-Site": "cross-site"}, 204},
+			map[string]string{"Sec-Fetch-Site": "cross-site"}, 204, 403},
 	}
 	for _, host := range []string{"localhost:7070", "orders.localhost:7070"} {
 		want := "routes"
@@ -475,6 +477,10 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(host+"/"+tt.name, func(t *testing.T) {
+				status := tt.routes
+				if want == "proxy" {
+					status = tt.proxy
+				}
 				reached = ""
 				req := httptest.NewRequest(tt.method,
 					"http://"+host+"/api/runs/X/rerun", nil)
@@ -482,8 +488,8 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 					req.Header.Set(k, strings.ReplaceAll(v, "<host>", host))
 				}
 				a := serve(h, req)
-				if a.status != tt.status {
-					t.Errorf("%d %s, want %d", a.status, a.body, tt.status)
+				if a.status != status {
+					t.Errorf("%d %s, want %d", a.status, a.body, status)
 				}
 				if a.status == 403 {
 					if reached != "" {
@@ -491,7 +497,7 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 					}
 					if a.header.Get("Content-Type") != "application/json" ||
 						!strings.Contains(a.body, `"error":"a page of `+
-							`another origin cannot change`) {
+							`another origin cannot `) {
 						t.Errorf("refusal %q %s, want a JSON error",
 							a.header.Get("Content-Type"), a.body)
 					}

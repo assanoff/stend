@@ -7,10 +7,12 @@
 // localhost and the loopback addresses, as 127.0.0.1 and [::1], go to the
 // routes of the server; any other host is refused with 421, since only a
 // page of another site, whose name was made to resolve to this machine,
-// asks for it (DNS rebinding). Both the routes and the proxy refuse a
-// request that changes something when a page of another origin makes it
-// (http.CrossOriginProtection): the UIs of the stands sit at addresses a
-// page can guess, and their sidecars check no origin of their own.
+// asks for it (DNS rebinding). The routes refuse a request that changes
+// something when a page of another origin makes it
+// (http.CrossOriginProtection). The proxy refuses any request of such a
+// page, a read too, but a top-level navigation: the UIs of the stands sit
+// at addresses a page can guess, their sidecars check no origin of their
+// own, and some of their reads act, as GET /api/hurl/events runs suites.
 package server
 
 import (
@@ -20,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -322,12 +325,13 @@ func noCache(h http.Handler) http.Handler {
 // dispatch sends a request by its Host: the hosts of the server to routes,
 // the hosts of the stands, <project>.localhost and
 // <name>.<project>.localhost, to proxy, and any other host away with 421.
-// Both refuse the changes a page of another origin asks for.
+// The routes refuse the changes a page of another origin asks for, the
+// proxy anything such a page asks for but to open a stand in a tab.
 func dispatch(routes, proxy http.Handler) http.Handler {
 	routes = sameOrigin(routes, "a page of another origin cannot change "+
 		"the history of stend server")
-	proxy = sameOrigin(proxy, "a page of another origin cannot change "+
-		"what the UI of a stand serves")
+	proxy = ownOrigin(proxy, "a page of another origin cannot use the UI "+
+		"of a stand, only open it in a tab")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch h := hostname(r.Host); {
 		case isServerHost(h):
@@ -367,6 +371,51 @@ func sameOrigin(h http.Handler, msg string) http.Handler {
 			writeError(w, r, http.StatusForbidden, msg)
 		}))
 	return cop.Handler(h)
+}
+
+// ownOrigin returns h, which refuses with 403 and msg any request, whatever
+// its method, that a page of another origin makes, but a top-level
+// navigation. A sidecar acts on some reads too, as GET /api/hurl/events
+// runs the suites of the project against the stand, and its UI sits at an
+// address any page can guess, so the check of sameOrigin is not enough. A
+// request of the sidecar's own pages, an address a person types, a link
+// opened in a tab and a request without a browser's headers, as curl, hurl
+// and stend send, pass.
+func ownOrigin(h http.Handler, msg string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if foreign(r) {
+			writeError(w, r, http.StatusForbidden, msg)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// foreign tells whether a page of another origin makes r, as its headers
+// show: a Sec-Fetch-Site of cross-site or same-site, unless r is a
+// top-level navigation, or an Origin whose host is not the Host of r.
+func foreign(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "cross-site", "same-site":
+		if !topLevel(r) {
+			return true
+		}
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	return err != nil || !strings.EqualFold(u.Host, r.Host)
+}
+
+// topLevel tells whether r opens a page in a tab: a navigation by GET, as
+// a link or a redirect makes, whose answer is the document of the tab
+// rather than of a frame in another page.
+func topLevel(r *http.Request) bool {
+	return r.Method == http.MethodGet &&
+		r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+		r.Header.Get("Sec-Fetch-Dest") == "document"
 }
 
 // hostname returns the name of the host of a request, as host names
