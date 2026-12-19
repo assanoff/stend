@@ -876,6 +876,46 @@ func TestRecord_Heartbeat(t *testing.T) {
 	}
 }
 
+// TestRecord_HeartbeatAfterError: a write of the history that failed turns
+// the recorder off but not its heartbeat: a run that goes on for longer
+// than history.StaleAfter after the error is not marked interrupted, its
+// stand freed, while it still runs.
+func TestRecord_HeartbeatAfterError(t *testing.T) {
+	defer func(d time.Duration) { heartbeatEvery = d }(heartbeatEvery)
+	heartbeatEvery = 10 * time.Millisecond
+	s := openHistory(t, t.TempDir())
+	p, err := s.EnsureProject(t.Context(), "orders", t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := os.Getpid()
+	run, err := s.CreateRun(t.Context(), history.NewRun{ProjectID: p.ID,
+		Dir: p.Dir, Trigger: history.TriggerCLI, PID: pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &recorder{store: s, id: run.ID, ctx: context.Background()}
+	r.fail(errors.New("disk I/O error")) // a write of a result failed
+	r.beat(pid)
+	defer r.stopBeat()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := s.Run(t.Context(), run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.AliveAt.After(run.AliveAt) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("alive at %v since it started at %v: the heartbeat "+
+				"stopped at the error", got.AliveAt, run.AliveAt)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestRecord_Attach: --run records into the run the agent claimed and
 // keeps alive; a run that is not running is refused as it is, and one of
 // another directory or stand, or a project that is not found, ends

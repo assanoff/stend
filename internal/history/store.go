@@ -220,7 +220,9 @@ func (s *Store) Envs(ctx context.Context) ([]Env, error) {
 
 // Hold holds the environment id until a time to come, by ByUser or by the
 // id of a failed run. A person's hold replaces any; the hold of a run does
-// not replace a person's hold that has not ended.
+// not replace a person's hold that has not ended, and is not placed while
+// a rerun of that run waits in the queue: the rerun, asked for while the
+// run still ran, would end that hold (Rerun), not wait for it.
 func (s *Store) Hold(ctx context.Context, id string, until time.Time,
 	by string) error {
 	if by == "" {
@@ -238,7 +240,9 @@ func (s *Store) Hold(ctx context.Context, id string, until time.Time,
 		return dbx.NamedExec(ctx, tx, `UPDATE envs
 SET held_until = :until, held_by = :by, updated_at = :now
 WHERE id = :id AND (:by = :user OR held_by <> :user
-  OR held_until IS NULL OR held_until <= :now)`, arg)
+  OR held_until IS NULL OR held_until <= :now)
+  AND (:by = :user OR NOT EXISTS (SELECT 1 FROM runs
+    WHERE rerun_of = :by AND status = 'queued'))`, arg)
 	})
 }
 

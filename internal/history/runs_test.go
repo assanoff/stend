@@ -1193,6 +1193,50 @@ func TestRerun(t *testing.T) {
 	}
 }
 
+// TestRerun_WhileRunning: a rerun queued while its run still runs keeps
+// that run from holding the stand when it fails, as a rerun after the
+// failure would end the hold: the agent claims the rerun at once. A rerun
+// canceled before the failure keeps nothing.
+func TestRerun_WhileRunning(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	f.queue(standB)
+	running := f.claim()
+	r, err := f.s.Rerun(ctx, running, TriggerUI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.finish(running, Failed, "")
+	until := f.clock.now().Add(30 * time.Minute)
+	if err := f.s.Hold(ctx, standB, until, running); err != nil {
+		t.Fatal(err)
+	}
+	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil || ok {
+		t.Errorf("held with a rerun in the queue: %+v, %v", h, err)
+	}
+	if got := f.claim(); got != r.ID {
+		t.Errorf("claimed %q, want the rerun %s", got, r.ID)
+	}
+
+	r2, err := f.s.Rerun(ctx, r.ID, TriggerUI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.RequestCancel(ctx, r2.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.finish(r.ID, Failed, "")
+	if err := f.s.Hold(ctx, standB, until, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := Hold{Until: until, By: r.ID}
+	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil ||
+		!ok || h != want {
+		t.Errorf("hold after a canceled rerun: %+v, %t, %v; want %+v", h, ok,
+			err, want)
+	}
+}
+
 // TestSetRevision: a running run gets the revision of its sources and
 // whether they were dirty, as a change the pages show.
 func TestSetRevision(t *testing.T) {

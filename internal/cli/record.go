@@ -295,7 +295,9 @@ func (r *recorder) runID() string {
 
 // beat keeps the run alive while this process executes it: a heartbeat of
 // the process pid every heartbeatEvery, until finish. A run that is no
-// longer running stops it.
+// longer running stops it. An error of the history, of a heartbeat or of
+// another write, does not: the run goes on, and without its heartbeat it
+// would be marked interrupted, its stand free, while it still runs.
 func (r *recorder) beat(pid int) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})
@@ -309,14 +311,14 @@ func (r *recorder) beat(pid int) {
 				return
 			case <-tick.C:
 			}
-			if r.failed() {
-				return
-			}
 			ok, err := r.store.Beat(ctx, r.id, pid)
-			if err != nil && ctx.Err() == nil {
-				r.fail(err)
+			if err != nil {
+				if ctx.Err() == nil {
+					r.fail(err)
+				}
+				continue
 			}
-			if err != nil || !ok {
+			if !ok {
 				return
 			}
 		}
