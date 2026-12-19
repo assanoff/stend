@@ -1,0 +1,286 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/assanoff/skit/dbx"
+)
+
+// ByUser holds an environment a person held; a hold of the agent is held by
+// the id of the failed run.
+const ByUser = "user"
+
+// Project is a project of the history: a directory whose runs it records.
+type Project struct {
+	ID   int64
+	Name string // the manifest's project, or the directory name without one
+	// Dir is the last directory a run or `stend project add` came from.
+	Dir string
+	// Manifest is true when Dir has .stend/stend.yaml: the agent can run it.
+	Manifest bool
+	AddedAt  time.Time
+	// RemovedAt is when `stend project rm` hid the project; zero when it
+	// did not.
+	RemovedAt time.Time
+}
+
+// projectRow is a row of projects.
+type projectRow struct {
+	ID        int64  `db:"id"`
+	Name      string `db:"name"`
+	Dir       string `db:"dir"`
+	Manifest  bool   `db:"manifest"`
+	AddedAt   int64  `db:"added_at"`
+	RemovedAt *int64 `db:"removed_at"`
+}
+
+// project returns the Project of r.
+func (r projectRow) project() Project {
+	return Project{
+		ID:        r.ID,
+		Name:      r.Name,
+		Dir:       r.Dir,
+		Manifest:  r.Manifest,
+		AddedAt:   fromMillis(r.AddedAt),
+		RemovedAt: fromNullMillis(r.RemovedAt),
+	}
+}
+
+// projectColumns are the columns of a projectRow.
+const projectColumns = `id, name, dir, manifest, added_at, removed_at`
+
+// EnsureProject records the project name with its directory and whether it
+// has a manifest: it adds a new project, or updates the directory of a
+// known one and brings it back when `stend project rm` hid it.
+func (s *Store) EnsureProject(ctx context.Context, name, dir string,
+	manifest bool) (Project, error) {
+	if name == "" || dir == "" {
+		return Project{}, errorf(ErrInvalid,
+			"a project needs a name and a directory")
+	}
+	const q = `INSERT INTO projects (name, dir, manifest, added_at)
+VALUES (:name, :dir, :manifest, :now)
+ON CONFLICT (name) DO UPDATE SET
+  dir = excluded.dir, manifest = excluded.manifest, removed_at = NULL
+RETURNING ` + projectColumns
+	r, err := dbx.NamedQueryOne[projectRow](ctx, s.db, q, map[string]any{
+		"name": name, "dir": dir, "manifest": manifest,
+		"now": millis(s.now()),
+	})
+	if err != nil {
+		return Project{}, err
+	}
+	return r.project(), nil
+}
+
+// Projects returns the projects that are not removed, by name.
+func (s *Store) Projects(ctx context.Context) ([]Project, error) {
+	const q = `SELECT ` + projectColumns + ` FROM projects
+WHERE removed_at IS NULL ORDER BY name`
+	rows, err := dbx.QueryList[projectRow](ctx, s.db, q)
+	if err != nil {
+		return nil, err
+	}
+	ps := make([]Project, len(rows))
+	for i, r := range rows {
+		ps[i] = r.project()
+	}
+	return ps, nil
+}
+
+// RemoveProject hides the project name from the projects; its runs stay,
+// and its next run brings it back. A project with a queued or running run
+// is not removed (ErrConflict).
+func (s *Store) RemoveProject(ctx context.Context, name string) error {
+	return dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
+		arg := map[string]any{"name": name, "now": millis(s.now())}
+		id, err := dbx.NamedQueryOne[int64](ctx, tx, `SELECT id FROM projects
+WHERE name = :name AND removed_at IS NULL`, arg)
+		if errors.Is(err, dbx.ErrDBNotFound) {
+			return errorf(ErrNotFound, "no project %s", name)
+		}
+		if err != nil {
+			return err
+		}
+		arg["id"] = id
+		n, err := dbx.NamedQueryOne[int](ctx, tx, `SELECT count(*) FROM runs
+WHERE project_id = :id AND status IN ('queued', 'running')`, arg)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return errorf(ErrConflict, "project %s has %s queued or "+
+				"running: cancel them first", name, plural(n, "run"))
+		}
+		return dbx.NamedExec(ctx, tx,
+			`UPDATE projects SET removed_at = :now WHERE id = :id`, arg)
+	})
+}
+
+// Hold is a hold of an environment: the agent claims no run of it until
+// Until.
+type Hold struct {
+	Until time.Time // zero: not held
+	By    string    // ByUser, or the id of the failed run that holds it
+}
+
+// Active tells whether the hold holds the environment at now.
+func (h Hold) Active(now time.Time) bool {
+	return h.Until.After(now)
+}
+
+// Env is an environment of the history: a stand of a project, the default
+// one or a named copy.
+type Env struct {
+	ID        string // environ ID: stend-<project>[_<name>]
+	ProjectID int64
+	Dir       string // the project directory of its last run
+	Name      string // copy name, "" for the default stand
+	Hold      Hold   // as stored: it may have ended
+	UpdatedAt time.Time
+}
+
+// envRow is a row of envs.
+type envRow struct {
+	ID        string `db:"id"`
+	ProjectID int64  `db:"project_id"`
+	Dir       string `db:"dir"`
+	Name      string `db:"name"`
+	HeldUntil *int64 `db:"held_until"`
+	HeldBy    string `db:"held_by"`
+	UpdatedAt int64  `db:"updated_at"`
+}
+
+// env returns the Env of r.
+func (r envRow) env() Env {
+	return Env{
+		ID:        r.ID,
+		ProjectID: r.ProjectID,
+		Dir:       r.Dir,
+		Name:      r.Name,
+		Hold:      Hold{Until: fromNullMillis(r.HeldUntil), By: r.HeldBy},
+		UpdatedAt: fromMillis(r.UpdatedAt),
+	}
+}
+
+// EnsureEnv records the environment id, the stand name of the project
+// projectID in dir; the hold of a known one stays.
+func (s *Store) EnsureEnv(ctx context.Context, id string, projectID int64,
+	dir, name string) error {
+	if id == "" || dir == "" {
+		return errorf(ErrInvalid,
+			"an environment needs an id and a directory")
+	}
+	const q = `INSERT INTO envs (id, project_id, dir, name, updated_at)
+VALUES (:id, :project_id, :dir, :name, :now)
+ON CONFLICT (id) DO UPDATE SET
+  project_id = excluded.project_id, dir = excluded.dir,
+  name = excluded.name, updated_at = excluded.updated_at
+WHERE project_id <> excluded.project_id OR dir <> excluded.dir
+  OR name <> excluded.name`
+	return dbx.NamedExec(ctx, s.db, q, map[string]any{
+		"id": id, "project_id": projectID, "dir": dir, "name": name,
+		"now": millis(s.now()),
+	})
+}
+
+// Envs returns the environments, by id.
+func (s *Store) Envs(ctx context.Context) ([]Env, error) {
+	const q = `SELECT id, project_id, dir, name, held_until, held_by,
+updated_at FROM envs ORDER BY id`
+	rows, err := dbx.QueryList[envRow](ctx, s.db, q)
+	if err != nil {
+		return nil, err
+	}
+	es := make([]Env, len(rows))
+	for i, r := range rows {
+		es[i] = r.env()
+	}
+	return es, nil
+}
+
+// Hold holds the environment id until a time to come, by ByUser or by the
+// id of a failed run. A person's hold replaces any; the hold of a run does
+// not replace a person's hold that has not ended.
+func (s *Store) Hold(ctx context.Context, id string, until time.Time,
+	by string) error {
+	now := s.now()
+	if by == "" {
+		return errorf(ErrInvalid, "a hold needs a holder")
+	}
+	if !until.After(now) {
+		return errorf(ErrInvalid, "a hold must end in the future")
+	}
+	return dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
+		arg := map[string]any{"id": id, "until": millis(until), "by": by,
+			"user": ByUser, "now": millis(now)}
+		if err := envExists(ctx, tx, arg); err != nil {
+			return err
+		}
+		return dbx.NamedExec(ctx, tx, `UPDATE envs
+SET held_until = :until, held_by = :by, updated_at = :now
+WHERE id = :id AND (:by = :user OR held_by <> :user
+  OR held_until IS NULL OR held_until <= :now)`, arg)
+	})
+}
+
+// Release ends the hold of the environment id when by holds it, or
+// whoever holds it when by is empty; it tells whether it ended one.
+func (s *Store) Release(ctx context.Context, id, by string) (bool, error) {
+	var released bool
+	err := dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
+		arg := map[string]any{"id": id, "by": by, "now": millis(s.now())}
+		if err := envExists(ctx, tx, arg); err != nil {
+			return err
+		}
+		n, err := dbx.NamedExecRowsAffected(ctx, tx, `UPDATE envs
+SET held_until = NULL, held_by = '', updated_at = :now
+WHERE id = :id AND held_until IS NOT NULL AND (:by = '' OR held_by = :by)`,
+			arg)
+		released = n > 0
+		return err
+	})
+	return released, err
+}
+
+// Held returns the hold of the environment id at now, and whether it holds
+// it; an environment the history does not know is not held.
+func (s *Store) Held(ctx context.Context, id string,
+	now time.Time) (Hold, bool, error) {
+	r, err := dbx.NamedQueryOne[envRow](ctx, s.db, `SELECT id, project_id,
+dir, name, held_until, held_by, updated_at FROM envs WHERE id = :id`,
+		map[string]any{"id": id})
+	if errors.Is(err, dbx.ErrDBNotFound) {
+		return Hold{}, false, nil
+	}
+	if err != nil {
+		return Hold{}, false, err
+	}
+	h := r.env().Hold
+	if !h.Active(now) {
+		return Hold{}, false, nil
+	}
+	return h, true, nil
+}
+
+// envExists returns ErrNotFound when the history has no environment
+// arg["id"].
+func envExists(ctx context.Context, tx *dbx.Tx, arg map[string]any) error {
+	_, err := dbx.NamedQueryOne[string](ctx, tx,
+		`SELECT id FROM envs WHERE id = :id`, arg)
+	if errors.Is(err, dbx.ErrDBNotFound) {
+		return errorf(ErrNotFound, "no environment %s", arg["id"])
+	}
+	return err
+}
+
+// plural returns n and noun, with an s when n is not 1: "1 run", "2 runs".
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.Itoa(n) + " " + noun + "s"
+}
