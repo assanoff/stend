@@ -746,6 +746,9 @@ func TestRuns(t *testing.T) {
 		{RunFilter{Project: "orders"}, []string{queued, failed}},
 		{RunFilter{Project: "users", Status: Passed}, []string{passed}},
 		{RunFilter{Status: Queued}, []string{queued}},
+		{RunFilter{Stand: standA}, []string{queued}},
+		{RunFilter{Stand: standA, Status: Passed}, nil},
+		{RunFilter{Stand: standB}, nil},
 		{RunFilter{Limit: 2}, []string{running, passed}},
 		{RunFilter{Project: "nope"}, nil},
 	} {
@@ -846,6 +849,50 @@ func TestChanged(t *testing.T) {
 	}
 	if ch.Runs[0].Failed != 1 || !ch.Envs[0].Hold.Until.Equal(until) {
 		t.Errorf("changed rows %+v, %+v", ch.Runs[0], ch.Envs[0])
+	}
+}
+
+// TestLatest: the cursor of the latest writes, from which Changed returns
+// only the rows of its milliseconds, then what is written after.
+func TestLatest(t *testing.T) {
+	clock := newTestClock()
+	s := openTestStore(t, clock)
+	ctx := t.Context()
+	cur, err := s.Latest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if epoch := time.UnixMilli(0).UTC(); cur != (Cursor{epoch, epoch}) {
+		t.Errorf("Latest of an empty history = %+v", cur)
+	}
+
+	f := &runFixture{t: t, s: s, clock: clock}
+	f.orders, err = s.EnsureProject(ctx, "orders", "/src/orders", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureEnv(ctx, standA, f.orders.ID, "/src/orders",
+		""); err != nil {
+		t.Fatal(err)
+	}
+	envAt := clock.now()
+	clock.move(time.Second)
+	f.cli(standA, cliPID)
+	clock.move(time.Second)
+	b := f.queue(standB)
+	cur, err = s.Latest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Cursor{Runs: clock.now(), Envs: envAt}); cur != want {
+		t.Errorf("Latest = %+v, want %+v", cur, want)
+	}
+	ch, err := s.Changed(ctx, cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Runs) != 1 || ch.Runs[0].ID != b.ID || len(ch.Envs) != 1 {
+		t.Errorf("Changed(Latest) = %+v", ch)
 	}
 }
 

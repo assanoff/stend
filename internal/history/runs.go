@@ -163,6 +163,7 @@ func (n NewRun) validate() error {
 // RunFilter selects the runs of Runs; its zero value selects all.
 type RunFilter struct {
 	Project string // name of the project; "" for all
+	Stand   string // environ ID of the stand; "" for all
 	Status  Status // "" for all
 	Limit   int    // the newest Limit runs; 0 for all
 }
@@ -691,6 +692,9 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
 		where = append(where,
 			`project_id = (SELECT id FROM projects WHERE name = :project)`)
 	}
+	if f.Stand != "" {
+		where = append(where, `stand = :stand`)
+	}
 	if f.Status != "" {
 		where = append(where, `status = :status`)
 	}
@@ -703,7 +707,25 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
 		q += ` LIMIT :limit`
 	}
 	return queryRuns(ctx, s.db, q, map[string]any{
-		"project": f.Project, "status": f.Status, "limit": f.Limit})
+		"project": f.Project, "stand": f.Stand, "status": f.Status,
+		"limit": f.Limit})
+}
+
+// Latest returns the Cursor of the latest writes of runs and of
+// environments, read at once: Changed from it returns what is written from
+// then on, and the rows of its milliseconds again.
+func (s *Store) Latest(ctx context.Context) (Cursor, error) {
+	type latest struct {
+		Runs int64 `db:"runs"`
+		Envs int64 `db:"envs"`
+	}
+	l, err := dbx.QueryOne[latest](ctx, s.db, `SELECT
+(SELECT COALESCE(MAX(updated_at), 0) FROM runs) AS runs,
+(SELECT COALESCE(MAX(updated_at), 0) FROM envs) AS envs`)
+	if err != nil {
+		return Cursor{}, err
+	}
+	return Cursor{Runs: fromMillis(l.Runs), Envs: fromMillis(l.Envs)}, nil
 }
 
 // Changed returns the runs and environments written at or after the times

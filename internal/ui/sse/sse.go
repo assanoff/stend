@@ -3,9 +3,11 @@
 //
 // A run view streams with hx-get on load, its target the log and its swap
 // beforeend (templates: hx-target="find [data-sse-log]"): a message is a line
-// of the log (Line), and a part of the run, its summary, report link or
-// details, goes to its place out of band (Part). Being a plain request, the
-// stream is never reconnected: a run is not started again.
+// of the log (Line) or several (Lines), and a part of the run, its summary,
+// report link or details, goes to its place out of band (Part). Being a plain
+// request, the stream of the sidecar's run view is never reconnected: a run is
+// not started again. The run page of stend server follows a run with
+// hx-sse:connect the same way (internal/server, events.go).
 package sse
 
 import (
@@ -39,6 +41,17 @@ func Message(w http.ResponseWriter, rc *http.ResponseController, markup string) 
 // Line appends text, escaped, to the log of the run view.
 func Line(w http.ResponseWriter, rc *http.ResponseController, text string) {
 	Message(w, rc, "<div>"+html.EscapeString(text)+"</div>")
+}
+
+// Lines appends lines, each escaped, to the log of the run view in one
+// message: a page takes a burst of output in one swap. A line holds no
+// line break.
+func Lines(w http.ResponseWriter, rc *http.ResponseController, lines []string) {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString("<div>" + html.EscapeString(l) + "</div>\n")
+	}
+	Message(w, rc, b.String())
 }
 
 // Part puts markup into the part of the run view marked data-sse-<name>

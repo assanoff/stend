@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -262,26 +263,10 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 // listRuns answers the runs, newest first, of ?project= and ?status=,
 // at most ?limit= of them (0 for all), without their results.
 func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	f := history.RunFilter{
-		Project: q.Get("project"),
-		Status:  history.Status(q.Get("status")),
-		Limit:   defaultLimit,
-	}
-	if st := f.Status; st != "" && st != history.Queued &&
-		st != history.Running && !st.Final() {
-		badRequest(w, r, fmt.Sprintf("status %s: want queued, running, "+
-			"passed, failed, aborted, canceled or interrupted", st))
+	f, err := runFilter(r.URL.Query())
+	if err != nil {
+		badRequest(w, r, err.Error())
 		return
-	}
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			badRequest(w, r, fmt.Sprintf("limit %s: want a number, 0 for "+
-				"all the runs", v))
-			return
-		}
-		f.Limit = n
 	}
 	if !s.interruptStale(w, r) {
 		return
@@ -298,6 +283,31 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	respond(w, r, http.StatusOK, struct {
 		Runs []runJSON `json:"runs"`
 	}{out})
+}
+
+// runFilter returns the filter of the runs the query q selects: the runs
+// of ?project= in ?status=, the newest ?limit= of them (0 for all,
+// defaultLimit without it).
+func runFilter(q url.Values) (history.RunFilter, error) {
+	f := history.RunFilter{
+		Project: q.Get("project"),
+		Status:  history.Status(q.Get("status")),
+		Limit:   defaultLimit,
+	}
+	if st := f.Status; st != "" && st != history.Queued &&
+		st != history.Running && !st.Final() {
+		return f, fmt.Errorf("status %s: want queued, running, passed, "+
+			"failed, aborted, canceled or interrupted", st)
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return f, fmt.Errorf("limit %s: want a number, 0 for all the "+
+				"runs", v)
+		}
+		f.Limit = n
+	}
+	return f, nil
 }
 
 // getRun answers the run {id} with its results.
