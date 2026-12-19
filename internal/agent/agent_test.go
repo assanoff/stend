@@ -1012,13 +1012,19 @@ func TestAgent_KilledAndRestarted(t *testing.T) {
 		_ = cmd.Wait()
 	})
 	child := waitCalls(t, dir, 1)[0]
+	// The child and the grandchild are left when the test fails before the
+	// agent stops them.
+	t.Cleanup(func() {
+		if ok, _ := ownsGroup(child.PGID, r); ok {
+			_ = signalGroup(child.PGID, syscall.SIGKILL)
+		}
+	})
 	var grand int
 	waitFor(t, "the grandchild", func() bool {
 		b, err := os.ReadFile(filepath.Join(dir, "grandchild"))
 		grand, _ = strconv.Atoi(string(b))
 		return err == nil && grand > 0
 	})
-	t.Cleanup(func() { _ = syscall.Kill(grand, syscall.SIGKILL) })
 	waitFor(t, "the group of the child on the run", func() bool {
 		return f.run(r.ID).PGID == child.PGID
 	})
