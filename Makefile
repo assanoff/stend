@@ -82,12 +82,13 @@ test:
 
 # test-docker runs the integration tests with real Docker: stands of the
 # service in internal/environ/compose/testdata/orders-api, with an image of
-# stend built from this checkout (stend-test:<random>, removed afterwards).
+# stend built from this checkout (stend-test:<random>, removed afterwards),
+# driven by the commands of stend and by stend server --agent (Linux only).
 # It needs Docker with compose 2.24 or later, Go and git; make test does not
 # run them.
 .PHONY: test-docker
 test-docker:
-	go test -tags docker -count=1 -timeout 30m -v -run '^TestIntegration' ./internal/environ/compose/
+	go test -tags docker -count=1 -timeout 30m -v -run '^TestIntegration' ./internal/environ/compose/ ./internal/server/...
 
 .PHONY: clean
 clean:
