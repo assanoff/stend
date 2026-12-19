@@ -211,6 +211,73 @@ func TestProxy_Request(t *testing.T) {
 	}
 }
 
+// TestProxy_CrossOrigin: a page of another origin cannot post to the UI of
+// a stand through the proxy, as a no-cors fetch of a text/plain body would
+// run a command or a query in the stand: the sidecar never gets it. The
+// sidecar's own pages, curl and hurl, and reads of any page still reach
+// it.
+func TestProxy_CrossOrigin(t *testing.T) {
+	b := newProxyBed(t)
+	var mu sync.Mutex
+	var got []string
+	b.up(b.stand("orders", ""), http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			got = append(got, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		}))
+	const url = "http://orders.localhost:7070/api/docker/exec"
+	tests := []struct {
+		name, method string
+		header       map[string]string
+		status       int
+	}{
+		{"a no-cors post of another site", "POST", map[string]string{
+			"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors",
+			"Origin": "https://evil.example", "Content-Type": "text/plain"},
+			http.StatusForbidden},
+		{"a post of the page of stend server", "POST", map[string]string{
+			"Sec-Fetch-Site": "same-site",
+			"Origin":         "http://localhost:7070"}, http.StatusForbidden},
+		{"an origin of another site", "PUT", map[string]string{
+			"Origin": "http://evil.example"}, http.StatusForbidden},
+		{"a post of the sidecar's own page", "POST", map[string]string{
+			"Sec-Fetch-Site": "same-origin",
+			"Origin":         "http://orders.localhost:7070"},
+			http.StatusNoContent},
+		{"curl or hurl", "POST", nil, http.StatusNoContent},
+		{"a read of another site", "GET", map[string]string{
+			"Sec-Fetch-Site": "cross-site"}, http.StatusNoContent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mu.Lock()
+			got = nil
+			mu.Unlock()
+			req := httptest.NewRequest(tt.method, url,
+				strings.NewReader(`{"cmd":["id"]}`))
+			for k, v := range tt.header {
+				req.Header.Set(k, v)
+			}
+			a := serve(b.s.Handler(), req)
+			mu.Lock()
+			reached := len(got) > 0
+			mu.Unlock()
+			if a.status != tt.status {
+				t.Errorf("%d %s, want %d", a.status, a.body, tt.status)
+			}
+			if want := tt.status != http.StatusForbidden; reached != want {
+				t.Errorf("the sidecar got it: %v, want %v", reached, want)
+			}
+			if tt.status == http.StatusForbidden {
+				wantError(t, a, http.StatusForbidden, "a page of another "+
+					"origin cannot change what the UI of a stand serves")
+			}
+		})
+	}
+}
+
 // TestProxy_SSE: the live pages of a sidecar work through the proxy: each
 // event comes as the sidecar flushes it, while its stream goes on.
 func TestProxy_SSE(t *testing.T) {

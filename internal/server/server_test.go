@@ -149,7 +149,7 @@ func TestServer_Routes(t *testing.T) {
 			site: "same-origin", status: 405},
 		{name: "a post of another site is refused first", method: "POST",
 			url: "http://localhost:7070/health", site: "cross-site",
-			status: 403, body: `"error":"a page of another site`},
+			status: 403, body: `"error":"a page of another origin`},
 		{name: "a host that is not ours", method: "GET",
 			url: "http://evil.example:7070/health", status: 421,
 			body: `"error":"unknown host \"evil.example:7070\"`},
@@ -217,6 +217,36 @@ func TestNew_Address(t *testing.T) {
 	s := newServer(t, Config{Addr: "localhost:0"})
 	if ip := s.Addr().(*net.TCPAddr).IP; !ip.IsLoopback() {
 		t.Errorf("localhost:0 listens on %s", ip)
+	}
+	// A name of a loopback host that resolves to another address, as
+	// localhost made to in a hosts file, is refused once it listens:
+	// 0.0.0.0 stands for it.
+	if ln, err := listen("0.0.0.0:0"); err == nil ||
+		!strings.Contains(err.Error(), "not a loopback address") {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Errorf("listen(0.0.0.0:0): %v, want it refused", err)
+	}
+}
+
+// TestServer_LoopbackAddress: a server on a loopback address other than
+// 127.0.0.1 answers at the URL it logs.
+func TestServer_LoopbackAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.5:0")
+	if err != nil {
+		t.Skipf("no 127.0.0.5 on this machine: %v", err)
+	}
+	_ = ln.Close()
+	s := newServer(t, Config{Addr: "127.0.0.5:0"})
+	start(t, s)
+	resp, err := client.Get("http://" + s.Addr().String() + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /health at %s: %s, want 200", s.Addr(), resp.Status)
 	}
 }
 
@@ -372,7 +402,8 @@ func TestDispatch_Host(t *testing.T) {
 		"evil.example:7070":       "421",
 		"localhost.example.com":   "421",
 		"mylocalhost:7070":        "421",
-		"127.0.0.2:7070":          "421",
+		"127.0.0.2:7070":          "routes",
+		"[::ffff:127.0.0.1]:7070": "routes",
 		"192.168.1.5:7070":        "421",
 		"[::2]:7070":              "421",
 	}
@@ -397,15 +428,22 @@ func TestDispatch_Host(t *testing.T) {
 	}
 }
 
-// TestDispatch_CrossOrigin: a request of the routes that changes something
-// is refused when a page of another site makes it, the stands' pages
-// included; one of the same origin, one a person types and one without a
-// browser pass.
+// TestDispatch_CrossOrigin: a request that changes something is refused
+// when a page of another origin makes it, the routes of the server and the
+// UIs of the stands alike: the stands' pages are of another origin than
+// the server, and the server's than a stand. One of the same origin, one a
+// person types, one without a browser (curl, hurl) and any read pass.
 func TestDispatch_CrossOrigin(t *testing.T) {
+	var reached string
 	h := dispatch(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			reached = "routes"
 			w.WriteHeader(http.StatusNoContent)
-		}), http.NotFoundHandler())
+		}),
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			reached = "proxy"
+			w.WriteHeader(http.StatusNoContent)
+		}))
 	tests := []struct {
 		name   string
 		method string
@@ -414,7 +452,7 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 	}{
 		{"another site", "POST",
 			map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
-		{"the UI of a stand", "POST",
+		{"another origin of the same site", "POST",
 			map[string]string{"Sec-Fetch-Site": "same-site"}, 403},
 		{"a delete of another site", "DELETE",
 			map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
@@ -425,28 +463,43 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 		{"typed by a person", "POST",
 			map[string]string{"Sec-Fetch-Site": "none"}, 204},
 		{"an origin of the same host", "POST",
-			map[string]string{"Origin": "http://localhost:7070"}, 204},
+			map[string]string{"Origin": "http://<host>"}, 204},
 		{"without a browser", "POST", nil, 204},
 		{"a read of another site", "GET",
 			map[string]string{"Sec-Fetch-Site": "cross-site"}, 204},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method,
-				"http://localhost:7070/api/runs/X/rerun", nil)
-			for k, v := range tt.header {
-				req.Header.Set(k, v)
-			}
-			a := serve(h, req)
-			if a.status != tt.status {
-				t.Errorf("%d %s, want %d", a.status, a.body, tt.status)
-			}
-			if a.status == 403 && (a.header.Get("Content-Type") !=
-				"application/json" || !strings.Contains(a.body, "error")) {
-				t.Errorf("refusal %q %s, want a JSON error",
-					a.header.Get("Content-Type"), a.body)
-			}
-		})
+	for _, host := range []string{"localhost:7070", "orders.localhost:7070"} {
+		want := "routes"
+		if host != "localhost:7070" {
+			want = "proxy"
+		}
+		for _, tt := range tests {
+			t.Run(host+"/"+tt.name, func(t *testing.T) {
+				reached = ""
+				req := httptest.NewRequest(tt.method,
+					"http://"+host+"/api/runs/X/rerun", nil)
+				for k, v := range tt.header {
+					req.Header.Set(k, strings.ReplaceAll(v, "<host>", host))
+				}
+				a := serve(h, req)
+				if a.status != tt.status {
+					t.Errorf("%d %s, want %d", a.status, a.body, tt.status)
+				}
+				if a.status == 403 {
+					if reached != "" {
+						t.Errorf("a refused request reached the %s", reached)
+					}
+					if a.header.Get("Content-Type") != "application/json" ||
+						!strings.Contains(a.body, `"error":"a page of `+
+							`another origin cannot change`) {
+						t.Errorf("refusal %q %s, want a JSON error",
+							a.header.Get("Content-Type"), a.body)
+					}
+				} else if reached != want {
+					t.Errorf("went to %q, want %q", reached, want)
+				}
+			})
+		}
 	}
 }
 

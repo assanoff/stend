@@ -120,7 +120,7 @@ func (c *pruneCommand) leaveHeld(ctx context.Context, s *stands,
 		}
 		fmt.Fprintf(tw, "  %s\t%s\theld until %s by %s\n", st.ID,
 			strings.Join(st.Dirs, ", "), longTime(hold.Until, now),
-			holder(hold.By))
+			hold.Holder())
 	}
 	_ = tw.Flush()
 	return free, nil

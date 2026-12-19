@@ -2,7 +2,6 @@ package history
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -32,14 +31,13 @@ func (s *Store) RemoveFiles(ctx context.Context, t time.Time) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	// One parameter for all the ids, however many there are.
-	list, err := json.Marshal(ids)
+	list, err := jsonList(ids)
 	if err != nil {
 		return 0, err
 	}
 	ended, err := dbx.NamedQueryList[string](ctx, s.db, `SELECT id FROM runs
 WHERE id IN (SELECT value FROM json_each(:ids)) AND finished_at < :before`,
-		map[string]any{"ids": string(list), "before": millis(t)})
+		map[string]any{"ids": list, "before": millis(t)})
 	if err != nil {
 		return 0, err
 	}

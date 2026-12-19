@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/assanoff/skit/dbx"
 	"github.com/assanoff/skit/migrate"
@@ -80,7 +81,7 @@ func migrateSchema(ctx context.Context, db *dbx.DB,
 	if err != nil || ok {
 		return err
 	}
-	unlock, err := lock(lockPath)
+	unlock, err := lock(ctx, lockPath)
 	if err != nil {
 		return err
 	}
@@ -119,16 +120,42 @@ func checkVersion(ctx context.Context, db *dbx.DB, path string,
 	return have == want, nil
 }
 
+// lockWait bounds how long lock waits for another process to release the
+// lock, as long as a write waits for another (busyTimeout): a process
+// stopped while it migrates (Ctrl-Z) holds it until it goes on, and the
+// history must not hold up a run for long. A variable for the tests.
+var lockWait = busyTimeout
+
+// lockRetry is how often lock tries again while another process holds it.
+const lockRetry = 20 * time.Millisecond
+
 // lock takes the exclusive lock of the file at path, creating it, and
-// waits for it while another process holds it. unlock releases it.
-func lock(path string) (unlock func() error, err error) {
+// waits for it while another process holds it, for lockWait at most or
+// until ctx ends. unlock releases it.
+func lock(ctx context.Context, path string) (unlock func() error,
+	err error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	if err := lockFile(f); err != nil {
-		return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err),
-			f.Close())
+	deadline := time.Now().Add(lockWait)
+	for {
+		ok, err := tryLockFile(f)
+		switch {
+		case err != nil:
+			return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err),
+				f.Close())
+		case ok:
+			return f.Close, nil
+		case time.Now().After(deadline):
+			return nil, errors.Join(fmt.Errorf("lock %s: another stend "+
+				"has held it for %s while it migrates the history", path,
+				lockWait), f.Close())
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), f.Close())
+		case <-time.After(lockRetry):
+		}
 	}
-	return f.Close, nil
 }

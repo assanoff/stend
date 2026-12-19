@@ -159,7 +159,7 @@ func TestOpen_Process(t *testing.T) {
 	t.Setenv("STEND_HOME", home)
 	t.Setenv("HOST", "gateway")
 
-	env, err := Open(root, "")
+	env, err := Loader{}.Open(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}

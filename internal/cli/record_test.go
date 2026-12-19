@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -264,18 +265,21 @@ func fakeStend(t *testing.T) (srv *stend, path string) {
 
 // TestRecord_SameOutput: stend suite prints the same stdout and stderr
 // and exits with the same code with the history as with STEND_HISTORY=0,
-// with and without a manifest, passed or failed, with and without
-// --report, and records its run; a home where the history cannot be
-// written adds one warning, and nothing else changes.
+// with and without a manifest, with one that STEND_MANIFEST=0 turns off,
+// passed or failed, with and without --report, records its run and writes
+// nothing more in the project; a home where the history cannot be written
+// adds one warning, and nothing else changes.
 func TestRecord_SameOutput(t *testing.T) {
 	srv, path := fakeStend(t)
 	tests := []struct {
 		name     string
 		manifest bool
+		env      []string
 		fail     bool
 		args     []string
 		status   history.Status
 		code     int
+		stand    string // of the run recorded
 	}{
 		{name: "without a manifest", args: []string{"suite", "--url",
 			srv.URL}, status: history.Passed},
@@ -283,9 +287,13 @@ func TestRecord_SameOutput(t *testing.T) {
 			args:   []string{"suite", "--report", "--url", srv.URL},
 			status: history.Failed, code: 1},
 		{name: "with a manifest", manifest: true, args: []string{"suite"},
-			status: history.Passed},
+			status: history.Passed, stand: "stend-orders-api"},
 		{name: "with a manifest, failed, report", manifest: true,
 			fail: true, args: []string{"suite", "-r"},
+			status: history.Failed, code: 1, stand: "stend-orders-api"},
+		{name: "with a manifest turned off, failed, report",
+			manifest: true, env: []string{"STEND_MANIFEST=0"}, fail: true,
+			args:   []string{"suite", "--report", "--url", srv.URL},
 			status: history.Failed, code: 1},
 	}
 	for _, tt := range tests {
@@ -307,12 +315,18 @@ func TestRecord_SameOutput(t *testing.T) {
 			run := func(home string, env ...string) result {
 				env = append(env, path, "STEND_TEST_ROOT="+root,
 					"STEND_HOME="+home)
+				env = append(env, tt.env...)
 				return runStend(t, root, env, tt.args...)
 			}
 
 			off := run(t.TempDir(), "STEND_HISTORY=0")
+			tree := projectTree(t, root)
 			home := t.TempDir()
 			on := run(home)
+			if got := projectTree(t, root); !slices.Equal(got, tree) {
+				t.Errorf("the project with the history:\n%s\nwithout:\n%s",
+					strings.Join(got, "\n"), strings.Join(tree, "\n"))
+			}
 
 			if off.code != tt.code || !strings.Contains(off.stdout, "ran ") {
 				t.Fatalf("exit %d, want %d\nstdout:\n%s\nstderr:\n%s",
@@ -332,9 +346,14 @@ func TestRecord_SameOutput(t *testing.T) {
 				t.Errorf("run %s with %d results of %d, want %s with %d",
 					r.Status, len(r.Results), r.Total, tt.status, n)
 			}
+			if r.Stand != tt.stand || (tt.stand == "" &&
+				r.Project != "orders-api") {
+				t.Errorf("run of %s on %q, want orders-api on %q",
+					r.Project, r.Stand, tt.stand)
+			}
 			report := filepath.Join(home, "runs", r.ID, "report",
 				"index.html")
-			if want := tt.fail && !tt.manifest; hurl.FileExists(report) !=
+			if want := tt.fail && tt.stand == ""; hurl.FileExists(report) !=
 				want {
 				t.Errorf("report copied: %v, want %v", !want, want)
 			}
@@ -367,6 +386,28 @@ func TestRecord_SameOutput(t *testing.T) {
 			}
 		})
 	}
+}
+
+// projectTree returns the paths of the files and directories under root,
+// relative to it, in order.
+func projectTree(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry,
+		err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if rel != "." {
+			paths = append(paths, rel)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
 }
 
 // TestRecord_Off: STEND_HISTORY=0 records nothing and writes nothing in
@@ -493,6 +534,50 @@ func TestRecord_Aborted(t *testing.T) {
 			t.Errorf("run %s (%q) with %d of %d results, want aborted "+
 				"with %q and none of 2", r.Status, r.Error, len(r.Results),
 				r.Total, want)
+		}
+	})
+	// The copy of a report would hold up the exit after a Ctrl-C.
+	t.Run("Ctrl-C after a file with --report", func(t *testing.T) {
+		ev := newEvents(t)
+		srv := newSidecar(t, ev, http.StatusOK)
+		root := t.TempDir()
+		writeTests(t, root, map[string]string{
+			"01.s/01.a.hurl": "", "01.s/02.b.hurl": "",
+			"01.s/suite.conf": "before = none\n"})
+		tb := manifestBed(t, root, ev, srv)
+		home := bedHome(t, tb)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stream, hurls := reportTar(t), 0
+		tb.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+			switch {
+			case cmd[0] == "tar":
+				_, _ = s.Stdout.Write(stream)
+			case len(cmd) > 3 && cmd[3] == "hurl":
+				if hurls++; hurls == 2 {
+					cancel() // Ctrl-C while the second file runs
+				}
+			}
+			return 0
+		}
+		tb.open(t, "")
+
+		err := (&suiteCommand{Report: true}).run(ctx, tb.tg)
+
+		if err == nil || !strings.HasPrefix(err.Error(), "interrupted at ") {
+			t.Fatalf("err = %v, want interrupted", err)
+		}
+		r := onlyRun(t, home)
+		if r.Status != history.Aborted || len(r.Results) != 1 {
+			t.Errorf("run %s with %d results, want aborted with 1",
+				r.Status, len(r.Results))
+		}
+		if !hurl.FileExists(filepath.Join(tb.tg.report, "index.html")) {
+			t.Fatal("the report of the first file is not written")
+		}
+		dir := filepath.Join(home, "runs", r.ID, "report")
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("the report is copied after a Ctrl-C: %v", err)
 		}
 	})
 }
@@ -658,6 +743,77 @@ func TestRecord_Copies(t *testing.T) {
 			t.Errorf("runs/%s: a run without a report nor coverage of its "+
 				"own got files", e.Name())
 		}
+	}
+}
+
+// TestRecord_WriteFails: a write of the history that fails once the run
+// has started, here the copy of its report, is one warning; the run goes
+// on as it would, with the same output and error, and its end is still
+// recorded.
+func TestRecord_WriteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	ev := newEvents(t)
+	srv := newSidecar(t, ev, http.StatusOK)
+	root := t.TempDir()
+	writeTests(t, root, map[string]string{
+		"01.s/01.a.hurl": "", "01.s/suite.conf": "before = none\n"})
+	tb := manifestBed(t, root, ev, srv)
+	home := bedHome(t, tb)
+	stream := reportTar(t)
+	tb.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+		if cmd[0] == "tar" {
+			_, _ = s.Stdout.Write(stream)
+		}
+		return 0
+	}
+	tb.open(t, "")
+	if err := (&suiteCommand{Report: true}).run(context.Background(),
+		tb.tg); err != nil {
+		t.Fatal(err)
+	}
+	ok := onlyRun(t, home)
+	wantOut, wantErr := tb.out.String(), tb.err.String()
+
+	runsDir := filepath.Join(home, "runs")
+	tb.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+		if cmd[0] == "tar" { // the report is copied once the files ran
+			if err := os.Chmod(runsDir, 0o500); err != nil {
+				t.Error(err)
+			}
+			_, _ = s.Stdout.Write(stream)
+		}
+		return 0
+	}
+	t.Cleanup(func() { _ = os.Chmod(runsDir, 0o755) })
+	tb.open(t, "")
+	err := (&suiteCommand{Report: true}).run(context.Background(), tb.tg)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warns []string
+	var rest strings.Builder
+	for line := range strings.Lines(tb.err.String()) {
+		if strings.HasPrefix(line, "[WARN] history: ") {
+			warns = append(warns, line)
+			continue
+		}
+		rest.WriteString(line)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "permission denied") {
+		t.Errorf("warnings %q, want one of the copy", warns)
+	}
+	if tb.out.String() != wantOut || rest.String() != wantErr {
+		t.Errorf("stdout:\n%s\nstderr:\n%s\nwant as without the error:"+
+			"\n%s\n%s", tb.out, rest.String(), wantOut, wantErr)
+	}
+	r := runs(t, home)[0]
+	if r.ID == ok.ID || r.Status != history.Passed || len(r.Results) != 1 ||
+		r.FinishedAt.IsZero() {
+		t.Errorf("run %s with %d results, finished %v; want it passed",
+			r.Status, len(r.Results), r.FinishedAt)
 	}
 }
 
@@ -984,6 +1140,47 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
 	}
 	return string(out)
+}
+
+// TestStartRecord_Stopped: a Ctrl-C before the history is open stops the
+// recording without a warning: the run stops anyway.
+func TestStartRecord_Stopped(t *testing.T) {
+	ev := newEvents(t)
+	srv := newSidecar(t, ev, http.StatusOK)
+	root := t.TempDir()
+	tb := manifestBed(t, root, ev, srv)
+	home := bedHome(t, tb)
+	tb.open(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	rec, err := startRecord(ctx, tb.tg)
+
+	if rec != nil || err != nil {
+		t.Errorf("startRecord: %v, %v; want nothing", rec, err)
+	}
+	if tb.err.Len() != 0 {
+		t.Errorf("stderr:\n%s\nwant nothing", tb.err)
+	}
+	if list := runs(t, home); len(list) != 0 {
+		t.Errorf("runs %+v, want none", list)
+	}
+}
+
+// TestGitState_Timeout: a git that does not answer is given up after
+// gitTimeout: the revision is unknown, and the run goes on.
+func TestGitState_Timeout(t *testing.T) {
+	defer func(d time.Duration) { gitTimeout = d }(gitTimeout)
+	gitTimeout = 100 * time.Millisecond
+	bin := fakeBin(t, map[string]string{"git": "#!/bin/sh\nexec sleep 30\n"})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	began := time.Now()
+	rev, dirty := gitState(t.Context(), t.TempDir())
+	if took := time.Since(began); rev != "" || dirty ||
+		took > 5*time.Second {
+		t.Errorf("gitState: %q, %t after %s; want nothing after %s", rev,
+			dirty, took, gitTimeout)
+	}
 }
 
 // TestCopyTree: directories and regular files are copied, the entries at

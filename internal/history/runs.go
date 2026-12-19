@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -381,7 +382,7 @@ func standFree(ctx context.Context, tx *dbx.Tx, stand string,
 	if stand == "" {
 		return nil
 	}
-	if _, err := interruptStale(ctx, tx, now); err != nil {
+	if _, err := interruptStale(ctx, tx, now, nil); err != nil {
 		return err
 	}
 	r, err := dbx.NamedQueryOne[runRow](ctx, tx, `SELECT `+runColumns+`
@@ -545,7 +546,7 @@ func (s *Store) updateRunning(ctx context.Context, q string,
 func (s *Store) RequestCancel(ctx context.Context, id string) (Run, error) {
 	var r Run
 	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
-		if _, err := interruptStale(ctx, tx, now); err != nil {
+		if _, err := interruptStale(ctx, tx, now, nil); err != nil {
 			return err
 		}
 		cur, err := runByID(ctx, tx, id)
@@ -580,23 +581,30 @@ WHERE id = :id AND status = 'running' AND cancel = 0`, arg)
 
 // Claim takes the next run of the queue for the agent, the process pid: in
 // one transaction it marks the runs that lost their process interrupted,
-// then claims the oldest queued run whose stand has no running run and is
-// not held, which starts running by pid. It tells whether there was one.
-func (s *Store) Claim(ctx context.Context, pid int) (Run, bool, error) {
+// but those of running, the runs the agent executes, then claims the
+// oldest queued run whose stand has no running run, is not held and is
+// not the stand of a run of running, which starts running by pid. It tells
+// whether there was one.
+func (s *Store) Claim(ctx context.Context, pid int,
+	running ...string) (Run, bool, error) {
 	if pid <= 0 {
 		return Run{}, false, errorf(ErrInvalid, "the agent has no pid %d",
 			pid)
+	}
+	ids, err := jsonList(running)
+	if err != nil {
+		return Run{}, false, err
 	}
 	var (
 		r  Run
 		ok bool
 	)
-	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+	err = s.write(ctx, func(tx *dbx.Tx, now int64) error {
 		ok = false
-		if _, err := interruptStale(ctx, tx, now); err != nil {
+		if _, err := interruptStale(ctx, tx, now, running); err != nil {
 			return err
 		}
-		arg := map[string]any{"pid": pid, "now": now}
+		arg := map[string]any{"pid": pid, "now": now, "running": ids}
 		id, err := dbx.NamedQueryOne[string](ctx, tx, `SELECT q.id
 FROM runs q
 WHERE q.status = 'queued'
@@ -604,6 +612,8 @@ WHERE q.status = 'queued'
     WHERE r.stand = q.stand AND r.status = 'running')
   AND NOT EXISTS (SELECT 1 FROM envs e
     WHERE e.id = q.stand AND e.held_until > :now)
+  AND q.stand NOT IN (SELECT stand FROM runs
+    WHERE id IN (SELECT value FROM json_each(:running)))
 ORDER BY q.created_at, q.rowid LIMIT 1`, arg)
 		if errors.Is(err, dbx.ErrDBNotFound) {
 			return nil
@@ -626,32 +636,87 @@ WHERE id = :id AND status = 'queued'`, arg)
 	return r, ok, err
 }
 
+// Unclaim puts the run id, which the agent pid claimed and has not
+// started, back in the queue, as it was before Claim: the agent stopped
+// before it could run it. A run that is not running by pid, or that has a
+// child, stays as it is.
+func (s *Store) Unclaim(ctx context.Context, id string, pid int) error {
+	return s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		return dbx.NamedExec(ctx, tx, `UPDATE runs
+SET status = 'queued', pid = NULL, alive_at = NULL, started_at = NULL,
+  updated_at = :now
+WHERE id = :id AND status = 'running' AND pid = :pid AND pgid IS NULL`,
+			map[string]any{"id": id, "pid": pid, "now": now})
+	})
+}
+
 // InterruptStale marks the running runs whose heartbeat is older than
-// StaleAfter interrupted: their process went away without ending them. It
-// returns how many it marked.
-func (s *Store) InterruptStale(ctx context.Context) (int, error) {
+// StaleAfter interrupted, but those of keep, which the caller executes:
+// their process went away without ending them. It returns how many it
+// marked. It writes only when there is one to mark, so that the readers
+// that call it before they read wait on no writer.
+func (s *Store) InterruptStale(ctx context.Context,
+	keep ...string) (int, error) {
+	arg, err := staleArgs(millis(s.now()), keep)
+	if err != nil {
+		return 0, err
+	}
+	stale, err := dbx.NamedQueryOne[bool](ctx, s.db, `SELECT EXISTS (
+SELECT 1 FROM runs WHERE `+staleRuns+`)`, arg)
+	if err != nil || !stale {
+		return 0, err
+	}
 	var n int64
-	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+	err = s.write(ctx, func(tx *dbx.Tx, now int64) error {
 		var err error
-		n, err = interruptStale(ctx, tx, now)
+		n, err = interruptStale(ctx, tx, now, keep)
 		return err
 	})
 	return int(n), err
 }
 
+// staleRuns selects the running runs whose heartbeat is older than
+// :stale, but those of the JSON list :keep.
+const staleRuns = `status = 'running'
+  AND (alive_at IS NULL OR alive_at < :stale)
+  AND id NOT IN (SELECT value FROM json_each(:keep))`
+
+// staleArgs returns the arguments of staleRuns at now with keep.
+func staleArgs(now int64, keep []string) (map[string]any, error) {
+	list, err := jsonList(keep)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"now": now, "keep": list,
+		"stale": now - StaleAfter.Milliseconds(),
+		"after": int64(StaleAfter / time.Second)}, nil
+}
+
 // interruptStale marks the running runs whose heartbeat is older than
-// StaleAfter at now interrupted, ended at their last heartbeat, and
-// returns how many it marked.
-func interruptStale(ctx context.Context, tx *dbx.Tx,
-	now int64) (int64, error) {
+// StaleAfter at now interrupted, ended at their last heartbeat, but those
+// of keep, and returns how many it marked.
+func interruptStale(ctx context.Context, tx *dbx.Tx, now int64,
+	keep []string) (int64, error) {
+	arg, err := staleArgs(now, keep)
+	if err != nil {
+		return 0, err
+	}
 	return dbx.NamedExecRowsAffected(ctx, tx, `UPDATE runs
 SET status = 'interrupted',
   error = printf('its process (pid %d) gave no heartbeat for %d s', pid,
     :after),
   finished_at = COALESCE(alive_at, :now), updated_at = :now
-WHERE status = 'running' AND (alive_at IS NULL OR alive_at < :stale)`,
-		map[string]any{"now": now, "stale": now - StaleAfter.Milliseconds(),
-			"after": int64(StaleAfter / time.Second)})
+WHERE `+staleRuns, arg)
+}
+
+// jsonList returns ids as one parameter of a query, a JSON array that
+// json_each reads, however many there are: [] for none.
+func jsonList(ids []string) (string, error) {
+	if ids == nil {
+		ids = []string{}
+	}
+	b, err := json.Marshal(ids)
+	return string(b), err
 }
 
 // Run returns the run id with its results.

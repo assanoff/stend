@@ -51,12 +51,6 @@ type Loader struct {
 	Home string
 }
 
-// Open returns the stand name of the project of dir as the zero Loader
-// opens it: see Loader.Open.
-func Open(dir, name string) (*environ.Env, error) {
-	return Loader{}.Open(dir, name)
-}
-
 // Open returns the stand name, "" for the default stand, of the project of
 // dir, the project directory or a directory below it, to work on a stand
 // that may be up, as stend up started it (see Started). A directory

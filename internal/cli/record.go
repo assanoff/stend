@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
@@ -31,8 +32,9 @@ import (
 // would go with it.
 const historyVar = "STEND_HISTORY"
 
-// gitTimeout bounds each git command that reads the state of the sources.
-const gitTimeout = 5 * time.Second
+// gitTimeout bounds each git command that reads the state of the sources;
+// a variable for the tests.
+var gitTimeout = 5 * time.Second
 
 // heartbeatEvery is how often a run of the CLI beats its heartbeat; a
 // variable for the tests.
@@ -80,14 +82,16 @@ func startRecord(ctx context.Context, t *target) (*recorder, error) {
 		return nil, nil
 	}
 	r := &recorder{ctx: context.WithoutCancel(ctx), warn: t.stderr}
-	err = r.create(t)
+	err = r.create(ctx, t)
 	if errors.Is(err, history.ErrConflict) {
 		r.close()
 		return nil, fmt.Errorf("%w; wait for it to end, or test a copy of "+
 			"the stand with --name NAME", err)
 	}
 	if err != nil {
-		r.fail(err)
+		if ctx.Err() == nil { // after a Ctrl-C the run stops: no warning
+			r.fail(err)
+		}
 		r.close()
 		return nil, nil
 	}
@@ -96,13 +100,15 @@ func startRecord(ctx context.Context, t *target) (*recorder, error) {
 }
 
 // create opens the history and records the project of t, its stand and a
-// new running run of this process in it.
-func (r *recorder) create(t *target) error {
+// new running run of this process in it. A Ctrl-C (the end of ctx) stops
+// what it reads before it writes: opening the history and the state of
+// the sources.
+func (r *recorder) create(ctx context.Context, t *target) error {
 	home, err := t.home()
 	if err != nil {
 		return err
 	}
-	if r.store, err = history.Open(r.ctx, home); err != nil {
+	if r.store, err = history.Open(ctx, home); err != nil {
 		return err
 	}
 	name, dir, hasManifest := t.project()
@@ -118,7 +124,7 @@ func (r *recorder) create(t *target) error {
 			return err
 		}
 	}
-	rev, dirty := gitState(r.ctx, t.sources())
+	rev, dirty := gitState(ctx, t.sources())
 	run, err := r.store.CreateRun(r.ctx, history.NewRun{
 		ProjectID:    p.ID,
 		Dir:          dir,
@@ -374,6 +380,10 @@ func (r *recorder) done(file, variant string, o hurl.Outcome) {
 // copies the report directory report ("": none) when a file of the run
 // wrote to it, and the coverage report coverReport ("": none), into the
 // run's directory. It closes the history.
+//
+// The end is written even when an error turned the recorder off: a copy
+// that failed, or a write of a result or of the heartbeat. A run left
+// running would look busy, then interrupted, its end lost.
 func (r *recorder) finish(err error, report, coverReport string) {
 	if r == nil {
 		return
@@ -390,10 +400,10 @@ func (r *recorder) finish(err error, report, coverReport string) {
 		})
 	}
 	status, msg := runStatus(err)
-	r.write(func() error {
-		_, err := r.store.FinishRun(r.ctx, r.id, status, msg)
-		return err
-	})
+	if _, err := r.store.FinishRun(r.ctx, r.id, status, msg); err != nil {
+		r.fail(err)
+	}
+	r.on()
 }
 
 // runStatus returns the final state of a run whose suites ended with err,
@@ -484,7 +494,7 @@ func warnHistory(w io.Writer, err error) {
 // copied apart, and what copies of the report that were stopped left.
 func skipInReport(name string) bool {
 	return name == environ.CoverReport ||
-		strings.HasPrefix(name, ".copy-")
+		strings.HasPrefix(name, compose.CopyPrefix)
 }
 
 // copyTree copies the directories and regular files under src into dst,

@@ -208,7 +208,7 @@ func TestOpen_NewerSchema(t *testing.T) {
 func TestOpen_MigratesUnderLock(t *testing.T) {
 	ctx := t.Context()
 	home := t.TempDir()
-	unlock, err := lock(filepath.Join(home, lockName))
+	unlock, err := lock(ctx, filepath.Join(home, lockName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestOpen_MigratesUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unlock, err = lock(filepath.Join(home, lockName))
+	unlock, err = lock(ctx, filepath.Join(home, lockName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +251,40 @@ func TestOpen_MigratesUnderLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Open of a current database waited for the lock")
+	}
+}
+
+// TestOpen_LockHeld: a lock that another process holds for longer than
+// lockWait, as one stopped while it migrates, is an error of Open, and so
+// is the end of its context while it waits.
+func TestOpen_LockHeld(t *testing.T) {
+	defer func(d time.Duration) { lockWait = d }(lockWait)
+	lockWait = 100 * time.Millisecond
+	home := t.TempDir()
+	path := filepath.Join(home, lockName)
+	unlock, err := lock(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unlock() }()
+
+	began := time.Now()
+	_, err = Open(t.Context(), home)
+	want := "history: lock " + path + ": another stend has held it for " +
+		"100ms while it migrates the history"
+	if err == nil || err.Error() != want {
+		t.Errorf("Open: %v, want %q", err, want)
+	}
+	if took := time.Since(began); took < lockWait || took > 5*time.Second {
+		t.Errorf("Open gave up after %s, want %s", took, lockWait)
+	}
+
+	lockWait = time.Hour
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := Open(ctx, home); !errors.Is(err,
+		context.DeadlineExceeded) {
+		t.Errorf("Open with a context that ends: %v", err)
 	}
 }
 

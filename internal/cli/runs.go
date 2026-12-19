@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -85,8 +84,14 @@ func withHistory(fn func(context.Context, *history.Store) error) (err error) {
 	return fn(ctx, s)
 }
 
-// listWidth is the width of a terminal that the lines of runs list fit.
-const listWidth = 80
+const (
+	// listWidth is the width of a terminal that the lines of runs list
+	// fit.
+	listWidth = 80
+	// listFit is the column of runs list that is cut to fit listWidth:
+	// PROJECT.
+	listFit = 1
+)
 
 // run prints the runs the command selects as a table, newest first; now,
 // in the location the times are shown in, is the end of the running runs.
@@ -108,13 +113,9 @@ func (c *runsListCmd) run(ctx context.Context, s *history.Store,
 		fmt.Fprintln(w, "no runs")
 		return nil
 	}
-	envs, err := s.Envs(ctx)
+	holds, err := s.Holds(ctx)
 	if err != nil {
 		return err
-	}
-	holds := make(map[string]history.Hold, len(envs))
-	for _, e := range envs {
-		holds[e.ID] = e.Hold
 	}
 	rows := [][]string{
 		{"ID", "PROJECT", "STATUS", "PASS", "FAIL", "STARTED", "TIME"},
@@ -122,20 +123,16 @@ func (c *runsListCmd) run(ctx context.Context, s *history.Store,
 	for _, r := range runs {
 		rows = append(rows, listRow(r, holds[r.Stand], now))
 	}
-	printTable(w, rows, 1, listWidth)
+	printTable(w, rows)
 	return nil
 }
 
 // listRow returns the cells of the run r in runs list, at now: its stand
 // has the hold hold. A run that has not started ends with its state.
 func listRow(r history.Run, hold history.Hold, now time.Time) []string {
-	state := string(r.Status)
-	switch {
-	case r.Status == history.Queued && hold.Active(now):
-		state = "waiting: held until " + shortTime(hold.Until, now)
-	case r.Status == history.Running && r.CancelRequested:
-		state = "canceling"
-	}
+	state := r.Label(hold, now, func(t time.Time) string {
+		return shortTime(t, now)
+	})
 	project := r.Project
 	if r.Name != "" {
 		project += "/" + r.Name
@@ -145,7 +142,8 @@ func listRow(r history.Run, hold history.Hold, now time.Time) []string {
 		return row
 	}
 	return append(row, strconv.Itoa(r.Passed), strconv.Itoa(r.Failed),
-		shortTime(r.StartedAt, now), duration(runTime(r, now)))
+		shortTime(r.StartedAt, now),
+		history.FormatDuration(runTime(r, now)))
 }
 
 // runTime returns how long the run r ran, or has run by now.
@@ -160,7 +158,7 @@ func runTime(r history.Run, now time.Time) time.Duration {
 // shortTime returns t as runs list shows it: Dec 19 10:23, in the
 // location of now.
 func shortTime(t, now time.Time) string {
-	return t.In(now.Location()).Format("Jan 02 15:04")
+	return t.In(now.Location()).Format(history.ShortTime)
 }
 
 // longTime returns t as runs show shows it: 2026-12-19 10:23:05, in the
@@ -169,25 +167,14 @@ func longTime(t, now time.Time) string {
 	return t.In(now.Location()).Format(time.DateTime)
 }
 
-// duration returns d for a person: 45s, 3m05s, 1h02m.
-func duration(d time.Duration) string {
-	d = max(d.Round(time.Second), 0)
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", d/time.Second)
-	case d < time.Hour:
-		return fmt.Sprintf("%dm%02ds", d/time.Minute,
-			d%time.Minute/time.Second)
-	}
-	return fmt.Sprintf("%dh%02dm", d/time.Hour, d%time.Hour/time.Minute)
-}
-
-// printTable prints rows of cells to w in columns two spaces apart, each
-// as wide as its widest cell. A row may have fewer cells than the others:
-// its last cell then runs on over the columns after it and widens none.
-// When a line would be wider than width, the cells of the column fit are
-// cut, down to the width of its first cell, the head.
-func printTable(w io.Writer, rows [][]string, fit, width int) {
+// printTable prints the rows of runs list to w in columns two spaces
+// apart, each as wide as its widest cell. A row may have fewer cells than
+// the others, a run that has not started: its last cell then runs on over
+// the columns after it and widens none. When a line would be wider than
+// listWidth, the cells of the column listFit are cut, down to the width of
+// its first cell, the head.
+func printTable(w io.Writer, rows [][]string) {
+	const fit = listFit
 	n := 0
 	for _, r := range rows {
 		n = max(n, len(r))
@@ -206,7 +193,7 @@ func printTable(w io.Writer, rows [][]string, fit, width int) {
 		for i := range len(r) - 1 {
 			line += widths[i] + 2
 		}
-		over = max(over, line-width)
+		over = max(over, line-listWidth)
 	}
 	widths[fit] = max(widths[fit]-over, cellWidth(rows[0][fit]))
 	for _, r := range rows {
@@ -313,7 +300,8 @@ func runFields(r history.Run, hold history.Hold, now time.Time) []row {
 		f = append(f, row{"finished", longTime(r.FinishedAt, now)})
 	}
 	if !r.StartedAt.IsZero() {
-		f = append(f, row{"duration", duration(runTime(r, now))})
+		f = append(f, row{"duration",
+			history.FormatDuration(runTime(r, now))})
 	}
 	if r.Error != "" {
 		f = append(f, row{"error", r.Error})
@@ -327,21 +315,13 @@ func runStatusText(r history.Run, hold history.Hold, now time.Time) string {
 	switch {
 	case r.Status == history.Queued && hold.Active(now):
 		return fmt.Sprintf("queued, waiting: the stand is held until %s "+
-			"by %s", longTime(hold.Until, now), holder(hold.By))
+			"by %s", longTime(hold.Until, now), hold.Holder())
 	case r.Status == history.Running && r.CancelRequested:
 		return fmt.Sprintf("running (pid %d), cancel requested", r.PID)
 	case r.Status == history.Running:
 		return fmt.Sprintf("running (pid %d)", r.PID)
 	}
 	return string(r.Status)
-}
-
-// holder names who holds a stand, by as the history records it.
-func holder(by string) string {
-	if by == history.ByUser {
-		return "a person"
-	}
-	return "the failed run " + by
 }
 
 // printResults prints the results of a run by suite, in the order the
@@ -355,7 +335,7 @@ func printResults(w io.Writer, results []history.Result) error {
 	var suites []string
 	bySuite := map[string][]history.Result{}
 	for _, res := range results {
-		suite, _ := suiteFile(res.File)
+		suite, _ := history.SuiteFile(res.File)
 		if _, ok := bySuite[suite]; !ok {
 			suites = append(suites, suite)
 		}
@@ -376,7 +356,7 @@ func printResults(w io.Writer, results []history.Result) error {
 			if !res.OK {
 				mark = "FAIL"
 			}
-			_, file := suiteFile(res.File)
+			_, file := history.SuiteFile(res.File)
 			switch {
 			case res.Variant != "":
 				file += "\t[" + res.Variant + "]"
@@ -398,24 +378,13 @@ func failedFirst(ok bool) int {
 	return 0
 }
 
-// suiteFile returns the suite of file, a path of the project with slashes
-// (tests/<suite>/<file>.hurl), and the file in the suite.
-func suiteFile(file string) (suite, name string) {
-	rest, _ := strings.CutPrefix(file, "tests/")
-	suite, name, ok := strings.Cut(rest, "/")
-	if !ok {
-		return path.Dir(file), path.Base(file)
-	}
-	return suite, name
-}
-
 // printRunFiles prints the paths of the files of the run r that its
 // directory dir holds: the report, the coverage report and the log.
 func printRunFiles(w io.Writer, r history.Run, dir string) error {
 	files := []row{
 		{"report", filepath.Join(dir, runReport, "index.html")},
 		{"coverage", filepath.Join(dir, runCoverage, "index.html")},
-		{"log", filepath.Join(dir, "log.txt")},
+		{"log", filepath.Join(dir, history.LogFile)},
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	report, kept := false, false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -398,8 +399,9 @@ func TestAPI_RerunCancel(t *testing.T) {
 		r.Stand != "stend-orders_b" || r.Name != "b" {
 		t.Errorf("rerun %+v", r)
 	}
-	if h, ok, _ := s.store.Held(ctx, "stend-orders_b", time.Now()); ok {
-		t.Errorf("the hold of the failed run stays: %+v", h)
+	if h, ok, err := s.store.Held(ctx, "stend-orders_b",
+		time.Now()); err != nil || ok {
+		t.Errorf("the hold of the failed run stays: %+v, %v", h, err)
 	}
 	all, err := s.store.Runs(ctx, history.RunFilter{})
 	if err != nil || len(all) != 2 {
@@ -542,6 +544,78 @@ func TestAPI_Envs(t *testing.T) {
 	}
 }
 
+// hangingDriver is a Docker that does not answer: a lookup waits until its
+// context ends. It counts the lookups that wait at once.
+type hangingDriver struct {
+	environ.Driver
+	mu        sync.Mutex
+	now, most int
+	calls     int
+}
+
+func (d *hangingDriver) Services(ctx context.Context,
+	_ *environ.Env) ([]environ.Service, error) {
+	d.mu.Lock()
+	d.now++
+	d.calls++
+	d.most = max(d.most, d.now)
+	d.mu.Unlock()
+	<-ctx.Done()
+	d.mu.Lock()
+	d.now--
+	d.mu.Unlock()
+	return nil, ctx.Err()
+}
+
+// TestAPI_EnvsHangingDocker: a Docker that does not answer makes each
+// state an error after stateTimeout, the list comes all the same, and no
+// more than maxLookups lookups wait at once.
+func TestAPI_EnvsHangingDocker(t *testing.T) {
+	defer func(d time.Duration) { stateTimeout = d }(stateTimeout)
+	stateTimeout = 50 * time.Millisecond
+	drv := &hangingDriver{}
+	s := newServer(t, Config{Driver: drv})
+	ctx := t.Context()
+	const n = 2*maxLookups + 1
+	for i := range n {
+		name := fmt.Sprintf("p%d", i)
+		dir := newProject(t, name)
+		p, err := s.store.EnsureProject(ctx, name, dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.EnsureEnv(ctx, "stend-"+name, p.ID, dir,
+			""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	began := time.Now()
+	got := decodeAs[struct{ Envs []envJSON }](t,
+		call(s, "GET", "/api/envs", ""), 200)
+	took := time.Since(began)
+
+	if len(got.Envs) != n {
+		t.Fatalf("%d envs, want %d", len(got.Envs), n)
+	}
+	for _, e := range got.Envs {
+		if e.State != stateError ||
+			!strings.Contains(e.Message, "deadline exceeded") {
+			t.Errorf("%s: %s %q, want an error of the timeout", e.ID,
+				e.State, e.Message)
+		}
+	}
+	rounds := time.Duration((n + maxLookups - 1) / maxLookups)
+	if took < rounds*stateTimeout || took > 5*time.Second {
+		t.Errorf("the list came after %s, want %d rounds of %s", took,
+			rounds, stateTimeout)
+	}
+	if drv.calls != n || drv.most > maxLookups {
+		t.Errorf("%d lookups, %d at once; want %d, at most %d", drv.calls,
+			drv.most, n, maxLookups)
+	}
+}
+
 // TestAPI_Hold: a person holds an environment for 30 minutes or for
 // "for", and releases it, whoever holds it.
 func TestAPI_Hold(t *testing.T) {
@@ -574,10 +648,24 @@ func TestAPI_Hold(t *testing.T) {
 			t.Errorf("hold %q: %+v, hold %+v, want for %s", body, e, e.Hold, d)
 		}
 	}
-	for _, body := range []string{`{"for":"soon"}`, `{"for":"-5m"}`,
-		`{"for":"0s"}`, `{"for":30}`} {
+	before, ok, err := s.store.Held(ctx, "stend-orders", time.Now())
+	if err != nil || !ok {
+		t.Fatalf("the hold before the refusals: %+v, %t, %v", before, ok, err)
+	}
+	for body, msg := range map[string]string{
+		`{"for":"soon"}`: "for soon: want how long to hold the environment, " +
+			"as 30m or 2h",
+		`{"for":"-5m"}`: "for -5m: want how long",
+		`{"for":"0s"}`:  "for 0s: want how long",
+		`{"for":30}`:    "the body is not the JSON the request takes",
+	} {
 		wantError(t, call(s, "POST", "/api/envs/stend-orders/hold", body),
-			400, "")
+			400, msg)
+		h, ok, err := s.store.Held(ctx, "stend-orders", time.Now())
+		if err != nil || !ok || h != before {
+			t.Errorf("hold after %s: %+v, %t, %v; want %+v", body, h, ok, err,
+				before)
+		}
 	}
 	wantError(t, call(s, "POST", "/api/envs/stend-nope/hold", ""), 404,
 		"no environment stend-nope")
@@ -592,8 +680,9 @@ func TestAPI_Hold(t *testing.T) {
 	}
 	release()
 	release() // not held: nothing to release
-	if _, ok, _ := s.store.Held(ctx, "stend-orders", time.Now()); ok {
-		t.Error("held after the release")
+	if h, ok, err := s.store.Held(ctx, "stend-orders",
+		time.Now()); err != nil || ok {
+		t.Errorf("held after the release: %+v, %v", h, err)
 	}
 
 	// a failed run's hold is released too
@@ -602,9 +691,9 @@ func TestAPI_Hold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, ok, _ := s.store.Held(ctx, "stend-orders", time.Now()); !ok ||
-		h.By != "RUNID" {
-		t.Fatalf("the hold of a run: %+v, %t", h, ok)
+	if h, ok, err := s.store.Held(ctx, "stend-orders",
+		time.Now()); err != nil || !ok || h.By != "RUNID" {
+		t.Fatalf("the hold of a run: %+v, %t, %v", h, ok, err)
 	}
 	release()
 	wantError(t, call(s, "DELETE", "/api/envs/stend-nope/hold", ""), 404,

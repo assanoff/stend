@@ -88,67 +88,78 @@ type Config struct {
 // Agent executes the queue of a history. It is a worker.Runnable: Start
 // runs it until its context ends, Stop stops its runs.
 type Agent struct {
-	cfg    Config
-	store  *history.Store
-	log    *slog.Logger
-	exe    string
+	cfg    Config // with its defaults
 	home   string // absolute: STEND_HOME of the children
 	stands stand.Loader
-	driver environ.Driver
 	pid    int
 	pool   *worker.Pool
 
-	mu   sync.Mutex
-	jobs map[string]*job // the runs it executes, by id
+	mu       sync.Mutex
+	jobs     map[string]*job // the runs it executes, by id
+	lastBeat time.Time       // the last heartbeat of its runs, wall clock
 }
 
 // New returns an Agent of cfg.
 func New(cfg Config) (*Agent, error) {
-	switch {
-	case cfg.Store == nil:
+	if cfg.Store == nil {
 		return nil, errors.New("agent: no history")
-	case cfg.Workers < 1:
-		return nil, fmt.Errorf("workers %d: want 1 or more", cfg.Workers)
-	case cfg.HoldOnFailure < 0:
-		return nil, fmt.Errorf("hold on failure %s: want 0 or more",
-			cfg.HoldOnFailure)
 	}
-	a := &Agent{cfg: cfg, store: cfg.Store, log: cfg.Logger, exe: cfg.Exe,
-		driver: cfg.Driver, pid: os.Getpid(),
-		pool: worker.NewPool(worker.PoolConfig{MaxConcurrent: cfg.Workers}),
-		jobs: make(map[string]*job)}
-	if a.log == nil {
-		a.log = slog.Default()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
-	if a.cfg.Now == nil {
-		a.cfg.Now = time.Now
-	}
-	if a.cfg.Environ == nil {
-		a.cfg.Environ = os.Environ()
-	}
-	a.cfg.KillAfter = cmpOr(a.cfg.KillAfter, defaultKillAfter)
-	a.cfg.Interval = cmpOr(a.cfg.Interval, defaultInterval)
-	a.cfg.BeatEvery = cmpOr(a.cfg.BeatEvery, history.HeartbeatEvery)
 	var err error
-	if a.exe == "" {
-		if a.exe, err = os.Executable(); err != nil {
+	if cfg.Exe == "" {
+		if cfg.Exe, err = os.Executable(); err != nil {
 			return nil, fmt.Errorf("agent: the stend binary: %w", err)
 		}
 	}
-	if a.home, err = filepath.Abs(a.store.Home()); err != nil {
+	if cfg.Environ == nil {
+		cfg.Environ = os.Environ()
+	}
+	if cfg.Driver == nil {
+		cfg.Driver = &compose.Driver{Version: version.String()}
+	}
+	cfg.KillAfter = positiveOr(cfg.KillAfter, defaultKillAfter)
+	cfg.Interval = positiveOr(cfg.Interval, defaultInterval)
+	cfg.BeatEvery = positiveOr(cfg.BeatEvery, history.HeartbeatEvery)
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	home, err := filepath.Abs(cfg.Store.Home())
+	if err != nil {
 		return nil, err
 	}
-	if a.driver == nil {
-		a.driver = &compose.Driver{Version: version.String()}
-	}
-	// The children expand the manifest from the environment they get.
-	a.stands = stand.Loader{Environ: childEnv(a.cfg.Environ, a.home, ""),
-		Home: a.home}
-	return a, nil
+	return &Agent{
+		cfg:  cfg,
+		home: home,
+		// The children expand the manifest from the environment they get.
+		stands: stand.Loader{Environ: childEnv(cfg.Environ, home, ""),
+			Home: home},
+		pid:  os.Getpid(),
+		pool: worker.NewPool(worker.PoolConfig{MaxConcurrent: cfg.Workers}),
+		jobs: make(map[string]*job),
+	}, nil
 }
 
-// cmpOr returns d, or def when d is not positive.
-func cmpOr(d, def time.Duration) time.Duration {
+// Validate returns the error of a Config whose Workers or HoldOnFailure
+// cannot be, as New returns it; the server checks its flags with it before
+// it opens the history.
+func (c Config) Validate() error {
+	switch {
+	case c.Workers < 1:
+		return fmt.Errorf("workers %d: want 1 or more", c.Workers)
+	case c.HoldOnFailure < 0:
+		return fmt.Errorf("hold on failure %s: want 0 or more",
+			c.HoldOnFailure)
+	}
+	return nil
+}
+
+// positiveOr returns d, or def when d is not above 0.
+func positiveOr(d, def time.Duration) time.Duration {
 	if d <= 0 {
 		return def
 	}
@@ -165,9 +176,9 @@ func (a *Agent) Name() string {
 // what the children of an agent that went away left, and claims runs
 // while fewer than Workers go.
 func (a *Agent) Start(ctx context.Context) error {
-	a.log.Info("agent: executing the queue", "workers", a.cfg.Workers,
+	a.cfg.Logger.Info("agent: executing the queue", "workers", a.cfg.Workers,
 		"hold_on_failure", a.cfg.HoldOnFailure.String())
-	return worker.NewLoop(a.log, worker.LoopConfig{
+	return worker.NewLoop(a.cfg.Logger, worker.LoopConfig{
 		Name:               "agent",
 		Interval:           a.cfg.Interval,
 		ImmediateFirstTick: true,
@@ -191,13 +202,13 @@ func (a *Agent) tick(ctx context.Context) error {
 	return err
 }
 
-// beat beats the heartbeat of the runs whose last beat is BeatEvery old.
-// A run that has ended without the agent, interrupted while the agent did
-// not beat, has its child stopped.
+// beat beats the heartbeat of the runs of the agent once BeatEvery has
+// passed since the last beat. A run that has ended without the agent,
+// interrupted while the agent did not beat, has its child stopped.
 func (a *Agent) beat(ctx context.Context) error {
 	var errs []error
 	for _, j := range a.due(time.Now()) {
-		ok, err := a.store.Beat(ctx, j.run.ID, a.pid)
+		ok, err := a.cfg.Store.Beat(ctx, j.run.ID, a.pid)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -209,23 +220,29 @@ func (a *Agent) beat(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// due returns the runs to beat at now, and marks them beaten.
+// due returns the runs to beat at now, all of them once BeatEvery has
+// passed since the last beat, and marks them beaten. The time is that of
+// the wall clock, as the heartbeats are: the monotonic clock stands still
+// while the machine sleeps, and after it wakes the runs would look stale
+// to whoever sweeps first while the agent saw no beat due.
 func (a *Agent) due(now time.Time) []*job {
+	now = now.Round(0) // the wall clock only
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var due []*job
+	if now.Sub(a.lastBeat) < a.cfg.BeatEvery && !now.Before(a.lastBeat) {
+		return nil
+	}
+	a.lastBeat = now
+	due := make([]*job, 0, len(a.jobs))
 	for _, j := range a.jobs {
-		if now.Sub(j.beaten) >= a.cfg.BeatEvery {
-			j.beaten = now
-			due = append(due, j)
-		}
+		due = append(due, j)
 	}
 	return due
 }
 
 // cancels stops the runs of the agent whose cancel is requested.
 func (a *Agent) cancels(ctx context.Context) error {
-	runs, err := a.store.Runs(ctx, history.RunFilter{
+	runs, err := a.cfg.Store.Runs(ctx, history.RunFilter{
 		Status: history.Running})
 	if err != nil {
 		return err
@@ -242,7 +259,7 @@ func (a *Agent) cancels(ctx context.Context) error {
 // the process groups recorded on its runs that are still theirs, then
 // marks those runs interrupted.
 func (a *Agent) reap(ctx context.Context) error {
-	runs, err := a.store.Orphans(ctx)
+	runs, err := a.cfg.Store.Orphans(ctx)
 	if err != nil || len(runs) == 0 {
 		return err
 	}
@@ -258,36 +275,42 @@ func (a *Agent) reap(ctx context.Context) error {
 			continue
 		}
 		if owned {
-			a.log.Info("agent: stopping the children of a run whose agent "+
-				"went away", "run", r.ID, "pgid", r.PGID)
+			a.cfg.Logger.Info("agent: stopping the children of a run whose "+
+				"agent went away", "run", r.ID, "pgid", r.PGID)
 			if err := signalGroup(r.PGID, syscall.SIGKILL); err != nil {
 				errs = append(errs, err)
 				continue
 			}
 		}
-		errs = append(errs, a.store.ClearGroup(ctx, r.ID))
+		errs = append(errs, a.cfg.Store.ClearGroup(ctx, r.ID))
 	}
-	_, err = a.store.InterruptStale(ctx)
+	_, err = a.cfg.Store.InterruptStale(ctx, a.Running()...)
 	return errors.Join(append(errs, err)...)
 }
 
 // claim claims queued runs while fewer than Workers go, each to a slot of
-// the pool.
+// the pool. The stands of the runs it still executes are not claimed,
+// though their runs may have ended: a failed run holds its stand only once
+// its child has exited.
 func (a *Agent) claim(ctx context.Context) error {
 	for a.count() < a.cfg.Workers && ctx.Err() == nil {
-		r, ok, err := a.store.Claim(ctx, a.pid)
+		r, ok, err := a.cfg.Store.Claim(ctx, a.pid, a.Running()...)
 		if err != nil || !ok {
 			return err
 		}
 		j := a.add(r)
-		a.log.Info("agent: run claimed", "run", r.ID, "project", r.Project,
-			"stand", r.Stand)
+		a.cfg.Logger.Info("agent: run claimed", "run", r.ID, "project",
+			r.Project, "stand", r.Stand)
 		// A slot is free: the job that left it is returning.
 		_, err = a.pool.Submit(context.WithoutCancel(ctx),
 			func(ctx context.Context) { a.execute(ctx, j) })
-		if err != nil { // the agent stops
+		if err != nil { // the agent stops: the run goes back to the queue
 			a.forget(j)
-			a.finish(ctx, r.ID, history.Interrupted, stoppedMsg)
+			if err := a.cfg.Store.Unclaim(context.WithoutCancel(ctx), r.ID,
+				a.pid); err != nil {
+				a.cfg.Logger.Error("agent: put a run back in the queue",
+					"run", r.ID, "err", err)
+			}
 			return nil
 		}
 	}
@@ -301,6 +324,19 @@ func (a *Agent) count() int {
 	return len(a.jobs)
 }
 
+// Running returns the ids of the runs the agent executes: they are alive
+// whatever their heartbeat, which a sweep of this process leaves them, and
+// their stands are busy.
+func (a *Agent) Running() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ids := make([]string, 0, len(a.jobs))
+	for id := range a.jobs {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 // job returns the run id the agent executes; nil for another run.
 func (a *Agent) job(id string) *job {
 	a.mu.Lock()
@@ -312,7 +348,7 @@ func (a *Agent) job(id string) *job {
 func (a *Agent) add(r history.Run) *job {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	j := &job{run: r, beaten: time.Now()}
+	j := &job{run: r}
 	a.jobs[r.ID] = j
 	return j
 }
@@ -326,8 +362,7 @@ func (a *Agent) forget(j *job) {
 
 // job is a run the agent executes.
 type job struct {
-	run    history.Run
-	beaten time.Time // the last heartbeat; under the lock of the Agent
+	run history.Run
 
 	mu    sync.Mutex
 	child *child // the child that runs now; nil between children
@@ -370,7 +405,7 @@ func (j *job) setChild(c *child, grace time.Duration) {
 func (a *Agent) execute(ctx context.Context, j *job) {
 	defer a.forget(j)
 	r := j.run
-	out, err := a.store.OpenLog(r.ID)
+	out, err := a.cfg.Store.OpenLog(r.ID)
 	if err != nil {
 		a.finish(ctx, r.ID, history.Aborted, err.Error())
 	} else {
@@ -419,7 +454,7 @@ func (a *Agent) needsUp(ctx context.Context, r history.Run) (bool, error) {
 		return false, fmt.Errorf("the manifest of %s names the stand %s "+
 			"now, not %s", r.Dir, env.ID(), r.Stand)
 	}
-	services, err := stand.LiveServices(ctx, a.driver, env)
+	services, err := stand.LiveServices(ctx, a.cfg.Driver, env)
 	if errors.Is(err, stand.ErrNotUp) {
 		return true, nil
 	}
@@ -459,9 +494,9 @@ func (a *Agent) step(ctx context.Context, j *job, out *os.File, name string,
 	if ctx.Err() != nil { // the run ended interrupted as the agent stops
 		return false
 	}
-	cur, err := a.store.Run(context.WithoutCancel(ctx), r.ID)
+	cur, err := a.cfg.Store.Run(context.WithoutCancel(ctx), r.ID)
 	if err != nil {
-		a.log.Error("agent: read a run", "run", r.ID, "err", err)
+		a.cfg.Logger.Error("agent: read a run", "run", r.ID, "err", err)
 		return false
 	}
 	switch {
@@ -490,7 +525,7 @@ func (a *Agent) runChild(ctx context.Context, j *job, out *os.File,
 	defer lockThread()()
 	r := j.run
 	note(out, "%s", joinArgs(args))
-	c, err := startChild(a.exe, args, childEnv(a.cfg.Environ, a.home, r.ID),
+	c, err := startChild(a.cfg.Exe, args, childEnv(a.cfg.Environ, a.home, r.ID),
 		out)
 	if err != nil {
 		return nil, err
@@ -498,12 +533,12 @@ func (a *Agent) runChild(ctx context.Context, j *job, out *os.File,
 	j.setChild(c, a.cfg.KillAfter)
 	defer j.setChild(nil, 0)
 	wctx := context.WithoutCancel(ctx)
-	ok, err := a.store.SetGroup(wctx, r.ID, a.pid, c.pgid())
+	ok, err := a.cfg.Store.SetGroup(wctx, r.ID, a.pid, c.pgid())
 	if err == nil && !ok {
 		err = a.checkInterrupted(wctx, j)
 	}
 	if err != nil {
-		a.log.Error("agent: record the process group of a child", "run",
+		a.cfg.Logger.Error("agent: record the process group of a child", "run",
 			r.ID, "err", err)
 	}
 	select {
@@ -513,8 +548,8 @@ func (a *Agent) runChild(ctx context.Context, j *job, out *os.File,
 		c.stop(min(a.cfg.KillAfter, stopGrace))
 		<-c.exited
 	}
-	if err := a.store.ClearGroup(wctx, r.ID); err != nil {
-		a.log.Error("agent: forget the process group of a child", "run",
+	if err := a.cfg.Store.ClearGroup(wctx, r.ID); err != nil {
+		a.cfg.Logger.Error("agent: forget the process group of a child", "run",
 			r.ID, "err", err)
 	}
 	note(out, "stend %s %s", name, exitText(c.state()))
@@ -537,13 +572,13 @@ func (a *Agent) abort(ctx context.Context, r history.Run, out io.Writer,
 // agent did not beat its heartbeat for StaleAfter, and the stand may go to
 // another run.
 func (a *Agent) checkInterrupted(ctx context.Context, j *job) error {
-	r, err := a.store.Run(ctx, j.run.ID)
+	r, err := a.cfg.Store.Run(ctx, j.run.ID)
 	if err != nil {
 		return err
 	}
 	if r.Status == history.Interrupted {
-		a.log.Warn("agent: a run of the agent is interrupted: its child "+
-			"is stopped", "run", r.ID, "err", r.Error)
+		a.cfg.Logger.Warn("agent: a run of the agent is interrupted: its "+
+			"child is stopped", "run", r.ID, "err", r.Error)
 		j.stop(a.cfg.KillAfter)
 	}
 	return nil
@@ -552,19 +587,19 @@ func (a *Agent) checkInterrupted(ctx context.Context, j *job) error {
 // ended logs how the run r ended, and holds its stand when it failed.
 func (a *Agent) ended(ctx context.Context, r history.Run) {
 	ctx = context.WithoutCancel(ctx)
-	end, err := a.store.Run(ctx, r.ID)
+	end, err := a.cfg.Store.Run(ctx, r.ID)
 	if err != nil {
-		a.log.Error("agent: the end of a run", "run", r.ID, "err", err)
+		a.cfg.Logger.Error("agent: the end of a run", "run", r.ID, "err", err)
 		return
 	}
-	a.log.Info("agent: run ended", "run", r.ID, "status", end.Status,
+	a.cfg.Logger.Info("agent: run ended", "run", r.ID, "status", end.Status,
 		"err", end.Error)
 	if end.Status != history.Failed || a.cfg.HoldOnFailure == 0 {
 		return
 	}
 	until := a.cfg.Now().Add(a.cfg.HoldOnFailure)
-	if err := a.store.Hold(ctx, r.Stand, until, r.ID); err != nil {
-		a.log.Error("agent: hold the stand of a failed run", "run", r.ID,
+	if err := a.cfg.Store.Hold(ctx, r.Stand, until, r.ID); err != nil {
+		a.cfg.Logger.Error("agent: hold the stand of a failed run", "run", r.ID,
 			"stand", r.Stand, "err", err)
 	}
 }
@@ -573,9 +608,9 @@ func (a *Agent) ended(ctx context.Context, r history.Run) {
 // writes also after ctx ended, as the agent stops.
 func (a *Agent) finish(ctx context.Context, id string,
 	status history.Status, msg string) {
-	_, err := a.store.FinishRun(context.WithoutCancel(ctx), id, status, msg)
+	_, err := a.cfg.Store.FinishRun(context.WithoutCancel(ctx), id, status, msg)
 	if err != nil {
-		a.log.Error("agent: end a run", "run", id, "err", err)
+		a.cfg.Logger.Error("agent: end a run", "run", id, "err", err)
 	}
 }
 

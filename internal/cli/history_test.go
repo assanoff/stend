@@ -159,8 +159,9 @@ func TestRerun(t *testing.T) {
 		})
 	}
 
-	if _, held, _ := b.s.Held(ctx, ordersStand, b.now); held {
-		t.Error("the hold of the failed run stays after its rerun")
+	if _, held, err := b.s.Held(ctx, ordersStand, b.now); err != nil ||
+		held {
+		t.Errorf("the hold of the failed run stays after its rerun: %v", err)
 	}
 	hold, held, err := b.s.Held(ctx, ordersB, b.now)
 	if err != nil || !held || hold.By != history.ByUser ||
@@ -247,29 +248,30 @@ func TestCancel(t *testing.T) {
 			status: history.Canceled, cancel: true},
 		{name: "unknown", id: "NOSUCHRUN", err: "no run NOSUCHRUN"},
 	}
+	// Steps, not subtests: each goes on from the state the one before left
+	// ("again" and "canceled" follow the first two).
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var out strings.Builder
-			cmd := &cancelCommand{}
-			cmd.Args.ID = tt.id
-			err := cmd.run(ctx, b.s, &out)
-			if tt.err == "" && err != nil ||
-				tt.err != "" && (err == nil || err.Error() != tt.err) {
-				t.Fatalf("err = %v, want %q", err, tt.err)
-			}
-			if out.String() != tt.out {
-				t.Errorf("output %q, want %q", out.String(), tt.out)
-			}
-			if tt.status == "" {
-				return
-			}
-			r, err := b.s.Run(ctx, strings.ToUpper(tt.id))
-			if err != nil || r.Status != tt.status ||
-				r.CancelRequested != tt.cancel {
-				t.Errorf("run %s: %s, cancel %t, %v; want %s, %t", r.ID,
-					r.Status, r.CancelRequested, err, tt.status, tt.cancel)
-			}
-		})
+		var out strings.Builder
+		cmd := &cancelCommand{}
+		cmd.Args.ID = tt.id
+		err := cmd.run(ctx, b.s, &out)
+		if tt.err == "" && err != nil ||
+			tt.err != "" && (err == nil || err.Error() != tt.err) {
+			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.err)
+			continue
+		}
+		if out.String() != tt.out {
+			t.Errorf("%s: output %q, want %q", tt.name, out.String(), tt.out)
+		}
+		if tt.status == "" {
+			continue
+		}
+		r, err := b.s.Run(ctx, strings.ToUpper(tt.id))
+		if err != nil || r.Status != tt.status ||
+			r.CancelRequested != tt.cancel {
+			t.Errorf("%s: run %s: %s, cancel %t, %v; want %s, %t", tt.name,
+				r.ID, r.Status, r.CancelRequested, err, tt.status, tt.cancel)
+		}
 	}
 }
 

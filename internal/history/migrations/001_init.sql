@@ -36,7 +36,9 @@ CREATE TABLE runs (
   finished_at   INTEGER,
   updated_at    INTEGER NOT NULL      -- every write, the live pages poll it
 );
+CREATE INDEX runs_created ON runs(created_at);             -- the newest runs
 CREATE INDEX runs_project ON runs(project_id, created_at);
+CREATE INDEX runs_stand   ON runs(stand, created_at);      -- the latest run of a stand
 CREATE INDEX runs_status  ON runs(status, created_at);
 CREATE INDEX runs_updated ON runs(updated_at);
 

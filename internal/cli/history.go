@@ -65,7 +65,7 @@ func (c *rerunCommand) run(ctx context.Context, s *history.Store, w,
 	if hold, held, err := s.Held(ctx, r.Stand, now); err == nil && held {
 		fmt.Fprintf(note, "[INFO] the stand %s is held until %s by %s: "+
 			"the run waits until then; stend env hold %s --release ends "+
-			"the hold\n", r.Stand, longTime(hold.Until, now), holder(hold.By),
+			"the hold\n", r.Stand, longTime(hold.Until, now), hold.Holder(),
 			r.Stand)
 	}
 	if !agentRuns(ctx, c.Addr) {
@@ -191,7 +191,7 @@ func (c *envHoldCmd) run(ctx context.Context, s *history.Store,
 		return nil
 	}
 	fmt.Fprintf(w, "%s is released: it was held until %s by %s\n", e.ID,
-		longTime(hold.Until, now), holder(hold.By))
+		longTime(hold.Until, now), hold.Holder())
 	return nil
 }
 

@@ -444,7 +444,7 @@ type runBed struct {
 	s   *Server
 	dir string // the directory of orders
 	// running runs in a terminal on the copy b, with results of a matrix
-	// suite and of a plain one, and no files yet.
+	// suite and of a plain one out of 10, and no files yet.
 	running history.Run
 	// passed ran in a terminal, with a report and a coverage report.
 	passed history.Run
@@ -508,7 +508,7 @@ func newRunBed(t *testing.T) *runBed {
 
 	b.failed = claim(must(s.store.Rerun(ctx, b.passed.ID,
 		history.TriggerUI, "v1.2.4")))
-	writeFile(t, filepath.Join(s.store.RunDir(b.failed.ID), logFile),
+	writeFile(t, filepath.Join(s.store.RunDir(b.failed.ID), history.LogFile),
 		"[AGENT] stend up\n<up> done\n")
 	if _, err := s.store.FinishRun(ctx, b.failed.ID, history.Failed,
 		""); err != nil {
@@ -575,6 +575,10 @@ func newRunBed(t *testing.T) *runBed {
 			t.Fatal(err)
 		}
 	}
+	if ok, err := s.store.SetTotal(ctx, b.running.ID, 10); err != nil ||
+		!ok {
+		t.Fatalf("SetTotal: %t, %v", ok, err)
+	}
 	b.running = reread(b.running)
 	return b
 }
@@ -637,7 +641,7 @@ func TestRunPage(t *testing.T) {
 		{name: "running in a terminal", run: b.running,
 			has: map[string][]string{
 				partStatus: {`run-status">running<`,
-					"<b>4</b> passed, <b>2</b> failed"},
+					"<b>4</b> passed, <b>2</b> failed of 10</span>"},
 				partActions: {`action="/runs/` + b.running.ID + `/rerun"`,
 					`<button type="button" class="btn btn-danger" disabled>`,
 					"It runs in a terminal: stop it with Ctrl-C in its " +

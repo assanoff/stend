@@ -98,9 +98,13 @@ func TestRunFiles(t *testing.T) {
 				a.header.Get("Content-Type"), tt.ctype)
 		}
 		if a.status == 200 &&
-			a.header.Get("X-Content-Type-Options") != "nosniff" {
-			t.Errorf("GET %s: X-Content-Type-Options %q", tt.path,
-				a.header.Get("X-Content-Type-Options"))
+			(a.header.Get("X-Content-Type-Options") != "nosniff" ||
+				a.header.Get("Content-Security-Policy") !=
+					"sandbox allow-scripts") {
+			t.Errorf("GET %s: X-Content-Type-Options %q, "+
+				"Content-Security-Policy %q; want nosniff and a sandbox",
+				tt.path, a.header.Get("X-Content-Type-Options"),
+				a.header.Get("Content-Security-Policy"))
 		}
 	}
 

@@ -54,7 +54,11 @@ const projectColumns = `id, name, dir, manifest, added_at, removed_at`
 
 // EnsureProject records the project name with its directory and whether it
 // has a manifest: it adds a new project, or updates the directory of a
-// known one and brings it back when `stend project rm` hid it.
+// known one and brings it back when `stend project rm` hid it. A project
+// with a manifest keeps its directory and manifest when it is recorded
+// without one: a project without a manifest is named after its directory,
+// which may be the name of a project with one (a copy of it elsewhere, or
+// the checkout itself with STEND_MANIFEST=0).
 func (s *Store) EnsureProject(ctx context.Context, name, dir string,
 	manifest bool) (Project, error) {
 	if name == "" || dir == "" {
@@ -64,7 +68,10 @@ func (s *Store) EnsureProject(ctx context.Context, name, dir string,
 	const q = `INSERT INTO projects (name, dir, manifest, added_at)
 VALUES (:name, :dir, :manifest, :now)
 ON CONFLICT (name) DO UPDATE SET
-  dir = excluded.dir, manifest = excluded.manifest, removed_at = NULL
+  dir = CASE WHEN excluded.manifest OR NOT projects.manifest
+    THEN excluded.dir ELSE projects.dir END,
+  manifest = excluded.manifest OR projects.manifest,
+  removed_at = NULL
 RETURNING ` + projectColumns
 	r, err := dbx.NamedQueryOne[projectRow](ctx, s.db, q, map[string]any{
 		"name": name, "dir": dir, "manifest": manifest,
@@ -250,23 +257,46 @@ WHERE id = :id AND held_until IS NOT NULL AND (:by = '' OR held_by = :by)`,
 	return released, err
 }
 
+// Env returns the environment id; one the history does not know is
+// ErrNotFound.
+func (s *Store) Env(ctx context.Context, id string) (Env, error) {
+	r, err := dbx.NamedQueryOne[envRow](ctx, s.db, `SELECT `+envColumns+`
+FROM envs WHERE id = :id`, map[string]any{"id": id})
+	if errors.Is(err, dbx.ErrDBNotFound) {
+		return Env{}, errorf(ErrNotFound, "no environment %s", id)
+	}
+	if err != nil {
+		return Env{}, err
+	}
+	return r.env(), nil
+}
+
+// Holds returns the holds of the environments, by id, as stored: they may
+// have ended.
+func (s *Store) Holds(ctx context.Context) (map[string]Hold, error) {
+	envs, err := s.Envs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	holds := make(map[string]Hold, len(envs))
+	for _, e := range envs {
+		holds[e.ID] = e.Hold
+	}
+	return holds, nil
+}
+
 // Held returns the hold of the environment id at now, and whether it holds
 // it; an environment the history does not know is not held.
 func (s *Store) Held(ctx context.Context, id string,
 	now time.Time) (Hold, bool, error) {
-	r, err := dbx.NamedQueryOne[envRow](ctx, s.db, `SELECT `+envColumns+`
-FROM envs WHERE id = :id`, map[string]any{"id": id})
-	if errors.Is(err, dbx.ErrDBNotFound) {
+	e, err := s.Env(ctx, id)
+	if errors.Is(err, ErrNotFound) {
 		return Hold{}, false, nil
 	}
-	if err != nil {
+	if err != nil || !e.Hold.Active(now) {
 		return Hold{}, false, err
 	}
-	h := r.env().Hold
-	if !h.Active(now) {
-		return Hold{}, false, nil
-	}
-	return h, true, nil
+	return e.Hold, true, nil
 }
 
 // envExists returns ErrNotFound when the history has no environment

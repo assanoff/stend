@@ -137,9 +137,6 @@ const (
 	partLog     = "log"
 )
 
-// logFile is the output of the agent's children in the files of a run.
-const logFile = "log.txt"
-
 // errStopping refuses a stream when the server stops.
 var errStopping = errors.New("stend server is stopping")
 
@@ -175,16 +172,20 @@ func (b batch) hasEnv(id string) bool {
 // hub polls the history while a stream listens and hands every batch to
 // every stream. A stream that falls behind is cut off, so a slow page
 // holds up neither the poller nor the other pages. The poller starts with
-// the first stream and stops with the last. As a worker.Runnable, the hub
-// ends the streams when the server stops: Stop comes before the HTTP
-// server's, whose graceful stop would otherwise wait on every open page.
+// the first stream and stops with the last. The server closes the hub
+// before the graceful stop of its HTTP server, which would otherwise wait
+// on every open page.
 type hub struct {
-	store  *history.Store
-	log    *slog.Logger
-	every  time.Duration // pollEvery
-	sweep  time.Duration // sweepEvery
-	states time.Duration // stateEvery
-	buffer int           // streamBuffer
+	store *history.Store
+	log   *slog.Logger
+	// interrupt marks the runs whose process went away interrupted.
+	interrupt func(context.Context) error
+	// read reads what was written since a cursor: Store.Changed.
+	read       func(context.Context, history.Cursor) (history.Changes, error)
+	every      time.Duration // pollEvery
+	sweepEvery time.Duration // sweepEvery
+	ping       time.Duration // streamPing
+	buffer     int           // streamBuffer
 
 	mu     sync.Mutex
 	subs   map[chan batch]struct{}
@@ -193,10 +194,13 @@ type hub struct {
 	polls  sync.WaitGroup // the pollers, the stopped ones that still end
 }
 
-// newHub returns a hub of the history store that logs to log.
-func newHub(store *history.Store, log *slog.Logger) *hub {
-	return &hub{store: store, log: log, every: pollEvery, sweep: sweepEvery,
-		states: stateEvery, buffer: streamBuffer,
+// newHub returns a hub of the history store that logs to log, and marks
+// the runs whose process went away interrupted with interrupt.
+func newHub(store *history.Store, log *slog.Logger,
+	interrupt func(context.Context) error) *hub {
+	return &hub{store: store, log: log, interrupt: interrupt,
+		read: store.Changed, every: pollEvery, sweepEvery: sweepEvery,
+		ping: streamPing, buffer: streamBuffer,
 		subs: map[chan batch]struct{}{}}
 }
 
@@ -260,27 +264,10 @@ func (h *hub) close() {
 	h.polls.Wait()
 }
 
-// Name names the hub among the runnables of the server.
-func (h *hub) Name() string {
-	return "events"
-}
-
-// Start waits for the server to stop.
-func (h *hub) Start(ctx context.Context) error {
-	<-ctx.Done()
-	return nil
-}
-
-// Stop ends the streams of the pages.
-func (h *hub) Stop(context.Context) error {
-	h.close()
-	return nil
-}
-
 // poll reads what was written from cur on, every h.every, until ctx ends,
-// and hands it out; every h.sweep it first marks the runs whose process
-// went away interrupted. An error is logged once until the next read that
-// goes well, and the poll goes on.
+// and hands it out; every h.sweepEvery it first marks the runs whose
+// process went away interrupted. An error is logged once until the next
+// read that goes well, and the poll goes on.
 func (h *hub) poll(ctx context.Context, cur history.Cursor) {
 	defer h.polls.Done()
 	tick := time.NewTicker(h.every)
@@ -296,13 +283,12 @@ func (h *hub) poll(ctx context.Context, cur history.Cursor) {
 			return
 		case <-tick.C:
 		}
-		if time.Since(swept) >= h.sweep {
+		if time.Since(swept) >= h.sweepEvery {
 			swept = time.Now()
-			_, err := h.store.InterruptStale(ctx)
 			h.logOnce(ctx, &sweepErr, "runs whose process went away "+
-				"cannot be marked interrupted", err)
+				"cannot be marked interrupted", h.interrupt(ctx))
 		}
-		ch, err := h.store.Changed(ctx, cur)
+		ch, err := h.read(ctx, cur)
 		h.logOnce(ctx, &readErr, "the history cannot be read", err)
 		if err != nil {
 			continue
@@ -425,7 +411,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	rc := sse.Start(w)
 	writeMessages(w, rc, msgs)
-	ping := time.NewTicker(streamPing)
+	ping := time.NewTicker(s.hub.ping)
 	defer ping.Stop()
 	for {
 		select {
@@ -585,11 +571,13 @@ func (st *runStream) logStart() ([]message, error) {
 		cut := bytes.IndexByte(buf, '\n') + 1
 		buf, from = buf[cut:], from+int64(cut)
 		lines = append(lines, fmt.Sprintf("[%d bytes of the log before "+
-			"these lines: /runs/%s/%s]", from, st.id, logFile))
+			"these lines: /runs/%s/%s]", from, st.id, history.LogFile))
 	}
 	end := bytes.LastIndexByte(buf, '\n') + 1
 	st.logAt = from + int64(end)
-	lines = append(lines, logLines(buf[:end])...)
+	if end > 0 { // no line yet: the log is empty, or holds part of one
+		lines = append(lines, logLines(buf[:end])...)
+	}
 	if len(lines) > 0 {
 		msgs = append(msgs, message{lines: lines})
 	}
@@ -639,7 +627,7 @@ func (s *Server) openLog(id string) *os.File {
 		return nil
 	}
 	defer root.Close()
-	f, err := root.Open(logFile)
+	f, err := root.Open(history.LogFile)
 	if err != nil {
 		return nil
 	}
@@ -678,9 +666,9 @@ type runsStream struct {
 	s      *Server
 	filter history.RunFilter
 	ids    []string                // the runs the page shows, in order
-	shown  map[string]history.Run  // the same, as shown
+	runs   map[string]history.Run  // the same, as last written
 	holds  map[string]history.Hold // the holds of the stands, by id
-	at     time.Time               // the time the rows were last drawn at
+	rows   map[string]string       // the rows of the runs the page shows
 }
 
 // start returns the whole list.
@@ -689,71 +677,50 @@ func (st *runsStream) start(ctx context.Context) ([]message, error) {
 	if err != nil {
 		return nil, err
 	}
-	envs, err := st.s.store.Envs(ctx)
-	if err != nil {
+	if st.holds, err = st.s.store.Holds(ctx); err != nil {
 		return nil, err
 	}
-	st.holds = make(map[string]history.Hold, len(envs))
-	for _, e := range envs {
-		st.holds[e.ID] = e.Hold
-	}
+	now := time.Now()
 	st.ids = make([]string, len(runs))
-	st.shown = make(map[string]history.Run, len(runs))
+	st.runs = make(map[string]history.Run, len(runs))
+	st.rows = make(map[string]string, len(runs))
 	for i, r := range runs {
-		st.ids[i], st.shown[r.ID] = r.ID, r
+		st.ids[i], st.runs[r.ID] = r.ID, r
+		st.rows[r.ID] = runRow(r, st.holds[r.Stand], now, true)
 	}
-	st.at = time.Now()
-	return []message{{markup: runsBody(runs, st.holds, st.at, true)}}, nil
+	return []message{{markup: runsBody(runs, st.holds, now, true)}}, nil
 }
 
-// update returns the rows of the list that b changes: its runs, and the
-// queued ones whose stand b holds or releases, or whose hold ended since
-// the rows were drawn. A run b brings into the filter, a new one, gives
-// the whole list again.
+// update returns the rows of the list that differ from those the page
+// shows: of the runs b writes, and of the queued ones whose stand b holds
+// or releases, or whose hold ended. A run b brings into the filter, a new
+// one, gives the whole list again.
 func (st *runsStream) update(ctx context.Context,
 	b batch) ([]message, error) {
-	now := time.Now()
-	stands := map[string]bool{}
-	for id, h := range st.holds {
-		if h.Active(st.at) && !h.Active(now) {
-			stands[id] = true
-		}
-	}
 	for _, e := range b.envs {
-		if !reflect.DeepEqual(st.holds[e.ID], e.Hold) {
-			st.holds[e.ID] = e.Hold
-			stands[e.ID] = true
-		}
+		st.holds[e.ID] = e.Hold
 	}
-	var rows []history.Run
-	changed := map[string]bool{}
 	for _, r := range b.runs {
-		if old, ok := st.shown[r.ID]; ok {
-			if reflect.DeepEqual(old, r) {
-				continue
-			}
-			st.shown[r.ID] = r
-			rows = append(rows, r)
-			changed[r.ID] = true
+		if _, ok := st.runs[r.ID]; ok {
+			st.runs[r.ID] = r
 			continue
 		}
 		if st.matches(r) {
 			return st.start(ctx)
 		}
 	}
+	now := time.Now()
+	var out strings.Builder
 	for _, id := range st.ids {
-		r := st.shown[id]
-		if r.Status == history.Queued && stands[r.Stand] && !changed[id] {
-			rows = append(rows, r)
+		r := st.runs[id]
+		if row := runRow(r, st.holds[r.Stand], now, true); row !=
+			st.rows[id] {
+			st.rows[id] = row
+			out.WriteString(row)
 		}
 	}
-	st.at = now
-	if len(rows) == 0 {
+	if out.Len() == 0 {
 		return nil, nil
-	}
-	var out strings.Builder
-	for _, r := range rows {
-		out.WriteString(runRow(r, st.holds[r.Stand], now, true))
 	}
 	return []message{{markup: out.String()}}, nil
 }
@@ -771,7 +738,6 @@ type envsStream struct {
 	s     *Server
 	views map[string]envView // the environments as last looked up, by id
 	rows  map[string]string  // the markup of their rows as the page shows
-	at    time.Time          // the time the rows were last drawn at
 	// looked is when the states of all the stands were last looked up.
 	looked time.Time
 }
@@ -789,20 +755,18 @@ func (st *envsStream) start(ctx context.Context) ([]message, error) {
 		st.views[v.env.ID] = v
 		st.rows[v.env.ID] = envRow(v, now, true)
 	}
-	st.at, st.looked = now, now
+	st.looked = now
 	return []message{{markup: envsBody(views, now, true)}}, nil
 }
 
-// update returns the rows that differ from those the page shows: of the
+// update returns the rows that differ from those the page shows. The
+// states of the stands are looked up again, which is what costs: of the
 // environments that b writes and of those whose latest run b changes into
-// another run or another status, with the states of their stands looked
-// up again; of those whose hold ended since the rows were drawn; and,
-// every stateEvery, of those whose stand changed its state, which stend up
-// and stend down in a terminal do without a write. An environment new to
-// the list gives the whole list again.
+// another run or another status, and, every stateEvery, of all, since
+// stend up and stend down in a terminal change them without a write. An
+// environment new to the list gives the whole list again.
 func (st *envsStream) update(ctx context.Context,
 	b batch) ([]message, error) {
-	now := time.Now()
 	lookup := map[string]bool{}
 	for _, e := range b.envs {
 		v, ok := st.views[e.ID]
@@ -815,33 +779,23 @@ func (st *envsStream) update(ctx context.Context,
 			lookup[e.ID] = true
 		}
 	}
-	stands := map[string]bool{}
 	for _, r := range b.runs {
-		if _, ok := st.views[r.Stand]; ok && !lookup[r.Stand] {
-			stands[r.Stand] = true
+		v, ok := st.views[r.Stand]
+		if !ok || lookup[r.Stand] {
+			continue
 		}
-	}
-	redraw := map[string]bool{}
-	for stand := range stands {
-		last, err := st.s.lastRun(ctx, stand)
+		last, err := st.s.lastRun(ctx, r.Stand)
 		if err != nil {
 			return nil, err
 		}
-		v := st.views[stand]
 		if last.ID != v.last.ID || last.Status != v.last.Status {
-			lookup[stand] = true
+			lookup[r.Stand] = true
 			continue
 		}
 		v.last = last
-		st.views[stand] = v
-		redraw[stand] = true
+		st.views[r.Stand] = v
 	}
-	for id, v := range st.views {
-		if v.env.Hold.Active(st.at) && !v.env.Hold.Active(now) {
-			redraw[id] = true
-		}
-	}
-	if time.Since(st.looked) >= st.s.hub.states {
+	if time.Since(st.looked) >= st.s.stateEvery {
 		for id := range st.views {
 			lookup[id] = true
 		}
@@ -857,17 +811,15 @@ func (st *envsStream) update(ctx context.Context,
 		}
 		for _, v := range views {
 			st.views[v.env.ID] = v
-			redraw[v.env.ID] = true
 		}
 		if len(lookup) == len(st.views) {
 			st.looked = time.Now()
 		}
 	}
-	st.at = now
+	now := time.Now()
 	var out strings.Builder
-	for _, id := range slices.Sorted(maps.Keys(redraw)) {
-		row := envRow(st.views[id], now, true)
-		if row != st.rows[id] {
+	for _, id := range slices.Sorted(maps.Keys(st.views)) {
+		if row := envRow(st.views[id], now, true); row != st.rows[id] {
 			st.rows[id] = row
 			out.WriteString(row)
 		}

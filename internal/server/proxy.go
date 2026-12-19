@@ -91,9 +91,9 @@ func standHost(id string) (host string, ok bool) {
 	return host, true
 }
 
-// proxy serves the UIs of the stands at their hosts. It is a runnable of
-// the server: when the server stops, the requests it proxies end, so that
-// an open page of a stand does not hold the graceful stop.
+// proxy serves the UIs of the stands at their hosts. The server closes it
+// before the graceful stop of its HTTP server: the requests it proxies
+// end, so that an open page of a stand does not hold the stop.
 type proxy struct {
 	srv       *Server
 	log       *slog.Logger
@@ -131,23 +131,6 @@ func newProxy(srv *Server) *proxy {
 		stop:      stop,
 		targets:   map[string]*target{},
 	}
-}
-
-// Name names the proxy among the runnables of the server.
-func (p *proxy) Name() string {
-	return "proxy"
-}
-
-// Start waits for the server to stop.
-func (p *proxy) Start(ctx context.Context) error {
-	<-ctx.Done()
-	return nil
-}
-
-// Stop ends the requests the proxy serves.
-func (p *proxy) Stop(context.Context) error {
-	p.close()
-	return nil
 }
 
 // close ends the requests the proxy serves, and those to come, and closes
@@ -247,7 +230,7 @@ func (p *proxy) find(id string, t *target) {
 	defer close(t.found)
 	ctx, cancel := context.WithTimeout(p.ctx, stateTimeout)
 	defer cancel()
-	t.env, t.err = p.srv.findEnv(ctx, id)
+	t.env, t.err = p.srv.store.Env(ctx, id)
 	if t.err == nil {
 		t.url, t.err = p.srv.sidecar(ctx, t.env)
 	}
@@ -373,7 +356,7 @@ func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string,
 		d.Hold = &standPageHold{
 			ISO:     hold.Until.UTC().Format(time.RFC3339),
 			At:      clock(hold.Until),
-			By:      holder(hold.By),
+			By:      hold.Holder(),
 			Release: "stend env hold " + id + " --release",
 		}
 	}
@@ -483,7 +466,7 @@ func (s *Server) openEnv(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no stand "+id+" in the history", http.StatusNotFound)
 		return
 	}
-	if _, err := s.findEnv(r.Context(), id); err != nil {
+	if _, err := s.store.Env(r.Context(), id); err != nil {
 		if errors.Is(err, history.ErrNotFound) {
 			http.Error(w, "no stand "+id+" in the history",
 				http.StatusNotFound)

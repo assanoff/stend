@@ -363,52 +363,36 @@ func TestRunsList_Width(t *testing.T) {
 }
 
 // TestPrintTable: the columns are as wide as their widest cell, a short
-// row runs on over the columns after it, and the column to fit is cut
-// down to its head.
+// row runs on over the columns after it, and the column PROJECT is cut
+// down to its head when a line would be wider than listWidth.
 func TestPrintTable(t *testing.T) {
-	rows := [][]string{
+	var out bytes.Buffer
+	printTable(&out, [][]string{
 		{"A", "BB", "C"},
 		{"aaaa", "b", "c"},
 		{"a", "a long last cell"},
+	})
+	want := "A     BB  C\naaaa  b   c\na     a long last cell\n"
+	if out.String() != want {
+		t.Errorf("table:\n%s\nwant:\n%s", out.String(), want)
 	}
-	for _, tt := range []struct {
-		width int
-		want  string
-	}{
-		{80, "A     BB  C\naaaa  b   c\na     a long last cell\n"},
-		{20, "A     BB  C\naaaa  b   c\na     a long last cell\n"},
-		{10, "A     BB  C\naaaa  b   c\na     a long last cell\n"},
-	} {
-		var out bytes.Buffer
-		printTable(&out, rows, 1, tt.width)
-		if out.String() != tt.want {
-			t.Errorf("width %d:\n%s\nwant:\n%s", tt.width, out.String(),
-				tt.want)
-		}
-	}
-	var out bytes.Buffer
-	printTable(&out, [][]string{{"ID", "NAME", "X"}, {"1", "a-long-name",
-		"y"}}, 1, 12)
-	if want := "ID  NAME   X\n1   a-lo…  y\n"; out.String() != want {
+
+	out.Reset()
+	printTable(&out, [][]string{{"ID", "NAME", "X"},
+		{"1", strings.Repeat("n", 100), "y"}})
+	// 2+2 for ID, 73+2 for NAME and 1 for X: 80
+	want = "ID  NAME" + strings.Repeat(" ", 71) + "X\n" +
+		"1   " + strings.Repeat("n", 72) + "…  y\n"
+	if out.String() != want {
 		t.Errorf("cut:\n%s\nwant:\n%s", out.String(), want)
 	}
-}
+	wantWithin(t, out.String(), listWidth)
 
-// TestDuration: durations as runs list and show print them.
-func TestDuration(t *testing.T) {
-	for d, want := range map[time.Duration]string{
-		0:                                     "0s",
-		-time.Second:                          "0s",
-		400 * time.Millisecond:                "0s",
-		59*time.Second + 600*time.Millisecond: "1m00s",
-		65 * time.Second:                      "1m05s",
-		59*time.Minute + 59*time.Second:       "59m59s",
-		time.Hour + 2*time.Minute + 3*time.Second: "1h02m",
-		50 * time.Hour: "50h00m",
-	} {
-		if got := duration(d); got != want {
-			t.Errorf("duration(%v) = %s, want %s", d, got, want)
-		}
+	out.Reset()
+	printTable(&out, [][]string{{"ID", "NAME", "X"},
+		{strings.Repeat("i", 90), "name", "y"}})
+	if want := "NAME"; !strings.Contains(out.String(), "  "+want+"  ") {
+		t.Errorf("the head is cut:\n%s", out.String())
 	}
 }
 

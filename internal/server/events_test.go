@@ -3,12 +3,15 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,10 +67,13 @@ func newHubBed(t *testing.T) *hubBed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHub(store, quiet)
+	h := newHub(store, quiet, func(ctx context.Context) error {
+		_, err := store.InterruptStale(ctx)
+		return err
+	})
 	// A test reads between its writes: a large buffer keeps its stream
 	// from being cut off meanwhile.
-	h.every, h.sweep, h.buffer = time.Millisecond, time.Hour, 10000
+	h.every, h.sweepEvery, h.buffer = time.Millisecond, time.Hour, 10000
 	t.Cleanup(h.close)
 	return &hubBed{t: t, h: h, store: store, clock: clock, orders: orders}
 }
@@ -354,7 +360,7 @@ func TestHub_Close(t *testing.T) {
 // interrupted, and the change comes out.
 func TestHub_Sweep(t *testing.T) {
 	b := newHubBed(t)
-	b.h.sweep = 0
+	b.h.sweepEvery = 0
 	ch := b.subscribe()
 	r := b.cli()
 	if got := next(t, ch); got.runs[0].Status != history.Running {
@@ -364,6 +370,109 @@ func TestHub_Sweep(t *testing.T) {
 	got := next(t, ch)
 	if got.runs[0].ID != r.ID || got.runs[0].Status != history.Interrupted {
 		t.Errorf("the stale run: %+v", got.runs[0])
+	}
+}
+
+// syncBuffer is a buffer that a logger and a test use at once.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// TestHub_ReadErrors: while the history cannot be read, the error is
+// logged once and the streams get nothing; once it can, the poll goes on
+// from where it was, and the writes made meanwhile come out.
+func TestHub_ReadErrors(t *testing.T) {
+	b := newHubBed(t)
+	var logs syncBuffer
+	b.h.log = slog.New(slog.NewTextHandler(&logs, nil))
+	var failing atomic.Bool
+	read := b.h.read
+	b.h.read = func(ctx context.Context,
+		cur history.Cursor) (history.Changes, error) {
+		if failing.Load() {
+			return history.Changes{}, errors.New("disk I/O error")
+		}
+		return read(ctx, cur)
+	}
+	ch := b.subscribe()
+	first := b.cli()
+	if got := next(t, ch); got.runs[0].ID != first.ID {
+		t.Fatalf("the first run: %+v", got)
+	}
+
+	failing.Store(true)
+	time.Sleep(5 * time.Millisecond) // a poll that already read goes on
+	for len(ch) > 0 {
+		<-ch
+	}
+	b.clock.move(time.Second)
+	meanwhile := b.cli()
+	select {
+	case got := <-ch:
+		t.Errorf("a batch while the reads fail: %+v", got)
+	case <-time.After(50 * time.Millisecond): // 50 polls
+	}
+	failing.Store(false)
+	got := next(t, ch)
+	if len(got.runs) != 1 || got.runs[0].ID != meanwhile.ID {
+		t.Errorf("after the errors: %+v, want the run %s", got, meanwhile.ID)
+	}
+	n := strings.Count(logs.String(), "the history cannot be read")
+	if n != 1 {
+		t.Errorf("logged %d times, want once:\n%s", n, logs.String())
+	}
+}
+
+// TestEvents_Ping: an idle stream sends a comment now and then, so that a
+// connection that went away is noticed.
+func TestEvents_Ping(t *testing.T) {
+	s := newServer(t, Config{Driver: &fakeDriver{}})
+	s.hub.ping = 10 * time.Millisecond
+	start(t, s)
+	req, err := http.NewRequestWithContext(t.Context(), "GET",
+		"http://"+s.Addr().String()+"/events?page=runs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	lines := make(chan string, 100)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	timeout := time.After(wait)
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatal("the stream ended")
+			}
+			if line == ": ping" {
+				return
+			}
+		case <-timeout:
+			t.Fatal("no ping")
+		}
 	}
 }
 
@@ -502,7 +611,7 @@ func TestEvents_Run(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := filepath.Join(s.store.RunDir(r.ID), logFile)
+	log := filepath.Join(s.store.RunDir(r.ID), history.LogFile)
 	writeFile(t, log, "up <app>\r\nstarted\nhalf a li")
 
 	e := openEvents(t, s, "?run="+r.ID)
@@ -868,7 +977,7 @@ func TestEvents_EnvStates(t *testing.T) {
 	drv.errs = map[string]error{}
 	s := newServer(t, Config{Driver: drv})
 	s.hub.every = 2 * time.Millisecond
-	s.hub.states = 50 * time.Millisecond
+	s.stateEvery = 50 * time.Millisecond
 	start(t, s)
 	ctx := t.Context()
 	dir := newProject(t, "orders")
@@ -906,7 +1015,7 @@ func TestEvents_EnvStates(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	n := drv.count("stend-orders_b") - before
-	most := int(time.Since(began)/s.hub.states) + 1
+	most := int(time.Since(began)/s.stateEvery) + 1
 	if n < 1 || n > most {
 		t.Errorf("%d rounds of lookups in %s, want 1 to %d", n,
 			time.Since(began), most)
@@ -980,7 +1089,14 @@ func TestRunStream_Log(t *testing.T) {
 		t.Fatalf("no log yet: %+v, %v", msgs, err)
 	}
 
-	log := filepath.Join(s.store.RunDir(id), logFile)
+	log := filepath.Join(s.store.RunDir(id), history.LogFile)
+	for _, text := range []string{"", "half a line"} {
+		writeFile(t, log, text)
+		msgs, err := st.logStart()
+		if err != nil || len(msgs) != 1 || msgs[0].part != partLog {
+			t.Errorf("a log of %q: %+v, %v; want no line", text, msgs, err)
+		}
+	}
 	line := strings.Repeat("x", 99) + "\n" // 100 bytes
 	writeFile(t, log, strings.Repeat(line, logMax/100+10))
 	msgs, err = st.logStart()

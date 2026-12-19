@@ -15,16 +15,30 @@ import (
 // stand, stay as they are: the stands and the projects that run it set them
 // (testdata/golden/serve-options.txt).
 func TestServeOptions(t *testing.T) {
+	golden.Check(t, "serve-options", commandOptions(t, "serve"))
+}
+
+// The flags, environment variables and defaults of stend server are those
+// the reference (cmd/stend/doc.go) and docs/API.md give
+// (testdata/golden/server-options.txt).
+func TestServerOptions(t *testing.T) {
+	golden.Check(t, "server-options", commandOptions(t, "server"))
+}
+
+// commandOptions returns a line for each option of the command name and of
+// the options of stend before it.
+func commandOptions(t *testing.T, name string) []byte {
+	t.Helper()
 	p := skconfig.NewParser(&Opts{})
-	serve := p.Find("serve")
-	if serve == nil {
-		t.Fatal("no command serve")
+	cmd := p.Find(name)
+	if cmd == nil {
+		t.Fatalf("no command %s", name)
 	}
 	var b strings.Builder
-	for _, g := range append([]*flags.Group{p.Group}, serve.Group) {
+	for _, g := range append([]*flags.Group{p.Group}, cmd.Group) {
 		writeOptions(&b, g)
 	}
-	golden.Check(t, "serve-options", []byte(b.String()))
+	return []byte(b.String())
 }
 
 // writeOptions writes a line for each option of g and of its groups: its

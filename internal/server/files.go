@@ -31,6 +31,10 @@ func (s *Server) runLog(w http.ResponseWriter, r *http.Request) {
 // {id}, opened as an os.Root, so that neither .. nor a symbolic link leads
 // out of it. The browser takes each file for the type it is served as
 // (nosniff): a report page cannot pass for a script, nor a log for a page.
+// A page of a run is a sandbox of an origin of its own: without a manifest
+// the report is a copy of the report/ of the project, which may hold any
+// page, and a page of the server's origin could change the history. Its
+// scripts run, as the report and the coverage report need them.
 func (s *Server) runFiles(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	root, err := s.store.OpenRunDir(id)
@@ -44,6 +48,7 @@ func (s *Server) runFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
 	http.StripPrefix("/runs/"+id,
 		http.FileServerFS(runFS{root.FS()})).ServeHTTP(w, r)
 }
@@ -65,7 +70,7 @@ func (s *Server) keptFiles(id string) keptFiles {
 	return keptFiles{
 		report:   has("report/index.html"),
 		coverage: has("coverage/index.html"),
-		log:      has(logFile),
+		log:      has(history.LogFile),
 	}
 }
 

@@ -45,7 +45,8 @@ func names(ps []Project) string {
 
 // TestEnsureProject: a new project is added at the time of the clock; a
 // known one keeps its id and time and takes the new directory and
-// manifest.
+// manifest, but a project with a manifest keeps them against a record
+// without one: a directory of the same name, or STEND_MANIFEST=0.
 func TestEnsureProject(t *testing.T) {
 	ctx := t.Context()
 	clock := newTestClock()
@@ -62,13 +63,36 @@ func TestEnsureProject(t *testing.T) {
 	}
 
 	clock.move(time.Hour)
-	p, err = s.EnsureProject(ctx, "orders", "/wt/orders", false)
+	p, err = s.EnsureProject(ctx, "orders", "/wt/orders", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want.Dir, want.Manifest = "/wt/orders", false
+	want.Dir = "/wt/orders"
 	if p != want {
 		t.Errorf("known project %+v, want %+v", p, want)
+	}
+	for _, dir := range []string{"/tmp/orders", "/wt/orders"} {
+		p, err = s.EnsureProject(ctx, "orders", dir, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p != want {
+			t.Errorf("%s without a manifest: %+v, want %+v", dir, p, want)
+		}
+	}
+
+	if _, err := s.EnsureProject(ctx, "notes", "/a/notes", false); err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.EnsureProject(ctx, "notes", "/b/notes", false)
+	if err != nil || p.Dir != "/b/notes" || p.Manifest {
+		t.Errorf("a project without a manifest: %+v, %v; want /b/notes", p,
+			err)
+	}
+	p, err = s.EnsureProject(ctx, "notes", "/a/notes", true)
+	if err != nil || p.Dir != "/a/notes" || !p.Manifest {
+		t.Errorf("a project that got a manifest: %+v, %v; want /a/notes "+
+			"with it", p, err)
 	}
 
 	for _, args := range [][2]string{{"", "/src"}, {"x", ""}} {
@@ -383,6 +407,37 @@ func TestHold_Errors(t *testing.T) {
 		err := s.Hold(ctx, "stend-orders", tt.until, tt.by)
 		if !errors.Is(err, ErrInvalid) {
 			t.Errorf("Hold until %s by %q: %v", tt.until, tt.by, err)
+		}
+	}
+}
+
+// TestEnv: an environment by its id, the holds of all, and who holds one.
+func TestEnv(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	until := f.clock.now().Add(time.Hour)
+	if err := f.s.Hold(ctx, standB, until, ByUser); err != nil {
+		t.Fatal(err)
+	}
+	e, err := f.s.Env(ctx, standB)
+	if err != nil || e.ID != standB || e.Name != "b" ||
+		e.Dir != "/src/orders" || !e.Hold.Until.Equal(until) {
+		t.Errorf("Env(%s): %+v, %v", standB, e, err)
+	}
+	_, err = f.s.Env(ctx, "stend-nope")
+	if !errors.Is(err, ErrNotFound) ||
+		err.Error() != "no environment stend-nope" {
+		t.Errorf("Env of an unknown one: %v", err)
+	}
+	holds, err := f.s.Holds(ctx)
+	if err != nil || len(holds) != 2 || !holds[standA].Until.IsZero() ||
+		!holds[standB].Until.Equal(until) {
+		t.Errorf("Holds: %+v, %v", holds, err)
+	}
+	for by, want := range map[string]string{ByUser: "a person",
+		"ABCDEFGHIJKLMNOP": "the failed run ABCDEFGHIJKLMNOP"} {
+		if got := (Hold{By: by}).Holder(); got != want {
+			t.Errorf("Holder of %s = %q, want %q", by, got, want)
 		}
 	}
 }

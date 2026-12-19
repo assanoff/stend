@@ -4,11 +4,13 @@
 //
 // A request goes by its Host before anything else. <project>.localhost and
 // <name>.<project>.localhost go to the proxy of the UI of that stand;
-// localhost, 127.0.0.1 and [::1] go to the routes of the server; any other
-// host is refused with 421, since only a page of another site, whose name
-// was made to resolve to this machine, asks for it (DNS rebinding). The
-// routes refuse a request that changes something when a page of another
-// site makes it (http.CrossOriginProtection).
+// localhost and the loopback addresses, as 127.0.0.1 and [::1], go to the
+// routes of the server; any other host is refused with 421, since only a
+// page of another site, whose name was made to resolve to this machine,
+// asks for it (DNS rebinding). Both the routes and the proxy refuse a
+// request that changes something when a page of another origin makes it
+// (http.CrossOriginProtection): the UIs of the stands sit at addresses a
+// page can guess, and their sidecars check no origin of their own.
 package server
 
 import (
@@ -45,7 +47,8 @@ const shutdownTimeout = 10 * time.Second
 // Config is what a Server is made of.
 type Config struct {
 	// Addr is the address to listen on, host:port. The host must be a
-	// loopback one: 127.0.0.1, [::1] or localhost.
+	// loopback one: localhost or a loopback address, as 127.0.0.1 and
+	// [::1].
 	Addr string
 	// Home is stend's home directory, where the history is.
 	Home string
@@ -61,9 +64,6 @@ type Config struct {
 	// HoldOnFailure is how long a failed run of the agent holds its stand;
 	// 0 holds none.
 	HoldOnFailure time.Duration
-	// Exe is the stend binary the agent runs as its children; "" is this
-	// program.
-	Exe string
 	// Environ is the environment stend started with: the agent's children
 	// get it, and the manifests of the stands are expanded from it. Nil is
 	// the environment of this process.
@@ -88,6 +88,12 @@ type Server struct {
 	proxy   *proxy       // the UIs of the stands
 	ln      net.Listener
 	handler http.Handler
+	// lookups bounds the lookups of the states of the stands at once: each
+	// runs docker compose.
+	lookups chan struct{}
+	// stateEvery is how often the stream of the environments page looks up
+	// the states of its stands again (the constant stateEvery).
+	stateEvery time.Duration
 
 	closeOnce sync.Once
 	closeErr  error
@@ -107,18 +113,22 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Retention < 0 {
 		return nil, fmt.Errorf("retention %s: want 0 or more", cfg.Retention)
 	}
-	if cfg.Agent && cfg.Workers < 1 {
-		return nil, fmt.Errorf("workers %d: want 1 or more", cfg.Workers)
+	acfg := agent.Config{
+		Environ:       cfg.Environ,
+		Workers:       cfg.Workers,
+		HoldOnFailure: cfg.HoldOnFailure,
 	}
-	if cfg.Agent && cfg.HoldOnFailure < 0 {
-		return nil, fmt.Errorf("hold on failure %s: want 0 or more",
-			cfg.HoldOnFailure)
+	if cfg.Agent {
+		// Before the history is opened, as the other flags.
+		if err := acfg.Validate(); err != nil {
+			return nil, err
+		}
 	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
 	}
-	ln, err := net.Listen("tcp", cfg.Addr)
+	ln, err := listen(cfg.Addr)
 	if err != nil {
 		return nil, err
 	}
@@ -136,20 +146,16 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		store:  store,
 		driver: driver,
 		stands: stand.Loader{Environ: cfg.Environ, Home: cfg.Home},
-		hub:    newHub(store, log),
 		ln:     ln,
+
+		lookups:    make(chan struct{}, maxLookups),
+		stateEvery: stateEvery,
 	}
+	s.hub = newHub(store, log, s.sweep)
 	s.proxy = newProxy(s)
 	if cfg.Agent {
-		s.agent, err = agent.New(agent.Config{
-			Store:         store,
-			Exe:           cfg.Exe,
-			Environ:       cfg.Environ,
-			Driver:        driver,
-			Workers:       cfg.Workers,
-			HoldOnFailure: cfg.HoldOnFailure,
-			Logger:        log,
-		})
+		acfg.Store, acfg.Driver, acfg.Logger = store, driver, log
+		s.agent, err = agent.New(acfg)
 		if err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
@@ -184,6 +190,22 @@ func checkAddr(addr string) error {
 		"127.0.0.1, [::1] or localhost", addr)
 }
 
+// listen listens on addr, a loopback address as checkAddr accepts it; a
+// name that resolves to an address that is not a loopback one, as
+// localhost made to in a hosts file, is refused.
+func listen(addr string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if a, ok := ln.Addr().(*net.TCPAddr); !ok || !a.IP.IsLoopback() {
+		return nil, errors.Join(fmt.Errorf("listen on %s: it resolves to "+
+			"%s, not a loopback address: stend server has no "+
+			"authentication until phase 5", addr, ln.Addr()), ln.Close())
+	}
+	return ln, nil
+}
+
 // Addr returns the address the server listens on.
 func (s *Server) Addr() net.Addr {
 	return s.ln.Addr()
@@ -197,9 +219,9 @@ func (s *Server) Handler() http.Handler {
 
 // Run serves until a signal (SIGINT, SIGTERM) or the end of ctx, along
 // with the removal of the files of old runs and the agent, then stops
-// gracefully and closes the server. The live events of the pages and the
-// requests to the stands end first, so the graceful stop waits on no open
-// page; the agent then stops its runs.
+// gracefully and closes the server. The agent stops its runs first; the
+// live events of the pages and the requests to the stands then end before
+// the graceful stop of the HTTP server, which waits on no open page.
 func (s *Server) Run(ctx context.Context) error {
 	cl := closer.New()
 	cl.AddNamed("server", s.Close)
@@ -209,17 +231,19 @@ func (s *Server) Run(ctx context.Context) error {
 		Logger:          s.log,
 		ShutdownTimeout: shutdownTimeout,
 	}, s.handler)
-	runnables := []worker.Runnable{listening{Server: srv, ln: s.ln}}
+	runnables := []worker.Runnable{listening{Server: srv, ln: s.ln,
+		before: func() {
+			s.hub.close()
+			s.proxy.close()
+		}}}
 	if s.cfg.Retention > 0 {
 		r := retention{store: s.store, keep: s.cfg.Retention, now: time.Now,
 			log: s.log}
 		runnables = append(runnables, r.loop())
 	}
 	if s.agent != nil {
-		runnables = append(runnables, s.agent)
+		runnables = append(runnables, s.agent) // last: it stops first
 	}
-	// Last, so that they stop first.
-	runnables = append(runnables, s.proxy, s.hub)
 	s.log.Info("stend server listening", "url", "http://"+s.Addr().String(),
 		"home", s.cfg.Home, "agent", s.cfg.Agent)
 	return app.Run(ctx, app.RunConfig{
@@ -249,11 +273,21 @@ func (s *Server) Close() error {
 type listening struct {
 	*httpserver.Server
 	ln net.Listener
+	// before ends what would hold the graceful stop: the live events of
+	// the pages and the requests to the stands.
+	before func()
 }
 
 // Start serves on the listener until Stop.
 func (l listening) Start(context.Context) error {
 	return l.Serve(l.ln)
+}
+
+// Stop ends what would hold the graceful stop, then stops the HTTP server
+// gracefully.
+func (l listening) Stop(ctx context.Context) error {
+	l.before()
+	return l.Server.Stop(ctx)
 }
 
 // routes returns the routes of the server itself.
@@ -288,33 +322,53 @@ func noCache(h http.Handler) http.Handler {
 }
 
 // dispatch sends a request by its Host: the hosts of the server to routes,
-// which refuse the changes a page of another site asks for, the hosts of
-// the stands, <project>.localhost and <name>.<project>.localhost, to
-// proxy, and any other host away with 421.
+// the hosts of the stands, <project>.localhost and
+// <name>.<project>.localhost, to proxy, and any other host away with 421.
+// Both refuse the changes a page of another origin asks for.
 func dispatch(routes, proxy http.Handler) http.Handler {
-	cop := http.NewCrossOriginProtection()
-	cop.SetDenyHandler(http.HandlerFunc(crossOrigin))
-	routes = cop.Handler(routes)
+	routes = sameOrigin(routes, "a page of another origin cannot change "+
+		"the history of stend server")
+	proxy = sameOrigin(proxy, "a page of another origin cannot change "+
+		"what the UI of a stand serves")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch h := hostname(r.Host); {
-		case h == "localhost" || h == "127.0.0.1" || h == "::1":
+		case isServerHost(h):
 			routes.ServeHTTP(w, r)
 		case strings.HasSuffix(h, ".localhost"):
 			proxy.ServeHTTP(w, r)
 		default:
 			writeError(w, r, http.StatusMisdirectedRequest, fmt.Sprintf(
-				"unknown host %q: stend server answers at localhost, "+
-					"127.0.0.1 and [::1], and the UI of a stand at "+
-					"<project>.localhost", r.Host))
+				"unknown host %q: stend server answers at localhost and "+
+					"its loopback addresses, as 127.0.0.1 and [::1], and the "+
+					"UI of a stand at <project>.localhost", r.Host))
 		}
 	})
 }
 
-// crossOrigin refuses a request that changes something, which a page of
-// another site made.
-func crossOrigin(w http.ResponseWriter, r *http.Request) {
-	writeError(w, r, http.StatusForbidden, "a page of another site cannot "+
-		"change the history of stend server")
+// isServerHost tells whether h, a host name as hostname returns it, is one
+// of the server: localhost or a loopback address. A page of another site
+// cannot make a browser send an address as the Host: DNS rebinding gives a
+// name.
+func isServerHost(h string) bool {
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// sameOrigin returns h, which refuses a request that changes something
+// (any method but GET, HEAD and OPTIONS) when a page of another origin
+// makes it, as its Sec-Fetch-Site or Origin header shows, with 403 and
+// msg. A request of the same origin, one a person types and one without
+// those headers, as curl and hurl send, pass.
+func sameOrigin(h http.Handler, msg string) http.Handler {
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			writeError(w, r, http.StatusForbidden, msg)
+		}))
+	return cop.Handler(h)
 }
 
 // hostname returns the name of the host of a request, as host names

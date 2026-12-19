@@ -8,7 +8,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -109,7 +108,7 @@ func (s *Server) addProjectForm(r *http.Request) (history.Project, error) {
 func (s *Server) fillProjects(w http.ResponseWriter, r *http.Request,
 	v *ui.ProjectsView) bool {
 	ctx := r.Context()
-	if _, err := s.store.InterruptStale(ctx); err != nil {
+	if err := s.sweep(ctx); err != nil {
 		s.failPage(w, r, err)
 		return false
 	}
@@ -118,7 +117,7 @@ func (s *Server) fillProjects(w http.ResponseWriter, r *http.Request,
 		s.failPage(w, r, err)
 		return false
 	}
-	holds, err := s.holds(ctx)
+	holds, err := s.store.Holds(ctx)
 	if err != nil {
 		s.failPage(w, r, err)
 		return false
@@ -158,20 +157,6 @@ func lastRun(r history.Run, hold history.Hold, now time.Time) ui.LastRun {
 	}
 }
 
-// holds returns the holds of the stands of the history, by id.
-func (s *Server) holds(ctx context.Context) (map[string]history.Hold,
-	error) {
-	envs, err := s.store.Envs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	holds := make(map[string]history.Hold, len(envs))
-	for _, e := range envs {
-		holds[e.ID] = e.Hold
-	}
-	return holds, nil
-}
-
 // runsPage answers the runs page of the filter of ?project=, ?status= and
 // ?limit=, as GET /api/runs takes them; a filter that is not valid is a
 // page that says why (400).
@@ -200,7 +185,7 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusBadRequest, ui.RunsPage(v))
 		return
 	}
-	if _, err := s.store.InterruptStale(ctx); err != nil {
+	if err := s.sweep(ctx); err != nil {
 		s.failPage(w, r, err)
 		return
 	}
@@ -209,7 +194,7 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 		s.failPage(w, r, err)
 		return
 	}
-	holds, err := s.holds(ctx)
+	holds, err := s.store.Holds(ctx)
 	if err != nil {
 		s.failPage(w, r, err)
 		return
@@ -303,7 +288,7 @@ func (s *Server) showRun(w http.ResponseWriter, r *http.Request,
 	status int, msg string) {
 	ctx := r.Context()
 	id := r.PathValue("id")
-	if _, err := s.store.InterruptStale(ctx); err != nil {
+	if err := s.sweep(ctx); err != nil {
 		s.failPage(w, r, err)
 		return
 	}
@@ -420,7 +405,7 @@ func (s *Server) releasePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) showEnvs(w http.ResponseWriter, r *http.Request,
 	status int, msg string) {
 	ctx := r.Context()
-	if _, err := s.store.InterruptStale(ctx); err != nil {
+	if err := s.sweep(ctx); err != nil {
 		s.failPage(w, r, err)
 		return
 	}

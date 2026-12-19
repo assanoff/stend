@@ -190,7 +190,7 @@ func (s *stands) release(ctx context.Context, id string) {
 			return err
 		}
 		fmt.Fprintf(s.stdout, "its hold is released: it was held until %s "+
-			"by %s\n", longTime(hold.Until, now), holder(hold.By))
+			"by %s\n", longTime(hold.Until, now), hold.Holder())
 		return nil
 	}()
 	if err != nil {

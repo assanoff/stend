@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"html"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -115,15 +114,8 @@ var statusClasses = map[history.Status]string{
 // stand hold holds at now is waiting, a running one whose cancel was
 // requested is canceling.
 func statusTag(r history.Run, hold history.Hold, now time.Time) string {
-	text := string(r.Status)
-	switch {
-	case r.Status == history.Queued && hold.Active(now):
-		text = "waiting: held until " + clock(hold.Until)
-	case r.Status == history.Running && r.CancelRequested:
-		text = "canceling"
-	}
 	return fmt.Sprintf(`<span class="tag %s run-status">%s</span>`,
-		statusClasses[r.Status], esc(text))
+		statusClasses[r.Status], esc(r.Label(hold, now, clock)))
 }
 
 // runView is a run as its page shows it: the run with its results, the
@@ -177,7 +169,7 @@ func runStatus(v runView) string {
 	}
 	if r.Status == history.Queued && hold.Active(now) {
 		fmt.Fprintf(&b, `<p class="run-waiting">the stand is held until `+
-			`%s by %s</p>`, timeHTML(hold.Until), esc(holder(hold.By)))
+			`%s by %s</p>`, timeHTML(hold.Until), esc(hold.Holder()))
 	}
 	if r.Status == history.Queued && !v.agent {
 		b.WriteString(`<p class="run-waiting">this stend server runs no ` +
@@ -341,7 +333,7 @@ func runFileLinks(r history.Run, files keptFiles) string {
 		b.WriteString(`<ul class="run-files">` + "\n")
 		link(files.report, "report/", "file-text", "Report")
 		link(files.coverage, "coverage/", "code", "Coverage report")
-		link(files.log, logFile, "file-text", "Log")
+		link(files.log, history.LogFile, "file-text", "Log")
 		b.WriteString("</ul>\n")
 	}
 	var note string
@@ -453,7 +445,7 @@ func (g resultGroup) matrix() bool {
 
 // short is the name of the file of g, a group of a file, in its suite.
 func (g resultGroup) short() string {
-	_, name := suiteFile(g.name)
+	_, name := history.SuiteFile(g.name)
 	return name
 }
 
@@ -481,7 +473,7 @@ func groupResults(results []history.Result,
 
 // suiteOf, fileOf and variantOf are the keys of the groups of results.
 func suiteOf(res history.Result) string {
-	suite, _ := suiteFile(res.File)
+	suite, _ := history.SuiteFile(res.File)
 	return suite
 }
 
@@ -507,17 +499,6 @@ func rank(g resultGroup) int {
 		return 0
 	}
 	return 1
-}
-
-// suiteFile returns the suite of file, a path of the project with slashes
-// (tests/<suite>/<file>.hurl), and the file in the suite.
-func suiteFile(file string) (suite, name string) {
-	rest, _ := strings.CutPrefix(file, "tests/")
-	suite, name, ok := strings.Cut(rest, "/")
-	if !ok {
-		return path.Dir(file), path.Base(file)
-	}
-	return suite, name
 }
 
 // envsBody is the body of the environments list: a row for each of views
@@ -626,14 +607,6 @@ func holdButtons(id string, held bool) string {
 	return b.String()
 }
 
-// holder names who holds a stand, by as the history records it.
-func holder(by string) string {
-	if by == history.ByUser {
-		return "a person"
-	}
-	return "the failed run " + by
-}
-
 // timeHTML is t as a page shows it, Dec 19 10:23 in the local time of the
 // server, with the instant for scripts; empty for the zero t.
 func timeHTML(t time.Time) string {
@@ -647,7 +620,7 @@ func timeHTML(t time.Time) string {
 // clock is t as a page writes it: Dec 19 10:23, in the local time of the
 // server.
 func clock(t time.Time) string {
-	return t.Local().Format("Jan 02 15:04")
+	return t.Local().Format(history.ShortTime)
 }
 
 // took is how long the run r took once it ended, for a person: 45s,
@@ -656,13 +629,5 @@ func took(r history.Run) string {
 	if r.FinishedAt.IsZero() || r.StartedAt.IsZero() {
 		return ""
 	}
-	d := max(r.FinishedAt.Sub(r.StartedAt).Round(time.Second), 0)
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", d/time.Second)
-	case d < time.Hour:
-		return fmt.Sprintf("%dm%02ds", d/time.Minute,
-			d%time.Minute/time.Second)
-	}
-	return fmt.Sprintf("%dh%02dm", d/time.Hour, d%time.Hour/time.Minute)
+	return history.FormatDuration(r.FinishedAt.Sub(r.StartedAt))
 }

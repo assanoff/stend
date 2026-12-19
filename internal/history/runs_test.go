@@ -668,6 +668,93 @@ func TestClaim_Concurrent(t *testing.T) {
 	}
 }
 
+// TestClaim_Running: the agent claims no run of a stand of a run it still
+// executes, though that run has ended, and its sweep leaves the runs it
+// executes running whatever their heartbeat.
+func TestClaim_Running(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	first := f.queue(standA).ID
+	next := f.queue(standA).ID
+	other := f.queue(standB).ID
+	if got := f.claim(); got != first {
+		t.Fatalf("claimed %s, want %s", got, first)
+	}
+	f.finish(first, Failed, "")
+	r, ok, err := f.s.Claim(ctx, agentPID, first)
+	if err != nil || !ok || r.ID != other {
+		t.Fatalf("Claim with %s executed: %s %t %v, want %s", first, r.ID,
+			ok, err, other)
+	}
+	f.clock.move(StaleAfter + time.Second)
+	if _, _, err := f.s.Claim(ctx, agentPID, first, other); err != nil {
+		t.Fatal(err)
+	}
+	f.wantStatus(other, Running, "")
+	f.wantStatus(next, Queued, "")
+	if got := f.claim(); got != next {
+		t.Errorf("claimed %q once %s is done, want %s", got, first, next)
+	}
+	f.wantStatus(other, Interrupted, "its process (pid 777) gave no "+
+		"heartbeat for 60 s")
+}
+
+// TestUnclaim: a claimed run that has no child yet goes back to the queue
+// as it was; a run of another agent, one with a child or one that ended
+// stays.
+func TestUnclaim(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	id := f.queue(standA).ID
+	f.claim()
+	f.clock.move(time.Second)
+	if err := f.s.Unclaim(ctx, id, agentPID+1); err != nil {
+		t.Fatal(err)
+	}
+	f.wantStatus(id, Running, "")
+	if err := f.s.Unclaim(ctx, id, agentPID); err != nil {
+		t.Fatal(err)
+	}
+	r := f.wantStatus(id, Queued, "")
+	if r.PID != 0 || !r.StartedAt.IsZero() || !r.AliveAt.IsZero() ||
+		!r.UpdatedAt.Equal(f.clock.now()) {
+		t.Errorf("unclaimed run %+v", r)
+	}
+	if got := f.claim(); got != id {
+		t.Fatalf("claimed %q, want %s again", got, id)
+	}
+	if ok, err := f.s.SetGroup(ctx, id, agentPID, 999); err != nil || !ok {
+		t.Fatalf("SetGroup: %t, %v", ok, err)
+	}
+	if err := f.s.Unclaim(ctx, id, agentPID); err != nil {
+		t.Fatal(err)
+	}
+	f.wantStatus(id, Running, "")
+}
+
+// TestInterruptStale_Keep: the runs the caller keeps stay running; a
+// sweep that finds nothing stale writes nothing.
+func TestInterruptStale_Keep(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	kept := f.cli(standA, cliPID).ID
+	stale := f.cli(standB, cliPID+1).ID
+	f.clock.move(time.Second)
+	if n, err := f.s.InterruptStale(ctx); err != nil || n != 0 {
+		t.Fatalf("InterruptStale of live runs: %d, %v", n, err)
+	}
+	if r := f.run(stale); !r.UpdatedAt.Equal(r.CreatedAt) {
+		t.Errorf("a sweep of nothing wrote: updated at %v", r.UpdatedAt)
+	}
+	f.clock.move(StaleAfter)
+	if n, err := f.s.InterruptStale(ctx, kept); err != nil || n != 1 {
+		t.Fatalf("InterruptStale: %d, %v", n, err)
+	}
+	f.wantStatus(kept, Running, "")
+	f.wantStatus(stale, Interrupted, "its process (pid 4243) gave no "+
+		"heartbeat for 60 s")
+}
+
 // TestRequestCancel: a queued run is canceled at once, a running run of
 // the agent asked to stop; a running run of the CLI and a run that ended
 // are refused, an unknown run is not found.
@@ -996,8 +1083,8 @@ func TestRerun(t *testing.T) {
 	if r.ID == failed || !isRunID(r.ID) {
 		t.Errorf("rerun id %q", r.ID)
 	}
-	if h, ok, _ := f.s.Held(ctx, standB, f.clock.now()); ok {
-		t.Errorf("the hold of the failed run stays: %+v", h)
+	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil || ok {
+		t.Errorf("the hold of the failed run stays: %+v, %v", h, err)
 	}
 	if got := f.claim(); got != r.ID {
 		t.Errorf("claimed %q, want the rerun %s", got, r.ID)
@@ -1016,8 +1103,9 @@ func TestRerun(t *testing.T) {
 	if r2.Trigger != TriggerRerun || r2.RerunOf != r.ID {
 		t.Errorf("rerun of a rerun %+v", r2)
 	}
-	if h, ok, _ := f.s.Held(ctx, standB, f.clock.now()); !ok || h != person {
-		t.Errorf("a person's hold after a rerun: %+v, %t", h, ok)
+	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil ||
+		!ok || h != person {
+		t.Errorf("a person's hold after a rerun: %+v, %t, %v", h, ok, err)
 	}
 	if got := f.claim(); got != "" {
 		t.Errorf("claimed %s on a stand a person holds", got)

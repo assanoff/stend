@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -33,11 +34,16 @@ const (
 	defaultLimit = 100
 	// defaultHold is how long a hold without "for" holds an environment.
 	defaultHold = 30 * time.Minute
-	// stateTimeout bounds the lookup of the state of one environment.
-	stateTimeout = 10 * time.Second
+	// maxLookups is how many lookups of the states of stands go at once:
+	// each runs docker compose.
+	maxLookups = 4
 	// maxBody bounds the body of a request.
 	maxBody = 1 << 20
 )
+
+// stateTimeout bounds the lookup of the state of one environment; a
+// variable for the tests.
+var stateTimeout = 10 * time.Second
 
 // The states of an environment in the API.
 const (
@@ -272,8 +278,7 @@ func runFilter(q url.Values) (history.RunFilter, error) {
 		Status:  history.Status(q.Get("status")),
 		Limit:   defaultLimit,
 	}
-	if st := f.Status; st != "" && st != history.Queued &&
-		st != history.Running && !st.Final() {
+	if st := f.Status; st != "" && !slices.Contains(statuses, st) {
 		return f, fmt.Errorf("status %s: want queued, running, passed, "+
 			"failed, aborted, canceled or interrupted", st)
 	}
@@ -306,11 +311,28 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 // It tells whether it went well; when not, it has answered the error.
 func (s *Server) interruptStale(w http.ResponseWriter,
 	r *http.Request) bool {
-	if _, err := s.store.InterruptStale(r.Context()); err != nil {
+	if err := s.sweep(r.Context()); err != nil {
 		s.fail(w, r, err)
 		return false
 	}
 	return true
+}
+
+// sweep marks the runs whose process went away interrupted, but those the
+// agent of this process executes: they are alive, though the machine may
+// have slept since their last heartbeat.
+func (s *Server) sweep(ctx context.Context) error {
+	_, err := s.store.InterruptStale(ctx, s.agentRuns()...)
+	return err
+}
+
+// agentRuns returns the ids of the runs the agent of this process
+// executes; none without one.
+func (s *Server) agentRuns() []string {
+	if s.agent == nil {
+		return nil
+	}
+	return s.agent.Running()
 }
 
 // rerun queues a run of the agent that repeats the run {id}, and answers
@@ -407,29 +429,12 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 // respondEnv answers the environment id with the state of its stand.
 func (s *Server) respondEnv(w http.ResponseWriter, r *http.Request,
 	id string) {
-	e, err := s.findEnv(r.Context(), id)
+	e, err := s.store.Env(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	respond(w, r, http.StatusOK, s.toEnv(r.Context(), e, time.Now()))
-}
-
-// findEnv returns the environment id of the history; one it does not know
-// is a history.ErrNotFound.
-func (s *Server) findEnv(ctx context.Context, id string) (history.Env,
-	error) {
-	envs, err := s.store.Envs(ctx)
-	if err != nil {
-		return history.Env{}, err
-	}
-	for _, e := range envs {
-		if e.ID == id {
-			return e, nil
-		}
-	}
-	return history.Env{}, fmt.Errorf("no environment %s: %w", id,
-		history.ErrNotFound)
 }
 
 // toEnv returns the environment e in the API, with its hold at now and the
@@ -446,9 +451,16 @@ func (s *Server) toEnv(ctx context.Context, e history.Env,
 }
 
 // envState returns the state of the stand of the environment e on this
-// machine, and why it is not up.
+// machine, and why it is not up. It waits while maxLookups other lookups
+// go, and gives up on Docker after stateTimeout.
 func (s *Server) envState(ctx context.Context,
 	e history.Env) (state, msg string) {
+	select {
+	case s.lookups <- struct{}{}:
+		defer func() { <-s.lookups }()
+	case <-ctx.Done():
+		return stateError, ctx.Err().Error()
+	}
 	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
 	defer cancel()
 	if _, err := s.sidecar(ctx, e); err != nil {

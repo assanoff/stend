@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -62,6 +63,9 @@ type behaviour struct {
 	// Grandchild makes it start a sleeper in its process group, whose pid
 	// it writes to grandchild in the project directory.
 	Grandchild bool `json:"grandchild"`
+	// Linger is a file suite waits for once it has ended its run, before
+	// it exits; a SIGTERM stops the wait.
+	Linger string `json:"linger"`
 }
 
 // call is a run of the fake stend, as it records it in calls.jsonl of the
@@ -141,6 +145,9 @@ func fakeStend(args []string) int {
 	if err := recordSuite(id, b, termed); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
+	}
+	if !termed && b.Linger != "" {
+		termed = waitFile(filepath.Join(dir, b.Linger), term)
 	}
 	if termed {
 		return 1
@@ -795,6 +802,323 @@ func TestAgent_Hold(t *testing.T) {
 	})
 }
 
+// TestAgent_HoldBeforeNextClaim: a failed run holds its stand before the
+// agent claims the next run of the stand, though the child ends the run
+// before it exits and the agent holds the stand only after: with workers
+// to spare, the next run waits meanwhile, then stays queued on the held
+// stand.
+func TestAgent_HoldBeforeNextClaim(t *testing.T) {
+	f := newFixture(t)
+	dir := f.project("orders")
+	writeFile(t, upFile(dir, ""), "")
+	behave(t, dir, "suite", "", behaviour{Finish: "failed", Exit: 1,
+		Linger: "exit"})
+	failed := f.queue("orders", dir, "")
+	next := f.queue("orders", dir, "")
+	a, _ := startAgent(t, f.cfg)
+
+	f.waitStatus(failed.ID, history.Failed)
+	time.Sleep(20 * f.cfg.Interval) // the child lingers: no hold yet
+	if r := f.run(next.ID); r.Status != history.Queued {
+		t.Fatalf("the next run is %s while the failed one's child runs, "+
+			"want queued", r.Status)
+	}
+	writeFile(t, filepath.Join(dir, "exit"), "")
+	waitFor(t, "the hold of stend-orders", func() bool {
+		_, ok, err := f.store.Held(t.Context(), "stend-orders", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	})
+	waitIdle(t, a)
+	time.Sleep(10 * f.cfg.Interval)
+	if r := f.run(next.ID); r.Status != history.Queued {
+		t.Errorf("the next run is %s on the held stand, want queued",
+			r.Status)
+	}
+	if got := commands(calls(t, dir)); !slices.Equal(got,
+		[]string{"suite"}) {
+		t.Errorf("commands %q, want the suite of the failed run only", got)
+	}
+}
+
+// TestAgent_KeepsItsRuns: the sweeps of the agent leave the runs it
+// executes running whatever their heartbeat, as after the machine slept
+// longer than StaleAfter, before the agent beats them again.
+func TestAgent_KeepsItsRuns(t *testing.T) {
+	f := newFixture(t)
+	var mu sync.Mutex
+	clock := time.Now()
+	s, err := history.Open(t.Context(), f.home, history.WithClock(
+		func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return clock
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	cfg := testConfig(s, f.drv)
+	cfg.BeatEvery = time.Hour // no beat once the run is claimed
+	dir := f.project("orders")
+	writeFile(t, upFile(dir, ""), "")
+	behave(t, dir, "suite", "", behaviour{Hang: true})
+	r := f.queue("orders", dir, "")
+	startAgent(t, cfg)
+	waitCalls(t, dir, 1)
+
+	mu.Lock()
+	clock = clock.Add(history.StaleAfter + time.Minute)
+	mu.Unlock()
+	time.Sleep(20 * cfg.Interval) // ticks that sweep: reap and claim
+	if got := f.run(r.ID); got.Status != history.Running {
+		t.Errorf("the agent's own run is %s %q, want running", got.Status,
+			got.Error)
+	}
+}
+
+// TestAgent_Due: the agent beats all its runs once BeatEvery has passed
+// on the wall clock since its last beat, and at once when the wall clock
+// went back.
+func TestAgent_Due(t *testing.T) {
+	f := newFixture(t)
+	a, err := New(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.add(history.Run{ID: "A"})
+	a.add(history.Run{ID: "B"})
+	t0 := time.Now()
+	for _, tt := range []struct {
+		at   time.Time
+		want int
+	}{
+		{t0, 2},
+		{t0.Add(f.cfg.BeatEvery / 2), 0},
+		{t0.Add(f.cfg.BeatEvery), 2},
+		{t0, 2}, // the wall clock went back
+		{t0.Add(time.Millisecond), 0},
+	} {
+		if got := len(a.due(tt.at)); got != tt.want {
+			t.Errorf("due at %s: %d runs, want %d", tt.at.Sub(t0), got,
+				tt.want)
+		}
+	}
+}
+
+// TestAgent_ChildNotStarted: a child that cannot start ends its run
+// aborted, saying why, in the run and in its log.
+func TestAgent_ChildNotStarted(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.Exe = filepath.Join(t.TempDir(), "no-stend")
+	dir := f.project("orders")
+	writeFile(t, upFile(dir, ""), "")
+	r := f.queue("orders", dir, "")
+	startAgent(t, f.cfg)
+
+	end := f.waitEnd(r.ID)
+	want := "stend suite: fork/exec " + f.cfg.Exe +
+		": no such file or directory"
+	if end.Status != history.Aborted || end.Error != want {
+		t.Errorf("run %s %q, want aborted %q", end.Status, end.Error, want)
+	}
+	if log := f.readLog(r.ID); !strings.Contains(log, "[AGENT] "+want+"\n") {
+		t.Errorf("log\n%s\nwant the line %q", log, want)
+	}
+}
+
+// TestAgent_NoLog: a run whose log cannot be made ends aborted with why,
+// and runs no child.
+func TestAgent_NoLog(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	f := newFixture(t)
+	dir := f.project("orders")
+	writeFile(t, upFile(dir, ""), "")
+	runs := filepath.Join(f.home, "runs")
+	if err := os.Chmod(runs, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(runs, 0o755) })
+	r := f.queue("orders", dir, "")
+	startAgent(t, f.cfg)
+
+	end := f.waitEnd(r.ID)
+	want := "history: mkdir " + filepath.Join(runs, r.ID) +
+		": permission denied"
+	if end.Status != history.Aborted || end.Error != want {
+		t.Errorf("run %s %q, want aborted %q", end.Status, end.Error, want)
+	}
+	if cs := calls(t, dir); len(cs) != 0 {
+		t.Errorf("children %q of a run without a log", commands(cs))
+	}
+}
+
+// TestAgent_EndsWhereItStops: how a run ends where the agent stops it
+// before a child: interrupted when the agent stops, canceled when its
+// cancel came; an error ends it aborted, or interrupted when the agent
+// stops.
+func TestAgent_EndsWhereItStops(t *testing.T) {
+	f := newFixture(t)
+	dir := f.project("orders")
+	a, err := New(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	tests := []struct {
+		name string
+		end  func(j *job)
+		want history.Status
+		err  string
+	}{
+		{"the agent stops before up", func(j *job) {
+			a.step(stopped, j, nil, "up", upArgs(j.run))
+		}, history.Interrupted, stoppedMsg},
+		{"canceled before the suite", func(j *job) {
+			j.stop(time.Second)
+			a.step(t.Context(), j, nil, "suite", suiteArgs(j.run))
+		}, history.Canceled, "canceled before stend suite"},
+		{"an error", func(j *job) {
+			a.abort(t.Context(), j.run, io.Discard, errors.New("boom"))
+		}, history.Aborted, "boom"},
+		{"an error as the agent stops", func(j *job) {
+			a.abort(stopped, j.run, io.Discard, errors.New("boom"))
+		}, history.Interrupted, stoppedMsg},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f.queue("orders", dir, "")
+			r, ok, err := f.store.Claim(t.Context(), a.pid)
+			if err != nil || !ok {
+				t.Fatalf("Claim: %t, %v", ok, err)
+			}
+			tt.end(&job{run: r})
+			if end := f.run(r.ID); end.Status != tt.want ||
+				end.Error != tt.err {
+				t.Errorf("run %s %q, want %s %q", end.Status, end.Error,
+					tt.want, tt.err)
+			}
+			if cs := calls(t, dir); len(cs) != 0 {
+				t.Errorf("children %q", commands(cs))
+			}
+		})
+	}
+}
+
+// TestAgent_ClaimWhileStopping: a run claimed as the agent stops, whose
+// job the pool no longer takes, goes back to the queue: the next agent
+// runs it.
+func TestAgent_ClaimWhileStopping(t *testing.T) {
+	f := newFixture(t)
+	dir := f.project("orders")
+	r := f.queue("orders", dir, "")
+	a, err := New(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.claim(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := f.run(r.ID)
+	if got.Status != history.Queued || got.PID != 0 ||
+		!got.StartedAt.IsZero() || a.count() != 0 {
+		t.Errorf("run %s by %d, started %v, %d jobs; want it queued again",
+			got.Status, got.PID, got.StartedAt, a.count())
+	}
+}
+
+// TestAgent_ChildOfInterruptedRun: a child that starts for a run that was
+// interrupted meanwhile, as its process group cannot be recorded on it,
+// is stopped at once, and the run stays interrupted.
+func TestAgent_ChildOfInterruptedRun(t *testing.T) {
+	f := newFixture(t)
+	dir := f.project("orders")
+	behave(t, dir, "suite", "", behaviour{Hang: true})
+	f.queue("orders", dir, "")
+	a, err := New(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok, err := f.store.Claim(t.Context(), a.pid)
+	if err != nil || !ok {
+		t.Fatalf("Claim: %t, %v", ok, err)
+	}
+	later := time.Now().Add(history.StaleAfter + time.Minute)
+	s, err := history.Open(t.Context(), f.home,
+		history.WithClock(func() time.Time { return later }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n, err := s.InterruptStale(t.Context()); err != nil || n != 1 {
+		t.Fatalf("InterruptStale: %d, %v", n, err)
+	}
+	out, err := f.store.OpenLog(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+
+	ps, err := a.runChild(t.Context(), &job{run: r}, out, "suite",
+		suiteArgs(r))
+
+	if err != nil || ps.Success() {
+		t.Errorf("the child: %v, %v; want it stopped", ps, err)
+	}
+	if end := f.run(r.ID); end.Status != history.Interrupted ||
+		end.PGID != 0 {
+		t.Errorf("run %s, pgid %d; want interrupted, no group", end.Status,
+			end.PGID)
+	}
+}
+
+// TestChild_StopSooner: a later stop with a shorter grace brings the
+// SIGKILL of a child that ignores SIGTERM forward; a longer one does not
+// put it off.
+func TestChild_StopSooner(t *testing.T) {
+	dir := t.TempDir()
+	behave(t, dir, "suite", "", behaviour{Hang: true, IgnoreTerm: true})
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockThread()()
+	c, err := startChild(exe, []string{"-C", dir, "suite"},
+		append(baseEnv(), asVar+"=child"), os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = signalGroup(c.pgid(), syscall.SIGKILL)
+		<-c.exited
+	}()
+	waitCalls(t, dir, 1)
+	began := time.Now()
+	c.stop(time.Hour)
+	c.stop(50 * time.Millisecond)
+	c.stop(time.Hour)
+	select {
+	case <-c.exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the child runs 10 s after a stop with a grace of 50 ms")
+	}
+	if took := time.Since(began); took < 50*time.Millisecond {
+		t.Errorf("SIGKILL after %s, want 50 ms", took)
+	}
+	if ps := c.state(); ps.ExitCode() != -1 ||
+		!strings.Contains(ps.String(), "killed") {
+		t.Errorf("the child ended %s, want killed", ps)
+	}
+}
+
 // TestAgent_Order: the agent claims the queue in order, one run of a
 // stand at a time and up to Workers runs at once: the next run of a busy
 // stand waits for it, a run of a free stand waits for a worker.
@@ -1238,11 +1562,11 @@ func TestNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe, _ := os.Executable()
-	if a.exe != exe || a.home != f.home || a.cfg.KillAfter != 10*time.Second ||
-		a.cfg.Interval != time.Second ||
-		a.cfg.BeatEvery != history.HeartbeatEvery || a.driver == nil ||
-		a.cfg.Now == nil || a.log == nil {
-		t.Errorf("defaults: exe %q, home %q, %+v", a.exe, a.home, a.cfg)
+	if a.cfg.Exe != exe || a.home != f.home ||
+		a.cfg.KillAfter != 10*time.Second || a.cfg.Interval != time.Second ||
+		a.cfg.BeatEvery != history.HeartbeatEvery || a.cfg.Driver == nil ||
+		a.cfg.Now == nil || a.cfg.Logger == nil || a.cfg.Environ == nil {
+		t.Errorf("defaults: home %q, %+v", a.home, a.cfg)
 	}
 	if a.Name() != "agent" {
 		t.Errorf("Name() = %q", a.Name())

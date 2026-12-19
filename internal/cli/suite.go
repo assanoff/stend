@@ -86,7 +86,12 @@ func (c *suiteCommand) attached(ctx context.Context,
 func (c *suiteCommand) recorded(ctx context.Context, t *target,
 	rec *recorder) (err error) {
 	var report, coverReport string
-	defer func() { rec.finish(err, report, coverReport) }()
+	defer func() {
+		if ctx.Err() != nil { // stopped: a copy would hold up its exit
+			report = ""
+		}
+		rec.finish(err, report, coverReport)
+	}()
 	if c.Report {
 		report = t.report
 	}
