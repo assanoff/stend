@@ -42,6 +42,7 @@ type Opts struct {
 	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
 	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
 	Runs     runsCommand     `command:"runs"     description:"the runs of the history of this machine, which every stend suite records: list|show"`
+	Server   serverCommand   `command:"server"   description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/; it listens on a loopback address only and has no authentication"`
 }
 
 // startEnviron is the environment stend was started with, before it loaded
