@@ -1,0 +1,4 @@
+HTTP 409 Conflict
+Content-Type: application/json
+
+{"error":"user already connected"}

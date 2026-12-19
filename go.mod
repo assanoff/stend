@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/Masterminds/sprig/v3 v3.2.2
 	github.com/a-h/templ v0.3.1020
-	github.com/assanoff/skit v0.18.1
+	github.com/assanoff/skit v0.27.0
 	github.com/brianvoe/gofakeit/v7 v7.11.0
 	github.com/centrifugal/centrifuge-go v0.10.12
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -15,7 +15,7 @@ require (
 	github.com/yuin/goldmark v1.8.2
 	github.com/yuin/gopher-lua v1.1.1
 	go.yaml.in/yaml/v3 v3.0.5
-	golang.org/x/term v0.46.0
+	golang.org/x/term v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
 	layeh.com/gopher-luar v1.0.7
 )
@@ -65,9 +65,9 @@ require (
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
-	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/sync v0.23.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )

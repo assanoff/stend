@@ -116,8 +116,9 @@ func newModule(conn *rabbitmq.Conn, configFile string) (*Module, error) {
 
 // startConsumer starts a skit broker/rabbitmq consumer: it declares a durable
 // exchange of kind cfg.ExchangeType and a durable queue bound by the routing
-// key, and stores every message in history. The message is removed from the
-// queue without a retry (Discard): stend only observes the flow.
+// key, and stores every message in history. Recording never fails, so the
+// message is acknowledged and leaves the queue at once, never retried: stend
+// only observes the flow. No handler timeout is set: recording does not wait.
 func (m *Module) startConsumer(cfg consumerConfig) error {
 	instance := &consumerInstance{
 		messages: make([]Message, 0, maxMessagesPerQueue),
@@ -157,8 +158,9 @@ func (m *Module) startConsumer(cfg consumerConfig) error {
 }
 
 // record stores the message in the consumer history; the oldest one is
-// dropped when the history is full.
-func (c *consumerInstance) record(_ context.Context, msg broker.Message) broker.Action {
+// dropped when the history is full. It never fails: the message leaves the
+// queue.
+func (c *consumerInstance) record(_ context.Context, msg broker.Message) error {
 	c.mu.Lock()
 	c.messages = append(c.messages, Message{
 		Exchange:   c.config.Exchange,
@@ -179,7 +181,7 @@ func (c *consumerInstance) record(_ context.Context, msg broker.Message) broker.
 		"exchange", c.config.Exchange,
 		"queue", c.config.Queue,
 	)
-	return broker.Discard
+	return nil
 }
 
 func (m *Module) Close() error {

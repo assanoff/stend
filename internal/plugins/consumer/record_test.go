@@ -1,6 +1,7 @@
 package consumer
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -13,8 +14,8 @@ import (
 
 // The consumer stores the message in history with the delivery routing key and
 // the AMQP headers, minus those skit adds from the delivery properties, and
-// removes it from the queue without a retry; the oldest one is dropped when
-// the history is full.
+// never fails, so the message leaves the queue without a retry; the oldest one
+// is dropped when the history is full.
 func TestRecord(t *testing.T) {
 	c := &consumerInstance{
 		config: consumerConfig{
@@ -33,8 +34,8 @@ func TestRecord(t *testing.T) {
 	}
 
 	for range maxMessagesPerQueue + 1 {
-		if got := c.record(t.Context(), msg); got != broker.Discard {
-			t.Fatalf("record() = %v, want Discard", got)
+		if err := c.record(t.Context(), msg); err != nil {
+			t.Fatalf("record() = %v, want nil", err)
 		}
 	}
 
@@ -51,11 +52,29 @@ func TestRecord(t *testing.T) {
 	}
 }
 
+// Recording does not wait on its context: a handler timeout of the consumer,
+// or a consumer that stops, changes nothing, and the message still leaves the
+// queue.
+func TestRecordEndedContext(t *testing.T) {
+	c := &consumerInstance{config: consumerConfig{Name: "orders"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := c.record(ctx, broker.Message{Data: []byte("x")}); err != nil {
+		t.Fatalf("record() = %v, want nil", err)
+	}
+	if len(c.messages) != 1 {
+		t.Errorf("messages = %d, want the message recorded", len(c.messages))
+	}
+}
+
 // A binary body is kept with U+FFFD in place of the bytes that are not UTF-8,
 // so the history still encodes as a JSON answer.
 func TestMessagesBinaryBody(t *testing.T) {
 	c := &consumerInstance{config: consumerConfig{Name: "orders"}}
-	c.record(t.Context(), broker.Message{Data: []byte("ok\xff\xfe")})
+	if err := c.record(t.Context(), broker.Message{Data: []byte("ok\xff\xfe")}); err != nil {
+		t.Fatal(err)
+	}
 	m := &Module{consumers: map[string]*consumerInstance{"orders": c}}
 
 	w := httptest.NewRecorder()

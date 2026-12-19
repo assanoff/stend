@@ -1,0 +1,4 @@
+HTTP 404 Not Found
+Content-Type: text/html; charset=UTF-8
+
+<div class="modal-overlay" role="dialog" aria-modal="true" onclick="if(event.target===this)this.remove()"><div class="modal modal-md"><div class="modal-header"><h3 class="modal-title">Request details</h3><button type="button" class="btn btn-ghost btn-sm btn-icon modal-close" aria-label="Close" onclick="this.closest('.modal-overlay').remove()"><svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><div class="modal-body"><div class="alert alert-error">Session not found</div></div></div></div>

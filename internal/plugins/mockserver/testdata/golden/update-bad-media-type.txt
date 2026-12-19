@@ -1,0 +1,4 @@
+HTTP 415 Unsupported Media Type
+Content-Type: application/json
+
+{"message":"unsupported media type"}

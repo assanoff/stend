@@ -1,0 +1,4 @@
+HTTP 200 OK
+Content-Type: text/html; charset=UTF-8
+
+<div class="alert alert-error">no service given (?service=)</div>
