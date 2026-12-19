@@ -77,6 +77,7 @@ func (c *suiteCommand) attached(ctx context.Context,
 		return err
 	}
 	rec.warn = t.stderr
+	rec.revision(t)
 	return c.recorded(ctx, t, rec)
 }
 

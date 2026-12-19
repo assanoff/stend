@@ -457,6 +457,57 @@ WHERE id = :id AND status = 'running' AND pid = :pid`, map[string]any{
 		"id": id, "pid": pid})
 }
 
+// SetRevision records the revision of the sources of the running run id
+// and whether they had uncommitted changes: a run of the agent learns them
+// when its suites start, not when it is queued. It tells whether it did:
+// false when the run is not running.
+func (s *Store) SetRevision(ctx context.Context, id, rev string,
+	dirty bool) (bool, error) {
+	return s.updateRunning(ctx, `UPDATE runs
+SET revision = :revision, dirty = :dirty, updated_at = :now
+WHERE id = :id AND status = 'running'`, map[string]any{
+		"id": id, "revision": rev, "dirty": dirty})
+}
+
+// SetGroup records pgid, the process group of the child that the agent,
+// the process pid, runs for the running run id: an agent that starts after
+// this one went away stops what is left of the group (see Orphans). It
+// tells whether it did: false when the run is no longer running by pid. A
+// process group is no change of what the run shows: it leaves the time of
+// its latest write.
+func (s *Store) SetGroup(ctx context.Context, id string, pid,
+	pgid int) (bool, error) {
+	if pgid <= 0 {
+		return false, errorf(ErrInvalid, "a run has no process group %d",
+			pgid)
+	}
+	return s.updateRunning(ctx, `UPDATE runs SET pgid = :pgid
+WHERE id = :id AND status = 'running' AND pid = :pid`, map[string]any{
+		"id": id, "pid": pid, "pgid": pgid})
+}
+
+// ClearGroup forgets the process group of the run id, in whatever state the
+// run is: its child has exited, or what was left of it is stopped.
+func (s *Store) ClearGroup(ctx context.Context, id string) error {
+	return s.write(ctx, func(tx *dbx.Tx, _ int64) error {
+		return dbx.NamedExec(ctx, tx, `UPDATE runs SET pgid = NULL
+WHERE id = :id AND pgid IS NOT NULL`, map[string]any{"id": id})
+	})
+}
+
+// Orphans returns the runs whose agent went away while a child of it ran:
+// those that still have the process group of the child recorded and are
+// interrupted, or running without a heartbeat for StaleAfter. What is left
+// of the group may still run; the agent stops it when the group is still
+// that of the run, and forgets it with ClearGroup.
+func (s *Store) Orphans(ctx context.Context) ([]Run, error) {
+	return queryRuns(ctx, s.db, `SELECT `+runColumns+` FROM runs
+WHERE pgid IS NOT NULL AND (status = 'interrupted'
+  OR (status = 'running' AND (alive_at IS NULL OR alive_at < :stale)))
+ORDER BY created_at, rowid`, map[string]any{
+		"stale": millis(s.now()) - StaleAfter.Milliseconds()})
+}
+
 // FinishRun ends the running run id with status, a final one, and the
 // error that ended it ("" for none); a run whose cancel was requested ends
 // Canceled instead. It tells whether it ended the run: false when the run

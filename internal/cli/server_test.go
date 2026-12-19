@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -32,6 +33,10 @@ func TestServerCommand_Refused(t *testing.T) {
 			stderr: "server: too many arguments: now"},
 		{name: "retention", args: []string{"--retention", "-1h"},
 			stderr: "retention -1h0m0s: want 0 or more"},
+		{name: "workers", args: []string{"--agent", "--workers", "0"},
+			stderr: "workers 0: want 1 or more"},
+		{name: "hold", args: []string{"--agent", "--hold-on-failure",
+			"-1m"}, stderr: "hold on failure -1m0s: want 0 or more"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -51,12 +56,26 @@ func TestServerCommand_Refused(t *testing.T) {
 }
 
 // TestServerCommand: stend server listens on the address of --addr with
-// the history of STEND_HOME, made absolute, answers /health and stops on
-// SIGTERM with exit 0.
+// the history of STEND_HOME, made absolute, answers /health, whether it
+// runs the agent, and stops on SIGTERM with exit 0.
 func TestServerCommand(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("agent %t", agent), func(t *testing.T) {
+			runServerCommand(t, agent)
+		})
+	}
+}
+
+// runServerCommand runs stend server, with --agent when agent, as
+// TestServerCommand says.
+func runServerCommand(t *testing.T, agent bool) {
 	dir := t.TempDir()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperExecute$", "--",
-		"server", "--addr", "127.0.0.1:0")
+	args := []string{"-test.run=^TestHelperExecute$", "--", "server",
+		"--addr", "127.0.0.1:0"}
+	if agent {
+		args = append(args, "--agent")
+	}
+	cmd := exec.Command(os.Args[0], args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"STEND_TEST_EXECUTE=1", "STEND_HOME=home",
 		"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
@@ -95,8 +114,8 @@ func TestServerCommand(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if string(body) != `{"agent":false}` {
-		t.Errorf("GET /health: %s %s", resp.Status, body)
+	if want := fmt.Sprintf(`{"agent":%t}`, agent); string(body) != want {
+		t.Errorf("GET /health: %s %s, want %s", resp.Status, body, want)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "home", "stend.db")); err != nil {
 		t.Errorf("the history: %v", err)

@@ -215,3 +215,37 @@ func TestOpenRunDir(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenLog: the log of a run is made with the directory of the run and
+// appended to by every opening; an id that is not one is refused.
+func TestOpenLog(t *testing.T) {
+	s := openTestStore(t, newTestClock())
+	const id = "ABCDEFGHIJKLMNOP"
+	for _, line := range []string{"up\n", "suite\n"} {
+		f, err := s.OpenLog(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(line); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(s.RunDir(id), LogFile))
+	if err != nil || string(b) != "up\nsuite\n" {
+		t.Errorf("log: %q, %v", b, err)
+	}
+	for _, bad := range []string{"", "..", "lower", "ABCDEFGHIJKLMNO1"} {
+		if f, err := s.OpenLog(bad); !errors.Is(err, ErrInvalid) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Errorf("OpenLog(%q): %v, want invalid", bad, err)
+		}
+	}
+	if got := runsLeft(t, s); !slices.Equal(got, []string{id}) {
+		t.Errorf("runs/ holds %q, want %s alone", got, id)
+	}
+}

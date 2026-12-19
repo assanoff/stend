@@ -30,6 +30,7 @@ import (
 	"github.com/assanoff/skit/rest/router"
 	"github.com/assanoff/skit/worker"
 
+	"github.com/assanoff/stend/internal/agent"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
@@ -54,6 +55,19 @@ type Config struct {
 	// Agent tells whether this process executes the queue; GET /health
 	// says so.
 	Agent bool
+	// Workers is how many runs the agent runs at once, each on a stand of
+	// its own: 1 or more, with Agent.
+	Workers int
+	// HoldOnFailure is how long a failed run of the agent holds its stand;
+	// 0 holds none.
+	HoldOnFailure time.Duration
+	// Exe is the stend binary the agent runs as its children; "" is this
+	// program.
+	Exe string
+	// Environ is the environment stend started with: the agent's children
+	// get it, and the manifests of the stands are expanded from it. Nil is
+	// the environment of this process.
+	Environ []string
 	// Logger receives the log of the server; nil is slog.Default().
 	Logger *slog.Logger
 	// Driver finds the services of a stand, for its state; nil is docker
@@ -67,6 +81,7 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	store   *history.Store
+	agent   *agent.Agent // nil without Config.Agent
 	driver  environ.Driver
 	stands  stand.Loader // the stands of the projects, as stend up started them
 	hub     *hub         // the live events of the pages
@@ -91,6 +106,13 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Retention < 0 {
 		return nil, fmt.Errorf("retention %s: want 0 or more", cfg.Retention)
 	}
+	if cfg.Agent && cfg.Workers < 1 {
+		return nil, fmt.Errorf("workers %d: want 1 or more", cfg.Workers)
+	}
+	if cfg.Agent && cfg.HoldOnFailure < 0 {
+		return nil, fmt.Errorf("hold on failure %s: want 0 or more",
+			cfg.HoldOnFailure)
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
@@ -107,9 +129,29 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if driver == nil {
 		driver = &compose.Driver{Version: version.String()}
 	}
-	s := &Server{cfg: cfg, log: log, store: store, driver: driver,
-		stands: stand.Loader{Home: cfg.Home}, hub: newHub(store, log),
-		ln: ln}
+	s := &Server{
+		cfg:    cfg,
+		log:    log,
+		store:  store,
+		driver: driver,
+		stands: stand.Loader{Environ: cfg.Environ, Home: cfg.Home},
+		hub:    newHub(store, log),
+		ln:     ln,
+	}
+	if cfg.Agent {
+		s.agent, err = agent.New(agent.Config{
+			Store:         store,
+			Exe:           cfg.Exe,
+			Environ:       cfg.Environ,
+			Driver:        driver,
+			Workers:       cfg.Workers,
+			HoldOnFailure: cfg.HoldOnFailure,
+			Logger:        log,
+		})
+		if err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+	}
 	n, err := store.InterruptStale(ctx)
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
@@ -152,9 +194,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 // Run serves until a signal (SIGINT, SIGTERM) or the end of ctx, along
-// with the removal of the files of old runs, then stops gracefully and
-// closes the server. The live events of the pages end first, so the
-// graceful stop waits on no open page.
+// with the removal of the files of old runs and the agent, then stops
+// gracefully and closes the server. The live events of the pages end
+// first, so the graceful stop waits on no open page; the agent then stops
+// its runs.
 func (s *Server) Run(ctx context.Context) error {
 	cl := closer.New()
 	cl.AddNamed("server", s.Close)
@@ -169,6 +212,9 @@ func (s *Server) Run(ctx context.Context) error {
 		r := retention{store: s.store, keep: s.cfg.Retention, now: time.Now,
 			log: s.log}
 		runnables = append(runnables, r.loop())
+	}
+	if s.agent != nil {
+		runnables = append(runnables, s.agent)
 	}
 	// Last, so that it stops first.
 	runnables = append(runnables, s.hub)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -422,6 +423,12 @@ func TestLateWrites(t *testing.T) {
 				},
 				"Beat": func() (bool, error) {
 					return f.s.Beat(ctx, r.ID, r.PID)
+				},
+				"SetRevision": func() (bool, error) {
+					return f.s.SetRevision(ctx, r.ID, "abc123", true)
+				},
+				"SetGroup": func() (bool, error) {
+					return f.s.SetGroup(ctx, r.ID, r.PID, 5000)
 				},
 				"FinishRun": func() (bool, error) {
 					return f.s.FinishRun(ctx, r.ID, Failed, "late")
@@ -1048,5 +1055,132 @@ func TestRerun(t *testing.T) {
 	}
 	if n, err := f.s.Runs(ctx, RunFilter{}); err != nil || len(n) != 5 {
 		t.Errorf("runs after the refusals: %d, %v; want 5", len(n), err)
+	}
+}
+
+// TestSetRevision: a running run gets the revision of its sources and
+// whether they were dirty, as a change the pages show.
+func TestSetRevision(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	id := f.queue(standA).ID
+	f.claim()
+	f.clock.move(time.Second)
+	if ok, err := f.s.SetRevision(ctx, id, "abc123", true); err != nil ||
+		!ok {
+		t.Fatalf("SetRevision: %t, %v", ok, err)
+	}
+	r := f.run(id)
+	if r.Revision != "abc123" || !r.Dirty ||
+		!r.UpdatedAt.Equal(f.clock.now()) {
+		t.Errorf("run after SetRevision: %q, dirty %t, updated at %s",
+			r.Revision, r.Dirty, r.UpdatedAt)
+	}
+	if ok, err := f.s.SetRevision(ctx, id, "", false); err != nil || !ok {
+		t.Fatalf("SetRevision outside git: %t, %v", ok, err)
+	}
+	if r := f.run(id); r.Revision != "" || r.Dirty {
+		t.Errorf("run outside git: %q, dirty %t", r.Revision, r.Dirty)
+	}
+	if ok, err := f.s.SetRevision(ctx, "NOSUCHRUN", "abc", false); err !=
+		nil || ok {
+		t.Errorf("SetRevision of an unknown run: %t, %v", ok, err)
+	}
+}
+
+// TestGroups: the agent records the process group of the child of its
+// running run without a change the pages see, and forgets it in any state;
+// the orphans are the runs with a group whose agent went away, interrupted
+// or without a heartbeat for StaleAfter.
+func TestGroups(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	orphans := func() []string {
+		t.Helper()
+		runs, err := f.s.Orphans(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, r := range runs {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+
+	a := f.queue(standA).ID
+	b := f.queue(standB).ID
+	f.claim()
+	f.claim()
+	before := f.run(a)
+	f.clock.move(time.Second)
+	if ok, err := f.s.SetGroup(ctx, a, agentPID, 5001); err != nil || !ok {
+		t.Fatalf("SetGroup: %t, %v", ok, err)
+	}
+	if ok, err := f.s.SetGroup(ctx, b, agentPID+1, 5002); err != nil || ok {
+		t.Errorf("SetGroup by another agent: %t, %v", ok, err)
+	}
+	if _, err := f.s.SetGroup(ctx, b, agentPID, 0); !errors.Is(err,
+		ErrInvalid) {
+		t.Errorf("SetGroup of group 0: %v", err)
+	}
+	if ok, err := f.s.SetGroup(ctx, b, agentPID, 5002); err != nil || !ok {
+		t.Fatalf("SetGroup: %t, %v", ok, err)
+	}
+	r := f.run(a)
+	if r.PGID != 5001 || !r.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("run with a group: pgid %d, updated at %s, want 5001 at %s",
+			r.PGID, r.UpdatedAt, before.UpdatedAt)
+	}
+	if got := orphans(); len(got) != 0 {
+		t.Errorf("orphans of a live agent: %q", got)
+	}
+
+	// Exactly StaleAfter without a heartbeat is alive; a millisecond more
+	// is an orphan, and so is an interrupted run with its group.
+	f.clock.move(StaleAfter - time.Second)
+	if _, err := f.s.Beat(ctx, b, agentPID); err != nil {
+		t.Fatal(err)
+	}
+	if got := orphans(); len(got) != 0 {
+		t.Errorf("orphans at %s: %q", StaleAfter, got)
+	}
+	f.clock.move(time.Millisecond)
+	if got := orphans(); !slices.Equal(got, []string{a}) {
+		t.Errorf("orphans of a stale run: %q, want %s", got, a)
+	}
+	f.clock.move(StaleAfter)
+	if _, err := f.s.InterruptStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := orphans(); !slices.Equal(got, []string{a, b}) {
+		t.Errorf("orphans of interrupted runs: %q, want %s, %s", got, a, b)
+	}
+	if err := f.s.ClearGroup(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if got := orphans(); !slices.Equal(got, []string{b}) {
+		t.Errorf("orphans after ClearGroup: %q, want %s", got, b)
+	}
+	if r := f.run(a); r.PGID != 0 || r.Status != Interrupted {
+		t.Errorf("run after ClearGroup: pgid %d, %s", r.PGID, r.Status)
+	}
+
+	// An ended run with a group is not an orphan: its child ended it.
+	c := f.queue(standA).ID
+	f.claim()
+	if _, err := f.s.SetGroup(ctx, c, agentPID, 5003); err != nil {
+		t.Fatal(err)
+	}
+	f.finish(c, Passed, "")
+	if got := orphans(); !slices.Equal(got, []string{b}) {
+		t.Errorf("orphans with a passed run: %q, want %s", got, b)
+	}
+	if err := f.s.ClearGroup(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(c); r.PGID != 0 || r.Status != Passed {
+		t.Errorf("passed run after ClearGroup: pgid %d, %s", r.PGID,
+			r.Status)
 	}
 }

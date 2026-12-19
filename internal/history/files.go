@@ -74,6 +74,30 @@ func (s *Store) OpenRunDir(id string) (*os.Root, error) {
 	return root, nil
 }
 
+// LogFile is the log of a run in its directory, runs/<id>/: the output of
+// the children the agent runs for it.
+const LogFile = "log.txt"
+
+// OpenLog opens the log of the run id, runs/<id>/log.txt, to append to it,
+// creating it and the directory of the run when they are missing. An id
+// that does not have the form of one is ErrInvalid. The caller closes the
+// file.
+func (s *Store) OpenLog(id string) (*os.File, error) {
+	if !isRunID(id) {
+		return nil, errorf(ErrInvalid, "no run %s", id)
+	}
+	dir := s.RunDir(id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("history: %w", err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, LogFile),
+		os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("history: %w", err)
+	}
+	return f, nil
+}
+
 // isRunID tells whether name has the form of the id of a run.
 func isRunID(name string) bool {
 	return len(name) == 16 && strings.Trim(name, idChars) == ""

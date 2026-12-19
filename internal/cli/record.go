@@ -118,11 +118,7 @@ func (r *recorder) create(t *target) error {
 			return err
 		}
 	}
-	src := dir
-	if t.env != nil && t.env.Source != "" {
-		src = t.env.Source
-	}
-	rev, dirty := gitState(r.ctx, src)
+	rev, dirty := gitState(r.ctx, t.sources())
 	run, err := r.store.CreateRun(r.ctx, history.NewRun{
 		ProjectID:    p.ID,
 		Dir:          dir,
@@ -179,6 +175,17 @@ func (r *recorder) open(id string) (history.Run, error) {
 			run.Status)
 	}
 	return run, nil
+}
+
+// revision records the revision of the sources of the target t, and
+// whether they have uncommitted changes, in the run r attached to: the
+// agent queued it without them.
+func (r *recorder) revision(t *target) {
+	rev, dirty := gitState(r.ctx, t.sources())
+	r.write(func() error {
+		_, err := r.store.SetRevision(r.ctx, r.id, rev, dirty)
+		return err
+	})
 }
 
 // checkAttached returns an error when run, which --run names, is not a run
@@ -251,6 +258,17 @@ func (t *target) project() (name, dir string, hasManifest bool) {
 	}
 	m := t.env.Manifest
 	return m.Project, m.Paths.Root, true
+}
+
+// sources returns the directory of the sources the target t tests, whose
+// revision its runs record: those of its stand when they are elsewhere,
+// else the project directory.
+func (t *target) sources() string {
+	if t.env != nil && t.env.Source != "" {
+		return t.env.Source
+	}
+	_, dir, _ := t.project()
+	return dir
 }
 
 // gitState returns the revision of HEAD of the git repository of dir and

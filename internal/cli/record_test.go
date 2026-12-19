@@ -734,10 +734,12 @@ func TestRecord_Attach(t *testing.T) {
 		off    bool   // STEND_HISTORY=0
 		id     string // --run; "" is the run
 		find   error  // the error of finding the target
+		git    bool   // the project is a git repository with a change
 		err    string // %s is the run, %d the project's directory
 		status history.Status
 	}{
 		{name: "attaches", status: history.Passed},
+		{name: "revision", git: true, status: history.Passed},
 		{name: "ended", finish: true,
 			err: "--run %s: the run is passed, not running", status: history.Passed},
 		{name: "unknown", id: "AAAAAAAAAAAAAAAA",
@@ -770,6 +772,11 @@ func TestRecord_Attach(t *testing.T) {
 			tb.d.exec = func(string, []string, environ.Stdio) int {
 				time.Sleep(50 * time.Millisecond)
 				return 0
+			}
+			head := ""
+			if tt.git {
+				head = commitAll(t, root)
+				writeTests(t, root, map[string]string{"01.m/01.a.hurl": "#"})
 			}
 			home := bedHome(t, tb)
 			s := openHistory(t, home)
@@ -825,6 +832,10 @@ func TestRecord_Attach(t *testing.T) {
 			}
 			if tt.status == history.Aborted && r.Error != want {
 				t.Errorf("run aborted with %q, want %q", r.Error, want)
+			}
+			if r.Revision != head || r.Dirty != tt.git {
+				t.Errorf("run of the revision %q, dirty %t; want %q, %t",
+					r.Revision, r.Dirty, head, tt.git)
 			}
 			if r.PID != agent || !r.AliveAt.Equal(claimed.AliveAt) {
 				t.Errorf("run of pid %d alive at %v, want the agent's "+
@@ -936,6 +947,20 @@ func TestGitState(t *testing.T) {
 	writeProject(t, dir, map[string]string{"f": "2\n"})
 	check("changed", dir, head, true)
 	check("outside git", t.TempDir(), "", false)
+}
+
+// commitAll makes dir a git repository with all its files committed, and
+// returns the revision of its HEAD.
+func commitAll(t *testing.T, dir string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."},
+		{"commit", "-q", "-m", "init"}} {
+		git(t, dir, args...)
+	}
+	return strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
 }
 
 // git runs git with args in dir, without the settings of this machine.
