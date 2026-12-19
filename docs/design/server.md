@@ -1,7 +1,7 @@
 # stend as a server: design
 
-Status: agreed design; phases 0 and 1 are implemented, the rest is not. Date: 2026-12-15, last
-change 2026-12-18.
+Status: agreed design; phases 0, 1 and 2 are implemented, the rest is not. Date: 2026-12-15, last
+change 2026-12-19.
 
 ## Goal
 
@@ -35,7 +35,15 @@ in the everyday sense: for one service they go from its API to its database and 
   has to be published.
 - **CLI**: a client of the server, or direct local mode without one.
 
-`stend server --agent` runs server and agent in one process; that is the local setup.
+`stend server --agent` runs server and agent in one process; that is the local setup, and in
+phase 2 the only one: `stend agent` as a process of its own, which registers with a server, comes
+with the shared server in phase 5. The local agent does not long-poll: the queue of the local
+setup is the `runs` table of SQLite in `~/.stend/stend.db` (`queued -> running -> done`). The
+agent claims the oldest queued run whose stand has no running run and is not held, in one
+immediate transaction, and runs it as children of the same binary (`stend up` when the stand is
+not up, then `stend suite --run <id> --report`), which record into that row as any
+`stend suite` does. `rerun` and `cancel` write the table themselves, so they work while no
+server runs. skit's queue, which needs Postgres, takes over with Postgres in phase 5.
 
 Decided: one sidecar per environment, not one multi-tenant stend. Isolation is complete and the
 mock engine, querier and consumer need no notion of a tenant.
@@ -152,16 +160,18 @@ Results stay where the run was executed. There are two kinds of state:
 - **The home directory, not the project**: history survives the removal of a worktree, and one local
   server shows all projects. Runs are keyed by project and record the directory they came from.
   `STEND_HOME` moves it.
-- **One format**: the local store is the server's store with another data directory
-  (`stend server --data /var/lib/stend`), so there is one implementation:
+- **One format**: the local store is the server's store with another home directory
+  (`STEND_HOME`), so there is one implementation. Phase 2 writes:
 
   ```
   ~/.stend/
     config.yaml        # paths of this machine
-    credentials        # from stend login, mode 0600
-    stend.db           # runs and results
-    runs/<id>/         # report, logs, coverage, tests archive
+    stend.db           # projects, runs, results and stands
+    stend.lock         # taken while a new stend migrates stend.db
+    runs/<id>/         # report/, coverage/, and log.txt of a run of the agent
   ```
+
+  Phase 5 adds `credentials` (from `stend login`, mode 0600) and the tests archive of a run.
 - **`stend suite`** executes here and records here, with or without a local server running.
   **`stend submit`** executes on the server; results are uploaded file by file, and the command prints
   the link. `stend runs list` shows local runs, `--remote` those of the server.
@@ -181,8 +191,8 @@ Results stay where the run was executed. There are two kinds of state:
 | Stand | `up`, `down`, `ps`, `logs`, `exec`, `open`, `prune` (stands whose directory is gone) | 1 |
 | Runs | `suite`, `run`, `report`, `coverage` | 1 |
 | History | `runs list`, `runs show`, `rerun`, `cancel`, `env hold` | 2 |
-| Server | `server`, `agent`, `project add/list/rm` | 2 |
-| Remote | `login`, `submit`, `token`, `rerun --local`, `runs list --remote` | 5 |
+| Server | `server`, `project add/list/rm` | 2 |
+| Remote | `agent`, `login`, `submit`, `token`, `rerun --local`, `runs list --remote` | 5 |
 
 `serve`, `mocks`, `db`, `publish` and `scenario` stay as they are.
 
@@ -204,7 +214,9 @@ Project -< Variant
 - **Variant**: a named configuration. `suite.conf` matrix keys listed in `env` need the application
   recreated, so they become variants; other matrix keys stay inside the suite and go into the
   result ID.
-- **Run**: every input is pinned and the tests are kept as an archive, so a rerun reproduces it.
+- **Run**: every input is pinned and the tests are kept as an archive, so a rerun reproduces it
+  (phase 5). Until then a rerun tests the directory as it is when it starts, and records the
+  revision it found.
 - **Env** states: `provisioning -> ready -> leased -> (held) -> resetting -> ready`; a failed reset
   leads to `broken -> destroyed`.
 - **Lease**: held by a shard or by a user; renewed by the agent. When it expires, the shard returns
@@ -231,8 +243,16 @@ Project -< Variant
 
 History, reports, logs and coverage are kept in the store and need no environment. Editing a test and
 rerunning it, stepping through it, or looking at mocks, the database and queues needs a live one:
-the run holds it for a time, and its UI opens at `/envs/<id>/`. Defaults: local `keep: always`, CI
-`keep: never`, server `keep: on-failure` for 30 minutes.
+the run holds it for a time, and its UI opens through the server's proxy. Defaults: local `keep:
+always`, CI `keep: never`, server `keep: on-failure` for 30 minutes (in phase 2 the agent holds
+the stand of a failed run for `--hold-on-failure`, 30 minutes, and a rerun ends that hold).
+
+The proxy routes by host name, not by path: `<project>.localhost` is the default stand of a
+project and `<name>.<project>.localhost` its copy, and `/envs/<id>/` of the server redirects
+there. The UI of the sidecar links its pages by absolute paths, so below a path prefix it would
+need changes; a host of its own serves it as it is. Browsers resolve every name below `localhost`
+to the loopback address by themselves (Safari may not). A stand that is not up gets a page with
+its hold and the command that starts it, not a 502.
 
 ## Environment drivers
 
@@ -250,8 +270,10 @@ tunnels to other services (`stend env forward <env> postgres:5432`).
 - **static**: an environment someone else started, registered by its sidecar URL; capacity 1.
 
 `exec`, `restart`, `stop`, `start` and `logs` go from the sidecar to the agent, which replaces the
-Docker socket in the sidecar. The HTTP contract of `/api/docker/*` stays. Every resource carries the
-environment ID and lease expiry; the agent removes orphans after a restart.
+Docker socket in the sidecar. The HTTP contract of `/api/docker/*` stays. This comes in phase 5,
+with the separate agents and a sidecar that publishes no port; until then a sidecar with
+`stend.docker: true` mounts the socket. Every resource carries the environment ID and lease
+expiry; the agent removes orphans after a restart.
 
 ## gRPC
 
@@ -270,7 +292,13 @@ results, logs, reports); test history; coverage trend; environments; agents and 
 
 ## Security
 
-- Local mode has no authentication and listens on `127.0.0.1` only.
+- Local mode has no authentication and listens on a loopback address only. It answers the hosts
+  `localhost`, the loopback addresses and those of its proxy, any other with 421 (DNS rebinding),
+  and refuses a change that a page of another origin asks for on its own routes. Through its
+  proxy it refuses any request of such a page (`Sec-Fetch-Site` cross-site or same-site, or an
+  `Origin` of another host), a read too, but a top-level navigation, as a link opened in a tab:
+  some reads of a sidecar act, as `GET /api/hurl/events` runs the suites. The files of a run are
+  served in a sandbox (`Content-Security-Policy: sandbox`), so a report cannot use the API.
 - Server: OIDC for the UI, project-scoped API tokens for CLI and CI, roles viewer / runner / admin.
 - The sidecar is reachable only through the server's proxy; `exec` is limited to its environment.
 - Merge requests from forks run foreign code: only after a maintainer approves.
@@ -283,10 +311,10 @@ Each is useful on its own.
 |---|---|---|
 | 0 | replace fixed sleeps in suites by hurl's `retry` on the entry that checks the result; no change in stend | faster runs now |
 | 1 | `.stend/`, `init`, compose driver, automatic sidecar, `up/down/suite`, host build | stands of different applications, and copies of one, run side by side |
-| 2 | `stend server --agent`: history in `~/.stend/`, run page, hold, proxy | history without a running stand |
+| 2 | `stend server --agent`: history in `~/.stend/`, the runs table as the queue, run page, hold, proxy by host name | history without a running stand |
 | 3 | `parallel: N`, warm pool, rerun of failed suites, console, test history, coverage trend | long runs get faster |
 | 4 | gRPC bridge | gRPC tests in hurl; independent of 2 and 3 |
-| 5 | separate agents, Postgres, S3, authentication, GitLab/GitHub, `submit --wait --junit`, `rerun --local` | checks in merge requests |
+| 5 | separate agents (`stend agent`) with the Docker socket of the sidecar behind them, Postgres, S3, authentication, GitLab/GitHub, `submit --wait --junit`, `rerun --local` | checks in merge requests |
 | 6 | k8s driver, BuildKit builds, helm chart of stend | environments and server in a cluster |
 
 The server-agent, storage and driver interfaces appear in phases 1 and 2 with one implementation

@@ -287,8 +287,11 @@
 // stend down -v removes the volumes and the state of a stand. The latest report
 // of the default stand stays. stend prune removes the stands of this machine
 // whose project directory is gone, after a yes. It touches only compose
-// projects all of whose containers carry stend.io/managed. Neither removes the
-// images compose built for a stand; they are listed by
+// projects all of whose containers carry stend.io/managed, and leaves a held
+// stand alone (see Hold); when stend.db exists but cannot be read, of a newer
+// stend for one, it refuses to run, since it cannot tell which stands are
+// held. Neither removes the images compose built for a stand; they are listed
+// by
 //
 //	docker image ls --filter label=com.docker.compose.project=stend-<project>
 //
@@ -601,6 +604,29 @@
 // working directory, then in dir and in tests/ of dir. STEND_MANIFEST=0 makes
 // them ignore the manifest, to compare both ways during a migration.
 //
+// The commands of the history work on ~/.stend/ of this machine from any
+// directory, with or without stend server running: they write the history
+// themselves, and the agent takes a queued run when it starts. See History,
+// Server, Agent and Hold.
+//
+//	runs list [--project P] [--limit N] [--all]
+//	                               the runs, newest first
+//	runs show <id>                 a run: inputs, results by suite, files
+//	rerun <id> [--addr HOST:PORT]  queue a run that repeats it, for the agent
+//	cancel <id>                    cancel a run, or ask the agent to
+//	env hold <stand> [--for D] [--release]
+//	                               hold a stand off the agent, or release it
+//	project add [dir]              add the project of a directory to the pages
+//	project list                   the projects of the history
+//	project rm <name>              hide a project; its runs stay
+//	server [--agent] [--addr HOST:PORT] [--workers N]
+//	       [--hold-on-failure D] [--retention D]
+//	                               the history in a browser; --agent also
+//	                               executes the queue
+//
+// An <id> may be the start of the id of a run, in any case, when no other
+// run starts so.
+//
 // The client commands talk to a running stend at --url, STEND_URL or
 // http://localhost:8081, also in a project: they do not look up its stands, so
 // give them the UI address stend ps prints. So does stend suite without a
@@ -608,7 +634,7 @@
 // to the sidecar and ignores --url. stend scenario run runs hurl on this
 // machine.
 //
-//	serve                          start the server
+//	serve                          start stend in a stand, its sidecar
 //	mocks list                     print the mocks of the current session
 //	mocks load [--reset] <file>    add mocks from a YAML or JSON file
 //	mocks reset [--force]          reset the sessions; --force drops locked mocks
@@ -639,7 +665,8 @@
 // report pages serve the latest run: the UI writes its report to report/ in the
 // container, and stend suite to the report of the stand, which the sidecar
 // mounts read-only at host-report/. Without a manifest the project mounts its
-// report/ there itself.
+// report/ there itself. The runs before the latest are in the history, on the
+// pages of stend server (see Server).
 //
 // # Coverage
 //
@@ -668,6 +695,224 @@
 //
 // The report is an index of files with their percentages, plus the
 // coverage-go.html of Go.
+//
+// # History
+//
+// Every stend suite records its run in the history of this machine, in
+// ~/.stend/ (STEND_HOME moves it): with a manifest or without one, whether
+// stend server runs or not. stend run records nothing.
+//
+//	~/.stend/
+//	  config.yaml      the paths of this machine, see Sources
+//	  stend.db         projects, runs, their results and stands (SQLite)
+//	  stend.lock       taken while a new stend migrates stend.db
+//	  runs/<id>/
+//	    report/        a copy of the report of the run, with --report
+//	    coverage/      a copy of its coverage report, when it built one
+//	    log.txt        the output of the children of the agent, for its runs
+//
+// A run keeps its project and directory, its stand and copy name with a
+// manifest, the git revision of the sources and whether tracked files had
+// changes, the version of stend, and the result of every file in every
+// matrix variant. The id of the run is the one the Hurl page of its stend
+// shows. The files are copied when the run ends, after its coverage report.
+// Without a manifest hurl adds to the report/ of the project, so the copy
+// may hold earlier runs too; stend runs show says so. Without a manifest a
+// project is named after its directory, and its runs join the project of
+// that name; they do not change the directory of a project with a manifest.
+//
+// Recording prints nothing. When the history cannot be written, stend suite
+// prints one line, [WARN] history: ...; the run goes on unrecorded, with the
+// same output and exit code. When a write fails once the run has started,
+// stend suite still records how the run ended. STEND_HISTORY=0 stops stend
+// suite from recording its runs: a CI job without a server sets it, since
+// its history would go with the job. A value that is not a boolean warns
+// and turns recording off too. The other commands of the history still
+// work. Many processes write the history at once: stend suite runs in
+// parallel, the children of the agent, the server. A stend.db of a newer
+// stend is refused.
+//
+// With a manifest stend suite refuses a stand on which another run is
+// running, of the agent or of another terminal, and names it: wait for it,
+// or test a copy with --name. Only recorded runs are checked: without a
+// manifest, with STEND_HISTORY=0 or with a history that cannot be written,
+// nothing is, and two terminals may run on one stand.
+//
+// The states of a run:
+//
+//	queued       waits for the agent: stend rerun or the Rerun button
+//	running      a process executes it: stend suite, or the agent
+//	passed       every file passed
+//	failed       a file failed
+//	aborted      an error stopped it: no suites, a stand that is not up,
+//	             Ctrl-C, a child of the agent that ended before the run
+//	canceled     stend cancel or the Cancel button stopped it
+//	interrupted  its process went away
+//
+// The process that executes a run renews its heartbeat every 10 seconds. A
+// running run whose heartbeat is older than 60 seconds is interrupted by
+// whoever notices first: a command of the history, stend server, its pages
+// or its agent. stend server never interrupts the runs its own agent
+// executes, and the agent renews their heartbeat before it looks for stale
+// runs: a machine that wakes from sleep keeps them.
+//
+// stend runs list prints the newest 20 runs (--limit N, --all for every
+// one, --project P for one project): id, project and copy, status, passed
+// and failed files, start and duration. A queued run on a held stand is
+// waiting: held until <time>. stend runs show prints the inputs of a run,
+// its results by suite with the failed files first, and the paths of its
+// report, coverage report and log.
+//
+// stend server removes runs/<id>/ of the runs that ended more than
+// --retention ago, at start and then every 24 hours; the runs and their
+// results stay in stend.db. Nothing else removes them.
+//
+// # Server
+//
+// stend server is the server of the history of this machine: its projects,
+// runs and stands in a browser at http://127.0.0.1:7070/, and its JSON API,
+// in docs/API.md of the repository. It is not stend serve, the sidecar of a
+// stand. Its flags:
+//
+//	--addr             STEND_SERVER_ADDR  127.0.0.1:7070  loopback only
+//	--agent                                               execute the queue
+//	--workers                             2               runs at once
+//	--hold-on-failure                     30m             0 holds none
+//	--retention                           720h            0 keeps the files
+//
+// --workers and --hold-on-failure are those of the agent, see Agent and
+// Hold; --retention is how long the files of a run stay, see History.
+//
+// It is the local mode of the server: one process, SQLite and no
+// authentication. So it listens only on a loopback address, as 127.0.0.1,
+// [::1] or localhost, and refuses any other, also a name that resolves to
+// another address. It answers the host names localhost and every loopback
+// address, and those of the UIs of the stands (see Proxy); any other gets
+// 421, so a page of another site whose name was made to resolve to this
+// machine cannot read it. A change asked by a page of another origin, a
+// request other than GET, HEAD and OPTIONS, gets 403 on the pages and API
+// of the server; on the UIs of the stands any request of such a page does,
+// a read too (see Proxy). It logs JSON on stdout and stops on SIGINT or
+// SIGTERM.
+//
+// The pages of the runs, of a run and of the environments follow the history
+// live, also a stend suite in a terminal:
+//
+//   - Projects: the projects with their last run; a form adds the project of
+//     a directory, as stend project add does.
+//   - Runs: the runs, newest first, of a project or in a status.
+//   - A run: its status, inputs, results as a tree of suites, files and
+//     matrix variants, failed first, the log of a run of the agent as it
+//     comes, links to its report, coverage report and log, and the buttons
+//     Rerun and Cancel, which follow the rules of stend rerun and cancel.
+//   - Environments: the stands of the history, whether they are up, their
+//     hold and last run, buttons that hold a stand for 30 minutes or 2 hours
+//     or release it, and the link to its UI (see Proxy).
+//
+// stend project add [dir] adds the project of a directory, or of one above
+// it with .stend/stend.yaml, before it has runs; without a manifest the
+// project is one of the history only, which the agent cannot run. stend
+// project rm hides a project and keeps its runs; its next run brings it
+// back. A project with a queued or running run is not removed.
+//
+// # Agent
+//
+// stend server --agent also executes the queue. stend rerun <id> and the
+// Rerun button queue a run with the project, directory, stand and copy name
+// of <id>; a run tested without a manifest has no stand and is refused. A
+// rerun tests the files and sources of the directory as they are when it
+// starts, not the revision of <id>: its revision is recorded when its suite
+// starts.
+// stend rerun prints the id of the new run, and notes when no agent answers
+// at --addr (STEND_SERVER_ADDR, 127.0.0.1:7070) or when a person holds the
+// stand: the run waits.
+//
+// Every second the agent takes the oldest queued run whose stand has no
+// running run and is not held, while fewer than --workers run: the runs of
+// one stand go one after another, those of different stands at the same
+// time. It runs a run as children, in the directory and on the stand of the
+// run:
+//
+//	stend -C <dir> up [--name N]
+//	stend -C <dir> suite --run <id> --report [--name N]
+//
+// up runs only when the sidecar or the application of the stand does not run,
+// with the defaults of stend up, not the flags a person gave it before. A
+// failed up ends the run aborted, without the suite. The children get the
+// environment stend server started with, without its ./.env, STEND_HISTORY
+// and STEND_MANIFEST, with STEND_HOME of the server as an absolute path and
+// STEND_AGENT_RUN=<id>: ${VAR} of the manifest come from there and from the
+// env files of the project. Their output and the lines of the agent,
+// [AGENT] ..., go to runs/<id>/log.txt. A run ends aborted with the reason
+// when its directory has no manifest any more or names another stand, when
+// the stand is of another checkout, when Docker does not answer, or when a
+// child ends before the run does.
+//
+// stend cancel <id> and the Cancel button cancel a queued run at once. For a
+// running run of the agent they ask the agent, which sends SIGTERM to the
+// children, SIGKILL 10 seconds later, and the run ends canceled. A run of
+// stend suite in a terminal is refused: Ctrl-C stops it there.
+//
+// When stend server --agent stops, the runs of its agent end interrupted
+// and their children get SIGTERM, then SIGKILL after 5 seconds. The
+// children run in a process group of their own. When the server is killed,
+// on Linux its children die with it, and what they started is stopped once
+// an agent runs again and finds the run stale. On other systems the
+// children outlive it, and the agent stops their group then, if the group
+// still runs the command of that run; on Windows it does not. On Windows
+// the children are in no process group: a cancel or a stop kills the child
+// at once, without SIGTERM, and what it started, docker compose exec and
+// hurl, goes on.
+//
+// # Hold
+//
+// A held stand gets no run of the agent until the hold ends; stend suite in
+// a terminal still runs on it.
+//
+//	stend env hold <stand> [--for 30m]   hold it for a person, from now
+//	stend env hold <stand> --release     end its hold, whoever holds it
+//
+// <stand> is stend-<project>[_<name>] or <project>[/<name>] of a stand that a
+// stend suite ran on. A person's hold replaces any other. When a run of the
+// agent fails, the agent holds its stand for --hold-on-failure, 30 minutes
+// by default, so that a person can look at it; such a hold names the run,
+// and does not replace a person's hold. A rerun of a run of that stand ends
+// it; a person's hold stays, and the rerun waits. A rerun queued while its
+// run still runs keeps that run from holding the stand. stend down ends the
+// hold of the stand it removes; stend prune lists the held stands apart and
+// leaves them alone while they are held.
+//
+// # Proxy
+//
+// The UI of a stand opens through stend server at a host name of its own:
+//
+//	http://<project>.localhost:7070/          the default stand
+//	http://<name>.<project>.localhost:7070/   the copy <name>
+//
+// and /envs/<stand>/ of the server redirects there. Browsers resolve every
+// name below localhost to this machine by themselves; Safari may not, and
+// then needs the name in /etc/hosts. The request goes to the port the
+// sidecar publishes, its path, query and Host untouched, with
+// X-Forwarded-For, -Host and -Proto, and the answer streams back, so the
+// live pages of the sidecar work. The proxy looks the sidecar up again
+// after 5 seconds. A stand that is not up, of another checkout, or whose
+// sidecar does not answer gets a page that says so, with its hold and the
+// command that starts it, and that loads again every 5 seconds. stend open
+// still opens the UI at the port of the stand.
+//
+// A page of another origin cannot use the UI of a stand, whatever the
+// method, since some reads of the sidecar act: GET /api/hurl/events runs
+// the suites against the stand. Its request gets 403 and never reaches the
+// sidecar when the browser says it comes from another site or from the
+// pages of the server (Sec-Fetch-Site cross-site or same-site), unless it
+// is a top-level navigation by GET (Sec-Fetch-Mode navigate,
+// Sec-Fetch-Dest document), as a link opened in a tab or the redirect of
+// /envs/<stand>/; and when its Origin has a host other than the request's.
+// So a frame, an image, a fetch, an EventSource and a form posted in a tab
+// are refused. The sidecar's own pages, an address typed in the browser, a
+// link opened in a tab and a request without those headers, as curl, hurl
+// and stend send, pass; a browser that sends neither header cannot be told
+// apart and passes too.
 //
 // [Hurl]: https://hurl.dev
 package main
