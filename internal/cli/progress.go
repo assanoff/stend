@@ -13,9 +13,10 @@ import (
 )
 
 // reporter posts the progress of a run to the stend (POST /api/hurl/progress),
-// so its Hurl page shows a run made on the host as it goes. Best effort: the
-// run never depends on it. The first post that fails (the stend is down or too
-// old to take the progress) turns the reporter off with one warning.
+// so its Hurl page shows a run made on the host as it goes, and hands the
+// total and the results to the recorder of the run in the history. Best
+// effort: the run never depends on it. The first post that fails (the stend is
+// down or too old to take the progress) turns the posts off with one warning.
 type reporter struct {
 	url     string
 	root    string
@@ -24,19 +25,23 @@ type reporter struct {
 	client  *http.Client
 	warn    io.Writer
 	off     bool
+	rec     *recorder
 }
 
-// newReporter reports a run of the project at root to the stend at base;
+// newReporter reports a run of the project at root to the stend at base, under
+// the id of the run rec records (a new id when rec is nil), and to rec;
 // warnings go to warn.
-func newReporter(base, root string, warn io.Writer) *reporter {
+func newReporter(base, root string, rec *recorder,
+	warn io.Writer) *reporter {
 	return &reporter{
 		url:     base + "/api/hurl/progress",
 		root:    root,
-		run:     hurl.NewRunID(),
+		run:     rec.runID(),
 		service: filepath.Base(root),
 		// a post waits on the stend at most this long: the run goes on.
 		client: &http.Client{Timeout: 2 * time.Second},
 		warn:   warn,
+		rec:    rec,
 	}
 }
 
@@ -47,6 +52,7 @@ func (r *reporter) start(files []string, total int) {
 	for i, f := range files {
 		rel[i] = r.rel(f)
 	}
+	r.rec.start(total)
 	r.send(hurl.Progress{Type: hurl.ProgressStart, Files: rel, Total: total})
 }
 
@@ -55,8 +61,10 @@ func (r *reporter) running(file string) {
 	r.send(hurl.Progress{Type: hurl.ProgressRunning, File: r.rel(file)})
 }
 
-// done reports how file went.
-func (r *reporter) done(file string, o hurl.Outcome) {
+// done reports how file went in the matrix variant, "" without a matrix.
+// The stend gets no variant: its page shows the file's latest run.
+func (r *reporter) done(file, variant string, o hurl.Outcome) {
+	r.rec.done(r.rel(file), variant, o)
 	r.send(hurl.Progress{Type: hurl.ProgressDone, File: r.rel(file), Result: &o})
 }
 

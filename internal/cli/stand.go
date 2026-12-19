@@ -340,46 +340,50 @@ func (s *manifestStand) close() {
 }
 
 // cover builds the coverage report of the stand after a run (see
-// writeCoverage). Its problems are warnings: the result of the run stands.
-func (s *manifestStand) cover(ctx context.Context) {
-	if err := s.writeCoverage(ctx); err != nil {
+// writeCoverage) and tells whether it did. Its problems are warnings: the
+// result of the run stands.
+func (s *manifestStand) cover(ctx context.Context) bool {
+	built, err := s.writeCoverage(ctx)
+	if err != nil {
 		fmt.Fprintf(s.stderr, "[WARN] coverage: %v\n", err)
 	}
+	return built
 }
 
 // writeCoverage builds the coverage report of the stand when the
 // application runs with coverage: it stops and starts the application, so
 // that it writes its counters, then builds the report into the coverage
-// report directory of the stand.
-func (s *manifestStand) writeCoverage(ctx context.Context) error {
+// report directory of the stand. It tells whether it built the report.
+func (s *manifestStand) writeCoverage(ctx context.Context) (bool, error) {
 	env := s.env
 	if !env.Cover {
-		return nil
+		return false, nil
 	}
 	// an application with coverage writes its meta-data file when it starts
 	meta, err := filepath.Glob(filepath.Join(env.CoverDir(), "covmeta.*"))
 	if err != nil || len(meta) == 0 {
 		fmt.Fprintf(s.stderr, "[INFO] coverage: no counters in %s: the "+
 			"application runs without coverage\n", env.CoverDir())
-		return nil
+		return false, nil
 	}
 	if env.Source == "" {
-		return fmt.Errorf("the report needs the sources of the "+
+		return false, fmt.Errorf("the report needs the sources of the "+
 			"application: %w", sourcesUnknown(env, s.srcErr))
 	}
 	app := env.Manifest.App.Service
 	fmt.Fprintf(s.stderr, "[INFO] coverage: stopping and starting %s, so "+
 		"that it writes its counters\n", app)
 	if err := s.driver.Stop(ctx, env, app); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.driver.Start(ctx, env, app); err != nil {
-		return err
+		return false, err
 	}
-	return writeCoverage(s.stdout, s.buildCoverage, coverage.Options{
+	err = writeCoverage(s.stdout, s.buildCoverage, coverage.Options{
 		DataDir: env.CoverDir(),
 		SrcDir:  env.Source,
 		OutDir:  env.CoverReportDir(),
 		Title:   env.Manifest.Project,
 	})
+	return err == nil, err
 }

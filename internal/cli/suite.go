@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -23,9 +24,19 @@ type suiteCommand struct {
 	Verbose bool   `long:"verbose" short:"v" description:"verbose hurl output"`
 	Report  bool   `long:"report"  short:"r" description:"HTML report in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
 	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
+	// Run is the run of the history that the agent claimed for this
+	// process: it records into that run instead of a new one.
+	Run string `long:"run" value-name:"ID" hidden:"true" description:"record into the run ID of the history, which the agent claimed"`
 }
 
 func (c *suiteCommand) Execute(_ []string) error {
+	if c.Run != "" {
+		ctx, stop := signalContext()
+		defer stop()
+		return c.attached(ctx, func() (*target, error) {
+			return findTarget(c.Name, newStands)
+		})
+	}
 	t, err := findTarget(c.Name, newStands)
 	if err != nil {
 		return err
@@ -37,8 +48,47 @@ func (c *suiteCommand) Execute(_ []string) error {
 	return c.run(ctx, t)
 }
 
-// run runs the suites of the target t until ctx ends.
+// run runs the suites of the target t until ctx ends, recorded in the
+// history as a new run.
 func (c *suiteCommand) run(ctx context.Context, t *target) error {
+	rec, err := startRecord(ctx, t)
+	if err != nil {
+		return err
+	}
+	return c.recorded(ctx, t, rec)
+}
+
+// attached runs the suites into the run c.Run of the history, which the
+// agent claimed and keeps alive, on the target find returns. A run that is
+// not running is refused as it is; any error after the attach, a target
+// that is not found or not the run's included, ends the run aborted.
+func (c *suiteCommand) attached(ctx context.Context,
+	find func() (*target, error)) error {
+	rec, run, err := attachRecord(ctx, c.Run, os.Stderr)
+	if err != nil {
+		return err
+	}
+	t, err := find()
+	if err == nil {
+		err = checkAttached(run, t)
+	}
+	if err != nil {
+		rec.finish(err, "", "")
+		return err
+	}
+	rec.warn = t.stderr
+	return c.recorded(ctx, t, rec)
+}
+
+// recorded runs the suites of the target t until ctx ends; rec records the
+// run, and ends it once the coverage report is built.
+func (c *suiteCommand) recorded(ctx context.Context, t *target,
+	rec *recorder) (err error) {
+	var report, coverReport string
+	defer func() { rec.finish(err, report, coverReport) }()
+	if c.Report {
+		report = t.report
+	}
 	root := t.root
 	col, err := hurl.Discover(root)
 	if err != nil {
@@ -69,19 +119,21 @@ func (c *suiteCommand) run(ctx context.Context, t *target) error {
 		fmt.Fprintf(t.stderr, "[INFO] Stand: %s, stend at %s\n", t.env.ID(), ms.base)
 		st, base = ms, ms.base
 	}
-	err = c.loop(ctx, t, st, base, col)
-	if ms != nil && ctx.Err() == nil {
-		ms.cover(ctx)
+	err = c.loop(ctx, t, st, base, col, rec)
+	if ms != nil && ctx.Err() == nil && ms.cover(ctx) {
+		coverReport = t.env.CoverReportDir()
 	}
 	return err
 }
 
-// loop runs the suites of col on the stand st, whose stend is at base.
+// loop runs the suites of col on the stand st, whose stend is at base; rec
+// records them.
 func (c *suiteCommand) loop(ctx context.Context, t *target, st stand, base string,
-	col *hurl.Collection) error {
+	col *hurl.Collection, rec *recorder) error {
 	// The stend page shows the run live (best effort: a stend that is down or old
-	// only gets a warning). A run that returns early, on an error, ends aborted.
-	rep := newReporter(base, t.root, t.stderr)
+	// only gets a warning), under the id of the run in the history. A run that
+	// returns early, on an error, ends aborted.
+	rep := newReporter(base, t.root, rec, t.stderr)
 	var files []string
 	total := 0
 	for _, s := range col.Suites {
@@ -103,8 +155,9 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st stand, base strin
 
 	var passed, failed int
 	// runFiles runs the suite files with the before and between resets,
-	// injecting the variant's extra variables (extra) as --variable.
-	runFiles := func(s hurl.Suite, extra []string) error {
+	// injecting the variant's extra variables (extra) as --variable; variant
+	// is the label of the matrix variant, "" without a matrix.
+	runFiles := func(s hurl.Suite, variant string, extra []string) error {
 		if err := st.reset(ctx, s.Before); err != nil {
 			return fmt.Errorf("reset before=%q (%s): %w", s.Before, s.Name, err)
 		}
@@ -127,7 +180,7 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st stand, base strin
 			if ctx.Err() != nil {
 				return fmt.Errorf("interrupted at %s", f)
 			}
-			rep.done(f, hurl.RunOutcome(f, o, ok, time.Since(began)))
+			rep.done(f, variant, hurl.RunOutcome(f, o, ok, time.Since(began)))
 			if ok {
 				passed++
 			} else {
@@ -140,7 +193,7 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st stand, base strin
 	for _, s := range col.Suites {
 		variants, dropped := hurl.ExpandMatrix(s.Matrix)
 		if len(variants) == 0 {
-			if err := runFiles(s, nil); err != nil {
+			if err := runFiles(s, "", nil); err != nil {
 				return err
 			}
 			continue
@@ -173,7 +226,7 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st stand, base strin
 				}
 				usedAppEnv = true
 			}
-			if err := runFiles(s, hurlExtra); err != nil {
+			if err := runFiles(s, v.Label, hurlExtra); err != nil {
 				return err
 			}
 		}
@@ -190,9 +243,17 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st stand, base strin
 	}
 	fmt.Fprintf(t.stdout, "SUITE: passed=%d failed=%d (files=%d)\n", passed, failed, passed+failed)
 	if failed > 0 {
-		return fmt.Errorf("%d file(s) failed", failed)
+		return filesFailed(failed)
 	}
 	return nil
+}
+
+// filesFailed is the error of a run that ran all its files, this many of
+// them failed.
+type filesFailed int
+
+func (n filesFailed) Error() string {
+	return fmt.Sprintf("%d file(s) failed", int(n))
 }
 
 // printReportLink prints a file:// link to the HTML report in dir to w.

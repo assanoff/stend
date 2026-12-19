@@ -62,10 +62,10 @@ func TestReporterRun(t *testing.T) {
 	a, b := root+"/tests/01.s/01.a.hurl", root+"/tests/01.s/02.b.hurl"
 	ok := hurl.Outcome{OK: true, TimeMS: 13, AssertsOK: 65, AssertsTotal: 65, Requests: 5, Counted: true}
 
-	r := newReporter(s.URL, root, &warn)
+	r := newReporter(s.URL, root, nil, &warn)
 	r.start([]string{a, b}, 4)
 	r.running(a)
-	r.done(a, ok)
+	r.done(a, "", ok)
 	r.end(true)
 
 	got := s.posted()
@@ -116,7 +116,7 @@ func TestReporterStendAway(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var warn strings.Builder
-			r := newReporter(tt.base, "/p", &warn)
+			r := newReporter(tt.base, "/p", nil, &warn)
 
 			r.start([]string{"/p/tests/01.s/01.a.hurl"}, 1)
 			r.running("/p/tests/01.s/01.a.hurl")
