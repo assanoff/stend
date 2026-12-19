@@ -1,6 +1,8 @@
 package history
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -164,6 +166,52 @@ func TestIsRunID(t *testing.T) {
 	for name, want := range tests {
 		if got := isRunID(name); got != want {
 			t.Errorf("isRunID(%q) = %t, want %t", name, got, want)
+		}
+	}
+}
+
+// TestOpenRunDir: the directory of the files of a run opens as a root
+// that keeps reads inside it; an id that is not one and a run without
+// files are not found.
+func TestOpenRunDir(t *testing.T) {
+	s := openTestStore(t, newTestClock())
+	const id = "ABCDEFGHIJKLMNOP"
+	mkRunFiles(t, s, id)
+	secret := filepath.Join(s.Home(), "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := os.Symlink(secret, filepath.Join(s.RunDir(id), "leak.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := s.OpenRunDir(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if b, err := fs.ReadFile(root.FS(), "report/index.html"); err != nil ||
+		string(b) != "ok" {
+		t.Errorf("report/index.html: %q, %v", b, err)
+	}
+	for _, name := range []string{"leak.txt", "../../secret.txt"} {
+		if b, err := root.ReadFile(name); err == nil {
+			t.Errorf("%s read out of the run's directory: %q", name, b)
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Join(s.Home(), runsDir, "lower"),
+		0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"lower", "ABCDEFGHIJKLMNO1", "..", "",
+		"QRSTUVWXYZ234567"} {
+		if r, err := s.OpenRunDir(bad); !errors.Is(err, ErrNotFound) {
+			if r != nil {
+				_ = r.Close()
+			}
+			t.Errorf("OpenRunDir(%q): %v, want not found", bad, err)
 		}
 	}
 }

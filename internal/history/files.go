@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,25 @@ WHERE id IN (SELECT value FROM json_each(:ids)) AND finished_at < :before`,
 		n++
 	}
 	return n, errors.Join(errs...)
+}
+
+// OpenRunDir opens the directory of the files of the run id, runs/<id>/,
+// as an os.Root: what is read through it stays inside the directory, and
+// a symbolic link that leads out of it is refused. An id that does not
+// have the form of one, and a run without files, are ErrNotFound. The
+// caller closes the root.
+func (s *Store) OpenRunDir(id string) (*os.Root, error) {
+	if !isRunID(id) {
+		return nil, errorf(ErrNotFound, "no run %s", id)
+	}
+	root, err := os.OpenRoot(s.RunDir(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errorf(ErrNotFound, "no files of the run %s", id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("history: %w", err)
+	}
+	return root, nil
 }
 
 // isRunID tells whether name has the form of the id of a run.

@@ -30,8 +30,12 @@ import (
 	"github.com/assanoff/skit/rest/router"
 	"github.com/assanoff/skit/worker"
 
+	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/stand"
 	"github.com/assanoff/stend/internal/ui/assets"
+	"github.com/assanoff/stend/internal/version"
 )
 
 // shutdownTimeout bounds the graceful stop of the server.
@@ -52,6 +56,9 @@ type Config struct {
 	Agent bool
 	// Logger receives the log of the server; nil is slog.Default().
 	Logger *slog.Logger
+	// Driver finds the services of a stand, for its state; nil is docker
+	// compose on this machine.
+	Driver environ.Driver
 }
 
 // Server is stend server. New makes it listen, Run serves until a signal
@@ -60,6 +67,8 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	store   *history.Store
+	driver  environ.Driver
+	stands  stand.Loader // the stands of the projects, as stend up started them
 	ln      net.Listener
 	handler http.Handler
 
@@ -93,7 +102,12 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, errors.Join(err, ln.Close())
 	}
-	s := &Server{cfg: cfg, log: log, store: store, ln: ln}
+	driver := cfg.Driver
+	if driver == nil {
+		driver = &compose.Driver{Version: version.String()}
+	}
+	s := &Server{cfg: cfg, log: log, store: store, driver: driver,
+		stands: stand.Loader{Home: cfg.Home}, ln: ln}
 	n, err := store.InterruptStale(ctx)
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
@@ -192,6 +206,8 @@ func (s *Server) routes() http.Handler {
 	r.Handle("GET /assets/", http.StripPrefix("/assets/",
 		noCache(assets.Handler())))
 	r.HandleFunc("GET /health", s.health)
+	s.apiRoutes(r)
+	s.fileRoutes(r)
 	return r
 }
 

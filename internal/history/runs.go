@@ -279,29 +279,94 @@ func (s *Store) CreateRun(ctx context.Context, n NewRun) (Run, error) {
 		if err != nil {
 			return err
 		}
-		arg := map[string]any{
-			"id": id, "project_id": n.ProjectID, "dir": n.Dir,
-			"stand": n.Stand, "name": n.Name, "status": Queued,
-			"trigger": n.Trigger, "rerun_of": nullString(n.RerunOf),
-			"revision": n.Revision, "dirty": n.Dirty,
-			"stend_version": n.StendVersion, "pid": nil, "started": nil,
-			"now": now,
-		}
 		if n.PID > 0 {
 			if err := standFree(ctx, tx, n.Stand, now); err != nil {
 				return err
 			}
-			arg["status"], arg["pid"], arg["started"] = Running, n.PID, now
 		}
-		err = dbx.NamedExec(ctx, tx, `INSERT INTO runs (id, project_id, dir,
+		if err := insertRun(ctx, tx, id, n, now); err != nil {
+			return err
+		}
+		r, err = runByID(ctx, tx, id)
+		return err
+	})
+	return r, err
+}
+
+// insertRun inserts the run n with id at now: running by n.PID, or queued
+// when n.PID is 0.
+func insertRun(ctx context.Context, tx *dbx.Tx, id string, n NewRun,
+	now int64) error {
+	arg := map[string]any{
+		"id": id, "project_id": n.ProjectID, "dir": n.Dir,
+		"stand": n.Stand, "name": n.Name, "status": Queued,
+		"trigger": n.Trigger, "rerun_of": nullString(n.RerunOf),
+		"revision": n.Revision, "dirty": n.Dirty,
+		"stend_version": n.StendVersion, "pid": nil, "started": nil,
+		"now": now,
+	}
+	if n.PID > 0 {
+		arg["status"], arg["pid"], arg["started"] = Running, n.PID, now
+	}
+	return dbx.NamedExec(ctx, tx, `INSERT INTO runs (id, project_id, dir,
 stand, name, status, trigger, rerun_of, revision, dirty, stend_version, pid,
 alive_at, created_at, started_at, updated_at) VALUES (:id, :project_id,
 :dir, :stand, :name, :status, :trigger, :rerun_of, :revision, :dirty,
 :stend_version, :pid, :started, :now, :started, :now)`, arg)
+}
+
+// Rerun queues a new run for the agent that repeats the run id: the same
+// project, directory, stand and copy, made by t, TriggerRerun or
+// TriggerUI, with stendVersion, the version of stend that queues it. In
+// the same transaction it brings the project back when `stend project rm`
+// hid it, and ends the hold a failed run left on the stand; a person's
+// hold stays. A run without a stand, of a project tested without
+// .stend/stend.yaml, is refused (ErrInvalid): the agent has no stand to
+// run it on.
+func (s *Store) Rerun(ctx context.Context, id string, t Trigger,
+	stendVersion string) (Run, error) {
+	if t == TriggerCLI || !t.valid() {
+		return Run{}, errorf(ErrInvalid, "a rerun is queued for the "+
+			"agent: it cannot be made by %q", t)
+	}
+	newID := hurl.NewRunID()
+	var r Run
+	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+		cur, err := runByID(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		r, err = runByID(ctx, tx, id)
+		if cur.Stand == "" {
+			return errorf(ErrInvalid, "run %s tested %s without "+
+				".stend/stend.yaml: only a run of a stand can be rerun; run "+
+				"stend suite in that directory", id, cur.Dir)
+		}
+		arg := map[string]any{"project_id": cur.ProjectID,
+			"stand": cur.Stand, "user": ByUser, "now": now}
+		err = dbx.NamedExec(ctx, tx, `UPDATE projects SET removed_at = NULL
+WHERE id = :project_id AND removed_at IS NOT NULL`, arg)
+		if err != nil {
+			return err
+		}
+		err = dbx.NamedExec(ctx, tx, `UPDATE envs
+SET held_until = NULL, held_by = '', updated_at = :now
+WHERE id = :stand AND held_until IS NOT NULL AND held_by <> :user`, arg)
+		if err != nil {
+			return err
+		}
+		err = insertRun(ctx, tx, newID, NewRun{
+			ProjectID:    cur.ProjectID,
+			Dir:          cur.Dir,
+			Stand:        cur.Stand,
+			Name:         cur.Name,
+			Trigger:      t,
+			RerunOf:      id,
+			StendVersion: stendVersion,
+		}, now)
+		if err != nil {
+			return err
+		}
+		r, err = runByID(ctx, tx, newID)
 		return err
 	})
 	return r, err

@@ -905,3 +905,101 @@ func TestRunID(t *testing.T) {
 		}
 	}
 }
+
+// TestRerun: a rerun queues a run of the same project, directory, stand
+// and copy, which the agent then claims; it ends the hold a failed run
+// left on the stand and keeps a person's, and brings a hidden project
+// back. A run without a stand and a trigger of the CLI are refused.
+func TestRerun(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+
+	q, err := f.s.CreateRun(ctx, NewRun{ProjectID: f.orders.ID,
+		Dir: "/src/orders", Stand: standB, Name: "b",
+		Trigger: TriggerRerun})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := q.ID
+	f.claim()
+	f.finish(failed, Failed, "")
+	held := f.clock.now().Add(30 * time.Minute)
+	if err := f.s.Hold(ctx, standB, held, failed); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.move(time.Second)
+	r, err := f.s.Rerun(ctx, failed, TriggerUI, "v1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Run{ID: r.ID, ProjectID: f.orders.ID, Project: "orders",
+		Dir: "/src/orders", Stand: standB, Name: "b", Status: Queued,
+		Trigger: TriggerUI, RerunOf: failed, StendVersion: "v1.2.3",
+		CreatedAt: f.clock.now(), UpdatedAt: f.clock.now()}
+	if !reflect.DeepEqual(r, want) {
+		t.Errorf("rerun\n got %+v\nwant %+v", r, want)
+	}
+	if r.ID == failed || !isRunID(r.ID) {
+		t.Errorf("rerun id %q", r.ID)
+	}
+	if h, ok, _ := f.s.Held(ctx, standB, f.clock.now()); ok {
+		t.Errorf("the hold of the failed run stays: %+v", h)
+	}
+	if got := f.claim(); got != r.ID {
+		t.Errorf("claimed %q, want the rerun %s", got, r.ID)
+	}
+
+	// A person's hold stays, and the rerun waits for it.
+	f.finish(r.ID, Failed, "")
+	person := Hold{Until: f.clock.now().Add(time.Hour), By: ByUser}
+	if err := f.s.Hold(ctx, standB, person.Until, person.By); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := f.s.Rerun(ctx, r.ID, TriggerRerun, "v1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.Trigger != TriggerRerun || r2.RerunOf != r.ID {
+		t.Errorf("rerun of a rerun %+v", r2)
+	}
+	if h, ok, _ := f.s.Held(ctx, standB, f.clock.now()); !ok || h != person {
+		t.Errorf("a person's hold after a rerun: %+v, %t", h, ok)
+	}
+	if got := f.claim(); got != "" {
+		t.Errorf("claimed %s on a stand a person holds", got)
+	}
+
+	// A hidden project comes back with its rerun.
+	if _, err := f.s.RequestCancel(ctx, r2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.RemoveProject(ctx, "orders"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Rerun(ctx, r2.ID, TriggerUI, ""); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := f.s.Projects(ctx)
+	if err != nil || names(ps) != "orders" {
+		t.Errorf("projects after a rerun of a hidden one: %s, %v",
+			names(ps), err)
+	}
+
+	noStand := f.cli("", cliPID)
+	_, err = f.s.Rerun(ctx, noStand.ID, TriggerUI, "")
+	if !errors.Is(err, ErrInvalid) ||
+		!strings.Contains(err.Error(), "without .stend/stend.yaml") {
+		t.Errorf("rerun of a run without a stand: %v", err)
+	}
+	if _, err := f.s.Rerun(ctx, failed, TriggerCLI, ""); !errors.Is(err,
+		ErrInvalid) {
+		t.Errorf("rerun by the CLI trigger: %v", err)
+	}
+	if _, err := f.s.Rerun(ctx, "NOSUCHRUN", TriggerUI, ""); !errors.Is(err,
+		ErrNotFound) {
+		t.Errorf("rerun of an unknown run: %v", err)
+	}
+	if n, err := f.s.Runs(ctx, RunFilter{}); err != nil || len(n) != 5 {
+		t.Errorf("runs after the refusals: %d, %v; want 5", len(n), err)
+	}
+}
