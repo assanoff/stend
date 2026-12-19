@@ -40,3 +40,16 @@ func TestLines(t *testing.T) {
 		t.Errorf("stream =\n%q\nwant\n%q", got, want)
 	}
 }
+
+// TestLinesHTML: the markup of lines is what a page gets of a message of
+// Lines: its data lines joined.
+func TestLinesHTML(t *testing.T) {
+	got := LinesHTML([]string{"up <app>", "", "a & b"})
+	want := "<div>up &lt;app&gt;</div>\n<div></div>\n<div>a &amp; b</div>"
+	if got != want {
+		t.Errorf("LinesHTML = %q, want %q", got, want)
+	}
+	if got := LinesHTML(nil); got != "" {
+		t.Errorf("LinesHTML(nil) = %q, want none", got)
+	}
+}

@@ -507,6 +507,9 @@ func TestEvents_Run(t *testing.T) {
 
 	e := openEvents(t, s, "?run="+r.ID)
 	e.want("status", part(partStatus), `run-status">running<`)
+	e.want("actions", part(partActions), "/rerun", "Ctrl-C")
+	e.want("inputs", part(partInputs), "/src/orders")
+	e.want("files", part(partFiles), "/log.txt")
 	e.want("results", part(partResults), "no results yet")
 	if m := e.next(); m != part(partLog)+"</div>" {
 		t.Errorf("the log emptied: %q", m)
@@ -549,6 +552,10 @@ func TestEvents_Run(t *testing.T) {
 	}
 	e.want("status at the end", part(partStatus), `run-status">failed<`,
 		", took ", `<p class="run-error">1 file failed</p>`)
+	m := e.want("actions at the end", part(partActions), "/rerun")
+	if strings.Contains(m, "Cancel") {
+		t.Errorf("an ended run can be canceled: %s", m)
+	}
 
 	// The results did not change at the end: the log comes next.
 	f, err = os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
@@ -585,6 +592,9 @@ func TestEvents_RunQueued(t *testing.T) {
 	}
 	e := openEvents(t, s, "?run="+r.ID)
 	e.want("status", part(partStatus), `run-status">queued<`)
+	e.want("actions", part(partActions), "/cancel")
+	e.want("inputs", part(partInputs))
+	e.want("files", part(partFiles), "No files yet")
 	e.want("results", part(partResults))
 	e.want("log", part(partLog))
 
@@ -596,12 +606,21 @@ func TestEvents_RunQueued(t *testing.T) {
 	e.want("status when held", part(partStatus), "waiting: held until",
 		"the stand is held until", "by a person")
 
-	// Its results did not change: the status alone.
+	// Its results did not change: the status, the buttons, the revision it
+	// no longer waits for and the files.
 	if _, err := s.store.RequestCancel(ctx, r.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.want("status when canceled", part(partStatus),
 		`run-status">canceled<`)
+	if m := e.want("actions when canceled", part(partActions),
+		"/rerun"); strings.Contains(m, "/cancel") {
+		t.Errorf("a canceled run can be canceled: %s", m)
+	}
+	e.want("inputs when canceled", part(partInputs),
+		"unknown: not in git, or the suites did not start")
+	e.want("files when canceled", part(partFiles),
+		"No report, coverage report or log is kept for this run.")
 }
 
 // TestEvents_Refused: a stream of nothing known is refused before it

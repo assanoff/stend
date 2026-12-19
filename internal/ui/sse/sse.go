@@ -47,11 +47,21 @@ func Line(w http.ResponseWriter, rc *http.ResponseController, text string) {
 // message: a page takes a burst of output in one swap. A line holds no
 // line break.
 func Lines(w http.ResponseWriter, rc *http.ResponseController, lines []string) {
+	Message(w, rc, LinesHTML(lines))
+}
+
+// LinesHTML is the markup of lines in a log, as Lines sends them: a <div>
+// of each, escaped, one under the other. A page that shows a log before
+// its stream adds to it renders it so.
+func LinesHTML(lines []string) string {
 	var b strings.Builder
-	for _, l := range lines {
-		b.WriteString("<div>" + html.EscapeString(l) + "</div>\n")
+	for i, l := range lines {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("<div>" + html.EscapeString(l) + "</div>")
 	}
-	Message(w, rc, b.String())
+	return b.String()
 }
 
 // Part puts markup into the part of the run view marked data-sse-<name>

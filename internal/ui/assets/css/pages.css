@@ -2,7 +2,7 @@
  * → pages). Every page loads every layer (shell.HeadAssets), so a boosted
  * navigation never misses a page's styles. Sections:
  *   hurl runner · markdown (doc.md) · scenario builder · querier · api docs ·
- *   mockserver · stend server (projects, runs) */
+ *   mockserver · stend server (projects, runs, a run) */
 
 /* ===== hurl runner ======================================================= */
 
@@ -2193,7 +2193,8 @@ summary.case-head::-webkit-details-marker {
 /* ===== stend server ====================================================== */
 
 /* The pages of stend server (internal/server/ui). The rows of the runs list
- * are the markup the live events swap (internal/server/fragments.go). */
+ * and the parts of the page of a run are the markup the live events swap
+ * (internal/server/fragments.go). */
 
 .project-add {
   max-width: 48rem;
@@ -2277,4 +2278,191 @@ summary.case-head::-webkit-details-marker {
   padding: var(--space-6) var(--space-2);
   color: var(--muted-foreground);
   text-align: center;
+}
+
+/* the page of a run: its status and buttons over its inputs and files, then
+ * its results as a tree and its log */
+.run-alert {
+  margin-bottom: var(--space-4);
+}
+
+.run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.run-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.run-state > p {
+  flex-basis: 100%;
+}
+
+.run-waiting {
+  color: var(--warning);
+  font-size: var(--text-sm);
+}
+
+.run-error {
+  color: var(--destructive);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.run-actions-note {
+  max-width: 24rem;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+
+.run-inputs {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1-5) var(--space-4);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.run-inputs dt {
+  color: var(--muted-foreground);
+}
+
+.run-inputs dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.run-stand-link,
+.run-files a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.run-stand-link {
+  margin-left: var(--space-2);
+}
+
+.run-files-part:not(:empty) {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.run-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.run-files-note {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.run-files + .run-files-note {
+  margin-top: var(--space-2);
+}
+
+.run-page > .section-label {
+  margin-top: var(--space-6);
+}
+
+.run-results,
+.run-results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-results ul {
+  margin-top: var(--space-1);
+  padding-left: var(--space-5);
+  border-left: 1px solid var(--border);
+}
+
+.run-suite + .run-suite {
+  margin-top: var(--space-3);
+}
+
+.run-suite-name {
+  font-weight: var(--weight-semibold);
+}
+
+.run-suite.is-failed > .run-suite-name,
+.run-file-group.is-failed > .run-file {
+  color: var(--destructive);
+}
+
+.run-suite-count,
+.run-file-count,
+.run-asserts,
+.run-ms {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+}
+
+.run-result,
+.run-file-group {
+  padding: var(--space-1) 0;
+  font-size: var(--text-sm);
+}
+
+.run-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.run-file,
+.run-variant {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* the log is a column of lines, one <div> each: the newlines between them
+ * are not lines of their own, an empty line keeps its height */
+.run-log {
+  white-space: normal;
+}
+
+.run-log > div {
+  white-space: pre-wrap;
+}
+
+.run-log > div:empty::before {
+  content: " ";
+}
+
+.run-log-note {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.run-log:not(:empty) + .run-log-note {
+  display: none;
 }

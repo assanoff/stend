@@ -1,20 +1,22 @@
 package server
 
 // The fragments of the pages that the live events swap (events.go): the
-// rows of the runs and environments lists, and the status and results of
-// the run page. A page renders them the same way, so that a swap changes
-// only what changed; what a fragment holds may grow with the pages, its
-// ids and its place in the page are the contract of events.go.
+// rows of the runs and environments lists, and the parts of the run page.
+// A page renders them the same way, so that a swap changes only what
+// changed; what a fragment holds may grow with the pages, its ids and its
+// place in the page are the contract of events.go.
 
 import (
 	"fmt"
 	"html"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/ui/shell"
 )
 
 // The ids of the bodies of the lists, which a stream swaps whole.
@@ -124,10 +126,40 @@ func statusTag(r history.Run, hold history.Hold, now time.Time) string {
 		statusClasses[r.Status], esc(text))
 }
 
-// runStatus is the part status of the run page of r: its status, counts
-// and times, why it waits and the error it ended with. hold is the hold of
-// its stand, now the time it is shown at.
-func runStatus(r history.Run, hold history.Hold, now time.Time) string {
+// runView is a run as its page shows it: the run with its results, the
+// hold of its stand and the files the history keeps of it, at now; agent
+// tells whether the server executes the queue.
+type runView struct {
+	run   history.Run
+	hold  history.Hold
+	files keptFiles
+	agent bool
+	now   time.Time
+}
+
+// runPart is a part of the run page that its live events fill: the inner
+// HTML of the element marked data-sse-<name>.
+type runPart struct {
+	name, markup string
+}
+
+// parts returns the parts of the run page of v, in the order the page
+// shows them and its stream sends them: the status, the buttons, the
+// inputs, the files and the results of the run.
+func (v runView) parts() []runPart {
+	return []runPart{
+		{partStatus, runStatus(v)},
+		{partActions, runActions(v.run)},
+		{partInputs, runInputs(v.run)},
+		{partFiles, runFileLinks(v.run, v.files)},
+		{partResults, runResults(v.run.Results)},
+	}
+}
+
+// runStatus is the part status of the run page of v: its status, counts
+// and times, why it waits and the error it ended with.
+func runStatus(v runView) string {
+	r, hold, now := v.run, v.hold, v.now
 	var b strings.Builder
 	b.WriteString(statusTag(r, hold, now))
 	if !r.StartedAt.IsZero() {
@@ -147,6 +179,11 @@ func runStatus(r history.Run, hold history.Hold, now time.Time) string {
 		fmt.Fprintf(&b, `<p class="run-waiting">the stand is held until `+
 			`%s by %s</p>`, timeHTML(hold.Until), esc(holder(hold.By)))
 	}
+	if r.Status == history.Queued && !v.agent {
+		b.WriteString(`<p class="run-waiting">this stend server runs no ` +
+			`agent: the run waits in the queue until stend server --agent ` +
+			`runs</p>`)
+	}
 	if r.Error != "" {
 		fmt.Fprintf(&b, `<p class="run-error">%s</p>`, esc(r.Error))
 	}
@@ -154,40 +191,215 @@ func runStatus(r history.Run, hold history.Hold, now time.Time) string {
 	return b.String()
 }
 
-// runResults is the part results of the run page: the results by suite,
-// in the order the suites ran, failed first in each suite, with their
-// matrix variants.
+// runActions is the part actions of the run page of r: its buttons Rerun
+// and Cancel, as stend rerun and stend cancel allow them, with why one
+// cannot be used. A rerun needs the stand of a run; a cancel, a run that
+// waits in the queue or that the agent runs: a run of stend suite in a
+// terminal is stopped there.
+func runActions(r history.Run) string {
+	id := esc(r.ID)
+	var b, note strings.Builder
+	b.WriteString(`<div class="btn-group">`)
+	rerun := shell.IconHTML("rotate-ccw", false, "") + "Rerun"
+	if r.Stand != "" {
+		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
+			`action="/runs/%s/rerun"><button type="submit" `+
+			`class="btn btn-outline" title="Queue a run of the same stand">`+
+			`%s</button></form>`, id, rerun)
+	} else {
+		fmt.Fprintf(&b, `<button type="button" class="btn btn-outline" `+
+			`disabled>%s</button>`, rerun)
+		note.WriteString("Tested without .stend/stend.yaml: only a run of " +
+			"a stand can be rerun.")
+	}
+	cancel := shell.IconHTML("x", false, "") + "Cancel"
+	switch {
+	case r.Status == history.Queued ||
+		r.Status == history.Running && r.Agent() && !r.CancelRequested:
+		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
+			`action="/runs/%s/cancel"><button type="submit" `+
+			`class="btn btn-danger">%s</button></form>`, id, cancel)
+	case r.Status == history.Running:
+		fmt.Fprintf(&b, `<button type="button" class="btn btn-danger" `+
+			`disabled>%s</button>`, cancel)
+		if note.Len() > 0 {
+			note.WriteString(" ")
+		}
+		if r.Agent() {
+			note.WriteString("Cancel requested: the agent stops the run, " +
+				"and it ends canceled.")
+		} else {
+			fmt.Fprintf(&note, "It runs in a terminal: stop it with Ctrl-C "+
+				"in its terminal (pid %d).", r.PID)
+		}
+	}
+	b.WriteString(`</div>`)
+	if note.Len() > 0 {
+		fmt.Fprintf(&b, `<p class="run-actions-note">%s</p>`,
+			esc(note.String()))
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// triggers say, for a person, what made a run.
+var triggers = map[history.Trigger]string{
+	history.TriggerCLI:   "stend suite in a terminal",
+	history.TriggerRerun: "stend rerun",
+	history.TriggerUI:    "the button Rerun of a page",
+}
+
+// runInputs is the part inputs of the run page of r: what it ran, from
+// where and on which stand, with the link to the UI of its stand through
+// the proxy, and what made it.
+func runInputs(r history.Run) string {
+	var b strings.Builder
+	item := func(name, value string) {
+		fmt.Fprintf(&b, "<dt>%s</dt><dd>%s</dd>\n", name, value)
+	}
+	b.WriteString(`<dl class="run-inputs">` + "\n")
+	item("Project", fmt.Sprintf(`<a href="/runs?%s">%s</a>`,
+		esc(url.Values{"project": {r.Project}}.Encode()), esc(r.Project)))
+	item("Directory", `<span class="code">`+esc(r.Dir)+`</span>`)
+	item("Stand", standHTML(r))
+	item("Revision", revisionHTML(r))
+	version := "unknown"
+	if r.StendVersion != "" {
+		version = `<span class="code">` + esc(r.StendVersion) + `</span>`
+	}
+	item("stend", version)
+	item("Trigger", esc(triggers[r.Trigger]))
+	if r.RerunOf != "" {
+		item("Rerun of", fmt.Sprintf(`<a class="run-id" href="/runs/%s">`+
+			`%s</a>`, esc(r.RerunOf), esc(r.RerunOf)))
+	}
+	item("Created", timeHTML(r.CreatedAt))
+	b.WriteString("</dl>\n")
+	return b.String()
+}
+
+// standHTML is the stand of the run r among its inputs, with the link to
+// its UI through the proxy (/envs/<id>/).
+func standHTML(r history.Run) string {
+	if r.Stand == "" {
+		return `none: tested without <span class="code">.stend/stend.yaml` +
+			`</span>`
+	}
+	s := `<span class="code">` + esc(r.Stand) + `</span>`
+	if r.Name != "" {
+		s += " (the copy " + esc(r.Name) + ")"
+	}
+	return s + fmt.Sprintf(` <a class="run-stand-link" href="/envs/%s/">%s`+
+		`open its UI</a>`, esc(r.Stand),
+		shell.IconHTML("external-link", false, "icon-sm"))
+}
+
+// shortRevision is how many characters of a revision the page shows; the
+// whole of it is in the title.
+const shortRevision = 12
+
+// revisionHTML is the revision of the sources of the run r among its
+// inputs, and whether they had uncommitted changes. A run of the agent
+// learns it when its suites start.
+func revisionHTML(r history.Run) string {
+	switch {
+	case r.Revision != "":
+		s := fmt.Sprintf(`<span class="code" title="%s">%s</span>`,
+			esc(r.Revision), esc(r.Revision[:min(len(r.Revision),
+				shortRevision)]))
+		if r.Dirty {
+			s += " with uncommitted changes"
+		}
+		return s
+	case !r.Agent():
+		return "unknown: not in git"
+	case !r.Status.Final():
+		return "not known yet: stend suite records it when it starts"
+	}
+	return "unknown: not in git, or the suites did not start"
+}
+
+// keptFiles tells which files of a run the history keeps: its report, its
+// coverage report and its log.
+type keptFiles struct {
+	report, coverage, log bool
+}
+
+// runFileLinks is the part files of the run page of r: the links to the
+// files the history keeps of it, files, or why there are none.
+func runFileLinks(r history.Run, files keptFiles) string {
+	id := esc(r.ID)
+	var b strings.Builder
+	link := func(kept bool, href, icon, text string) {
+		if kept {
+			fmt.Fprintf(&b, `<li><a href="/runs/%s/%s">%s%s</a></li>`+"\n",
+				id, href, shell.IconHTML(icon, false, "icon-sm"), text)
+		}
+	}
+	kept := files != keptFiles{}
+	if kept {
+		b.WriteString(`<ul class="run-files">` + "\n")
+		link(files.report, "report/", "file-text", "Report")
+		link(files.coverage, "coverage/", "code", "Coverage report")
+		link(files.log, logFile, "file-text", "Log")
+		b.WriteString("</ul>\n")
+	}
+	var note string
+	switch {
+	case !kept && !r.Status.Final():
+		note = "No files yet: the report and the coverage report are kept " +
+			"when the run ends."
+	case !kept:
+		note = "No report, coverage report or log is kept for this run."
+	case files.report && r.Stand == "":
+		note = "The report may hold earlier runs too: without " +
+			".stend/stend.yaml hurl adds each run to the report/ of the " +
+			"project."
+	}
+	if note != "" {
+		fmt.Fprintf(&b, `<p class="run-files-note">%s</p>`+"\n", esc(note))
+	}
+	return b.String()
+}
+
+// runResults is the part results of the run page: the results as a tree
+// of their suites, in the order the suites ran, the files of a suite and
+// the matrix variants of a file; in a suite and in a file, what failed
+// comes first.
 func runResults(results []history.Result) string {
 	if len(results) == 0 {
 		return `<p class="text-muted">no results yet</p>` + "\n"
 	}
-	var suites []string
-	bySuite := map[string][]history.Result{}
-	for _, res := range results {
-		suite, _ := suiteFile(res.File)
-		if _, ok := bySuite[suite]; !ok {
-			suites = append(suites, suite)
-		}
-		bySuite[suite] = append(bySuite[suite], res)
-	}
 	var b strings.Builder
 	b.WriteString(`<ul class="run-results">` + "\n")
-	for _, suite := range suites {
-		list := bySuite[suite]
-		slices.SortStableFunc(list, func(a, b history.Result) int {
-			return failedFirst(a.OK) - failedFirst(b.OK)
-		})
-		passed := 0
-		for _, res := range list {
-			if res.OK {
-				passed++
+	for _, suite := range groupResults(results, suiteOf) {
+		fmt.Fprintf(&b, `<li class="run-suite is-%s"><span `+
+			`class="run-suite-name">%s</span> <span class="run-suite-count">`+
+			`%d/%d</span><ul>`+"\n", suite.state(), esc(suite.name),
+			suite.passed, len(suite.results))
+		files := groupResults(suite.results, fileOf)
+		failedFirst(files)
+		for _, file := range files {
+			if !file.matrix() {
+				for _, res := range file.results {
+					b.WriteString(resultItem(res, `<span class="run-file">`+
+						esc(file.short())+`</span>`))
+				}
+				continue
 			}
-		}
-		fmt.Fprintf(&b, `<li class="run-suite"><span class="run-suite-name">`+
-			`%s</span> <span class="run-suite-count">%d/%d</span><ul>`+"\n",
-			esc(suite), passed, len(list))
-		for _, res := range list {
-			b.WriteString(resultItem(res))
+			fmt.Fprintf(&b, `<li class="run-file-group is-%s"><span `+
+				`class="run-file">%s</span> <span class="run-file-count">`+
+				`%d/%d</span><ul>`+"\n", file.state(), esc(file.short()),
+				file.passed, len(file.results))
+			variants := groupResults(file.results, variantOf)
+			failedFirst(variants)
+			for _, v := range variants {
+				for _, res := range v.results {
+					b.WriteString(resultItem(res, `<span class="run-variant">[`+
+						esc(res.Variant)+`]</span>`))
+				}
+			}
+			b.WriteString("</ul></li>\n")
 		}
 		b.WriteString("</ul></li>\n")
 	}
@@ -195,32 +407,106 @@ func runResults(results []history.Result) string {
 	return b.String()
 }
 
-// resultItem is the item of the result res in the results of a run.
-func resultItem(res history.Result) string {
+// resultItem is the item of the result res in the results of a run, which
+// name names: its file in a suite, or its variant in a file.
+func resultItem(res history.Result, name string) string {
 	state, class := "ok", "tag-success"
 	if !res.OK {
 		state, class = "failed", "tag-error"
 	}
-	_, file := suiteFile(res.File)
-	variant := ""
-	if res.Variant != "" {
-		variant = ` <span class="run-variant">[` + esc(res.Variant) +
-			`]</span>`
-	}
 	return fmt.Sprintf(`<li class="run-result is-%s" title="%s">`+
-		`<span class="tag %s">%s</span> <span class="run-file">%s</span>%s `+
+		`<span class="tag %s">%s</span> %s `+
 		`<span class="run-asserts">%d/%d asserts</span> `+
 		`<span class="run-ms">%d ms</span></li>`+"\n",
-		state, esc(res.TestID), class, state, esc(file), variant,
+		state, esc(res.TestID), class, state, name,
 		res.AssertsOK, res.Asserts, res.TimeMS)
 }
 
-// failedFirst orders a result that failed before one that passed.
-func failedFirst(ok bool) int {
-	if ok {
-		return 1
+// resultGroup is the results of a suite, a file or a variant, in the
+// order they ran, and how many of them passed.
+type resultGroup struct {
+	name    string
+	results []history.Result
+	passed  int
+}
+
+// failed tells whether a result of g failed.
+func (g resultGroup) failed() bool {
+	return g.passed < len(g.results)
+}
+
+// state is failed when a result of g failed, else ok.
+func (g resultGroup) state() string {
+	if g.failed() {
+		return "failed"
 	}
-	return 0
+	return "ok"
+}
+
+// matrix tells whether the results of g, those of a file, are of matrix
+// variants.
+func (g resultGroup) matrix() bool {
+	return slices.ContainsFunc(g.results, func(r history.Result) bool {
+		return r.Variant != ""
+	})
+}
+
+// short is the name of the file of g, a group of a file, in its suite.
+func (g resultGroup) short() string {
+	_, name := suiteFile(g.name)
+	return name
+}
+
+// groupResults returns results grouped by what key gives each, the groups
+// in the order of their first result.
+func groupResults(results []history.Result,
+	key func(history.Result) string) []resultGroup {
+	var groups []resultGroup
+	at := map[string]int{}
+	for _, res := range results {
+		k := key(res)
+		i, ok := at[k]
+		if !ok {
+			i = len(groups)
+			at[k] = i
+			groups = append(groups, resultGroup{name: k})
+		}
+		groups[i].results = append(groups[i].results, res)
+		if res.OK {
+			groups[i].passed++
+		}
+	}
+	return groups
+}
+
+// suiteOf, fileOf and variantOf are the keys of the groups of results.
+func suiteOf(res history.Result) string {
+	suite, _ := suiteFile(res.File)
+	return suite
+}
+
+func fileOf(res history.Result) string {
+	return res.File
+}
+
+func variantOf(res history.Result) string {
+	return res.Variant
+}
+
+// failedFirst orders the groups that failed before those that passed,
+// each in the order they ran.
+func failedFirst(groups []resultGroup) {
+	slices.SortStableFunc(groups, func(a, b resultGroup) int {
+		return rank(a) - rank(b)
+	})
+}
+
+// rank is 0 for a group that failed, 1 for one that passed.
+func rank(g resultGroup) int {
+	if g.failed() {
+		return 0
+	}
+	return 1
 }
 
 // suiteFile returns the suite of file, a path of the project with slashes

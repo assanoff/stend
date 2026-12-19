@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/version"
 )
 
 // page sends GET path to the server s and returns the answer, which must
@@ -407,7 +409,8 @@ func TestPages_HistoryError(t *testing.T) {
 	if err := s.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/projects", "/runs"} {
+	for _, path := range []string{"/projects", "/runs",
+		"/runs/AAAAAAAAAAAAAAAA"} {
 		a := call(s, "GET", path, "")
 		if a.status != 500 || !strings.HasPrefix(a.header.Get(
 			"Content-Type"), "text/plain") {
@@ -418,5 +421,523 @@ func TestPages_HistoryError(t *testing.T) {
 	a := postForm(s, "/projects", url.Values{"dir": {t.TempDir()}})
 	if a.status != 500 {
 		t.Errorf("POST /projects: %d %s, want 500", a.status, a.body)
+	}
+	for _, path := range []string{"/runs/AAAAAAAAAAAAAAAA/rerun",
+		"/runs/AAAAAAAAAAAAAAAA/cancel"} {
+		a := postForm(s, path, nil)
+		if a.status != 500 || !strings.HasPrefix(a.header.Get(
+			"Content-Type"), "text/plain") {
+			t.Errorf("POST %s: %d %q %s, want 500 in plain text", path,
+				a.status, a.header.Get("Content-Type"), a.body)
+		}
+	}
+}
+
+// runBed is a running server whose history holds a run of each kind the
+// run page shows, of the project orders (with a manifest) and legacy
+// (without one).
+type runBed struct {
+	s   *Server
+	dir string // the directory of orders
+	// running runs in a terminal on the copy b, with results of a matrix
+	// suite and of a plain one, and no files yet.
+	running history.Run
+	// passed ran in a terminal, with a report and a coverage report.
+	passed history.Run
+	// failed is a rerun of passed by the agent, with a log.
+	failed history.Run
+	// canceled was canceled in the queue; interrupted lost its process.
+	canceled, interrupted history.Run
+	// legacy ran in a terminal without a manifest, with a report.
+	legacy history.Run
+	// agent is a run of the agent; canceling one whose cancel was
+	// requested, on the copy c; queued waits for the stand of agent.
+	agent, canceling, queued history.Run
+}
+
+// newRunBed returns a runBed on a server that runs no agent.
+func newRunBed(t *testing.T) *runBed {
+	t.Helper()
+	ctx := t.Context()
+	b := &runBed{dir: newProject(t, "orders")}
+	var orders history.Project
+	b.s, orders = newEventsServer(t, &fakeDriver{}, b.dir)
+	s := b.s
+	for _, name := range []string{"", "b", "c"} {
+		id := "stend-orders"
+		if name != "" {
+			id += "_" + name
+		}
+		if err := s.store.EnsureEnv(ctx, id, orders.ID, b.dir,
+			name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must := func(r history.Run, err error) history.Run {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	claim := func(want history.Run) history.Run {
+		t.Helper()
+		got, ok, err := s.store.Claim(ctx, 777)
+		if err != nil || !ok || got.ID != want.ID {
+			t.Fatalf("Claim: %+v, %t, %v: want %s", got, ok, err, want.ID)
+		}
+		return got
+	}
+	reread := func(r history.Run) history.Run {
+		t.Helper()
+		return must(s.store.Run(ctx, r.ID))
+	}
+
+	b.passed = finished(t, s, history.NewRun{ProjectID: orders.ID,
+		Dir: b.dir, Stand: "stend-orders", StendVersion: "v1.2.3",
+		Revision: "0123456789abcdef0123456789abcdef01234567", Dirty: true},
+		history.Passed, true)
+	writeFile(t, filepath.Join(s.store.RunDir(b.passed.ID), "report",
+		"index.html"), "<p>report</p>")
+	writeFile(t, filepath.Join(s.store.RunDir(b.passed.ID), "coverage",
+		"index.html"), "<p>coverage</p>")
+
+	b.failed = claim(must(s.store.Rerun(ctx, b.passed.ID,
+		history.TriggerUI, "v1.2.4")))
+	writeFile(t, filepath.Join(s.store.RunDir(b.failed.ID), logFile),
+		"[AGENT] stend up\n<up> done\n")
+	if _, err := s.store.FinishRun(ctx, b.failed.ID, history.Failed,
+		""); err != nil {
+		t.Fatal(err)
+	}
+	b.failed = reread(b.failed)
+
+	b.canceled = must(s.store.Rerun(ctx, b.passed.ID,
+		history.TriggerRerun, "v1.2.4"))
+	b.canceled = must(s.store.RequestCancel(ctx, b.canceled.ID))
+
+	old := time.Now().Add(-history.StaleAfter - time.Minute)
+	st, err := history.Open(ctx, s.cfg.Home,
+		history.WithClock(func() time.Time { return old }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.interrupted = must(st.CreateRun(ctx, history.NewRun{
+		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders",
+		Trigger: history.TriggerCLI, PID: 4242}))
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.InterruptStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.interrupted = reread(b.interrupted)
+
+	legacy, err := s.store.EnsureProject(ctx, "legacy", "/src/legacy",
+		false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.legacy = finished(t, s, history.NewRun{ProjectID: legacy.ID,
+		Dir: "/src/legacy"}, history.Passed, true)
+	writeFile(t, filepath.Join(s.store.RunDir(b.legacy.ID), "report",
+		"index.html"), "<p>report</p>")
+
+	b.agent = claim(must(s.store.Rerun(ctx, b.passed.ID, history.TriggerUI,
+		"v1.2.4")))
+	b.canceling = claim(must(s.store.CreateRun(ctx, history.NewRun{
+		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_c",
+		Name: "c", Trigger: history.TriggerUI})))
+	b.canceling = must(s.store.RequestCancel(ctx, b.canceling.ID))
+	b.queued = must(s.store.Rerun(ctx, b.passed.ID, history.TriggerUI,
+		"v1.2.4"))
+
+	b.running = must(s.store.CreateRun(ctx, history.NewRun{
+		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_b",
+		Name: "b", Trigger: history.TriggerCLI, PID: os.Getpid()}))
+	for _, res := range []history.Result{
+		{File: "tests/01.orders/01.create.hurl", Variant: "locale=en",
+			OK: true, TimeMS: 12, AssertsOK: 2, Asserts: 2},
+		{File: "tests/01.orders/01.create.hurl", Variant: "locale=de",
+			OK: true},
+		{File: "tests/01.orders/02.list.hurl", Variant: "locale=en",
+			OK: true},
+		{File: "tests/01.orders/02.list.hurl", Variant: "locale=de",
+			AssertsOK: 1, Asserts: 3},
+		{File: "tests/02.billing/01.pay.hurl", OK: true},
+		{File: "tests/02.billing/02.refund.hurl"},
+	} {
+		if _, err := s.store.AddResult(ctx, b.running.ID, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.running = reread(b.running)
+	return b
+}
+
+// wantRunPage checks that the page of the run id is the run page whose
+// parts and log are what its live events start with, and returns the page
+// and the markup of its parts, by name; log tells whether the run has
+// lines of log.
+func wantRunPage(t *testing.T, s *Server, id string,
+	log bool) (string, map[string]string) {
+	t.Helper()
+	body := page(t, s, "/runs/"+id, 200).body
+	wantHas(t, body, "<title>Run "+id+" - stend</title>",
+		`<a href="/runs" class="nav-link active" hx-boost="true">Runs</a>`,
+		`<section class="run-page" hx-sse:connect="/events?run=`+id+
+			`" hx-config="sse.reconnectMaxDelay:5s" `+
+			`hx-target="find [data-sse-log]" `+
+			`hx-swap="beforeend scroll:bottom settle:0">`)
+	e := openEvents(t, s, "?run="+id)
+	parts := map[string]string{}
+	for _, name := range []string{partStatus, partActions, partInputs,
+		partFiles, partResults} {
+		m := e.next()
+		markup, ok := strings.CutPrefix(m, part(name))
+		if !ok {
+			t.Fatalf("the stream sends\n%s\nfor its part %s", m, name)
+		}
+		markup = strings.TrimSuffix(markup, "</div>")
+		if !strings.Contains(body, "data-sse-"+name+">"+markup+"</div>") {
+			t.Errorf("the page shows no part %s as the stream sends it:\n"+
+				"%s\npage:\n%s", name, markup, body)
+		}
+		parts[name] = markup
+	}
+	if m := e.next(); m != part(partLog)+"</div>" {
+		t.Errorf("the log emptied: %q", m)
+	}
+	if log {
+		parts[partLog] = e.next()
+	}
+	if !strings.Contains(body, "data-sse-log>"+parts[partLog]+"</div>") {
+		t.Errorf("the page shows no log as the stream sends it:\n%s\n"+
+			"page:\n%s", parts[partLog], body)
+	}
+	return body, parts
+}
+
+// TestRunPage: the page of each kind of run shows its status, its buttons
+// as the CLI allows them, its inputs, its files, its results as a tree and
+// its log, in the markup its live events start with.
+func TestRunPage(t *testing.T) {
+	b := newRunBed(t)
+	pid := strconv.Itoa(os.Getpid())
+	tests := []struct {
+		name     string
+		run      history.Run
+		log      bool
+		has, not map[string][]string // by part; "" for the page
+	}{
+		{name: "running in a terminal", run: b.running,
+			has: map[string][]string{
+				partStatus: {`run-status">running<`,
+					"<b>4</b> passed, <b>2</b> failed"},
+				partActions: {`action="/runs/` + b.running.ID + `/rerun"`,
+					`<button type="button" class="btn btn-danger" disabled>`,
+					"It runs in a terminal: stop it with Ctrl-C in its " +
+						"terminal (pid " + pid + ")."},
+				partInputs: {"<dt>Stand</dt><dd><span class=\"code\">" +
+					"stend-orders_b</span> (the copy b) <a " +
+					`class="run-stand-link" href="/envs/stend-orders_b/">`,
+					"<dd>stend suite in a terminal</dd>",
+					"<dd>unknown: not in git</dd>"},
+				partFiles: {"No files yet: the report and the coverage " +
+					"report are kept when the run ends."},
+				"": {"No log: stend suite in a terminal prints its " +
+					"output there."},
+			},
+			not: map[string][]string{partActions: {"/cancel"},
+				partInputs: {"Rerun of"}, partFiles: {"<a "}}},
+		{name: "passed", run: b.passed,
+			has: map[string][]string{
+				partStatus: {`run-status">passed<`, ", took "},
+				partInputs: {`<a href="/runs?project=orders">orders</a>`,
+					`<span class="code">` + html.EscapeString(b.dir),
+					`<span class="code" title="0123456789abcdef0123456789` +
+						`abcdef01234567">0123456789ab</span> with ` +
+						"uncommitted changes",
+					`<dd><span class="code">v1.2.3</span></dd>`},
+				partFiles: {`<a href="/runs/` + b.passed.ID + `/report/">`,
+					`<a href="/runs/` + b.passed.ID + `/coverage/">`},
+			},
+			not: map[string][]string{partActions: {"Cancel", "note"},
+				partFiles: {"log.txt", "No ", "earlier runs"}}},
+		{name: "failed, of the agent", run: b.failed, log: true,
+			has: map[string][]string{
+				partStatus:  {`run-status">failed<`},
+				partActions: {`/rerun"`},
+				partInputs: {"<dd>the button Rerun of a page</dd>",
+					`<dt>Rerun of</dt><dd><a class="run-id" href="/runs/` +
+						b.passed.ID + `">`,
+					"unknown: not in git, or the suites did not start"},
+				partFiles: {`<a href="/runs/` + b.failed.ID + `/log.txt">`},
+				partLog: {"<div>[AGENT] stend up</div>\n" +
+					"<div>&lt;up&gt; done</div>"},
+			},
+			not: map[string][]string{partActions: {"Cancel"},
+				partFiles: {"report/", "coverage/"}}},
+		{name: "canceled in the queue", run: b.canceled,
+			has: map[string][]string{
+				partStatus: {`run-status">canceled<`},
+				partInputs: {"<dd>stend rerun</dd>"},
+				partFiles: {"No report, coverage report or log is kept " +
+					"for this run."},
+				"": {"No log is kept for this run."},
+			},
+			not: map[string][]string{partStatus: {"run-counts"},
+				partActions: {"Cancel"}}},
+		{name: "interrupted", run: b.interrupted,
+			has: map[string][]string{
+				partStatus: {`run-status">interrupted<`,
+					`<p class="run-error">its process (pid 4242) gave no ` +
+						"heartbeat"},
+			},
+			not: map[string][]string{partActions: {"Cancel"}}},
+		{name: "without a manifest", run: b.legacy,
+			has: map[string][]string{
+				partActions: {`<button type="button" ` +
+					`class="btn btn-outline" disabled>`,
+					"Tested without .stend/stend.yaml: only a run of a " +
+						"stand can be rerun."},
+				partInputs: {"<dt>Stand</dt><dd>none: tested without " +
+					`<span class="code">.stend/stend.yaml</span></dd>`},
+				partFiles: {`<a href="/runs/` + b.legacy.ID + `/report/">`,
+					"The report may hold earlier runs too"},
+			},
+			not: map[string][]string{partActions: {"<form", "Cancel"},
+				partInputs: {"/envs/"}}},
+		{name: "running, of the agent", run: b.agent,
+			has: map[string][]string{
+				partStatus: {`run-status">running<`},
+				partActions: {`<form class="inline-form" method="post" ` +
+					`action="/runs/` + b.agent.ID + `/cancel"><button ` +
+					`type="submit" class="btn btn-danger">`},
+				partInputs: {"not known yet: stend suite records it when " +
+					"it starts"},
+				"": {"No output yet: the agent writes here what stend up " +
+					"and stend suite print for the run."},
+			},
+			not: map[string][]string{partActions: {"disabled", "note"}}},
+		{name: "canceling", run: b.canceling,
+			has: map[string][]string{
+				partStatus: {`run-status">canceling<`},
+				partActions: {`class="btn btn-danger" disabled>`,
+					"Cancel requested: the agent stops the run, and it " +
+						"ends canceled."},
+				partInputs: {"(the copy c)", `href="/envs/stend-orders_c/"`},
+			},
+			not: map[string][]string{partActions: {"/cancel"}}},
+		{name: "queued without an agent", run: b.queued,
+			has: map[string][]string{
+				partStatus: {`run-status">queued<`,
+					"this stend server runs no agent: the run waits in " +
+						"the queue until stend server --agent runs"},
+				partActions: {`action="/runs/` + b.queued.ID + `/cancel"`},
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, shown := wantRunPage(t, b.s, tt.run.ID, tt.log)
+			check := func(name string, parts []string, has bool) {
+				t.Helper()
+				in := body
+				if name != "" {
+					in = shown[name]
+				}
+				if has {
+					wantHas(t, in, parts...)
+				} else {
+					wantHasNot(t, in, parts...)
+				}
+			}
+			for name, parts := range tt.has {
+				check(name, parts, true)
+			}
+			for name, parts := range tt.not {
+				check(name, parts, false)
+			}
+		})
+	}
+}
+
+// TestRunResults: the results of a run are a tree of their suites, in the
+// order they ran, the files of a suite and the variants of a file; what
+// failed comes first in a suite and in a file.
+func TestRunResults(t *testing.T) {
+	results := []history.Result{
+		{File: "tests/01.orders/01.create.hurl", Variant: "locale=en",
+			OK: true},
+		{File: "tests/01.orders/02.list.hurl", Variant: "locale=en",
+			OK: true},
+		{File: "tests/01.orders/02.list.hurl", Variant: "locale=de"},
+		{File: "tests/01.orders/01.create.hurl", Variant: "locale=de",
+			OK: true},
+		{File: "tests/02.billing/01.pay.hurl", OK: true},
+		{File: "tests/02.billing/02.refund.hurl"},
+		{File: "tests/03.users/01.add.hurl", OK: true},
+	}
+	got := runResults(results)
+	nameRE := regexp.MustCompile(
+		`class="run-(?:suite-name|file|variant)">([^<]*)<`)
+	var order []string
+	for _, n := range nameRE.FindAllStringSubmatch(got, -1) {
+		order = append(order, n[1])
+	}
+	want := []string{"01.orders", "02.list.hurl", "[locale=de]",
+		"[locale=en]", "01.create.hurl", "[locale=en]", "[locale=de]",
+		"02.billing", "02.refund.hurl", "01.pay.hurl", "03.users",
+		"01.add.hurl"}
+	if strings.Join(order, " ") != strings.Join(want, " ") {
+		t.Errorf("the tree is\n%v\nwant\n%v\n%s", order, want, got)
+	}
+	wantHas(t, got,
+		`<li class="run-suite is-failed"><span class="run-suite-name">`+
+			`01.orders</span> <span class="run-suite-count">3/4</span>`,
+		`<li class="run-file-group is-failed"><span class="run-file">`+
+			`02.list.hurl</span> <span class="run-file-count">1/2</span>`,
+		`<li class="run-file-group is-ok"><span class="run-file">`+
+			`01.create.hurl</span> <span class="run-file-count">2/2</span>`,
+		`<li class="run-suite is-ok"><span class="run-suite-name">`+
+			`03.users</span> <span class="run-suite-count">1/1</span>`)
+	if strings.Count(got, "run-file-group") != 2 {
+		t.Errorf("files of a suite without a matrix are grouped:\n%s", got)
+	}
+	if got := runResults(nil); got != `<p class="text-muted">no results `+
+		"yet</p>\n" {
+		t.Errorf("no results: %q", got)
+	}
+}
+
+// TestRunPage_NotFound: the page of a run the history does not know says
+// so, and connects to no events.
+func TestRunPage_NotFound(t *testing.T) {
+	s := newServer(t, Config{Driver: &fakeDriver{}})
+	for path, id := range map[string]string{
+		"/runs/NOSUCHRUN2345678": "NOSUCHRUN2345678",
+		"/runs/%3Cb%3E":          "<b>",
+	} {
+		a := page(t, s, path, 404)
+		wantHas(t, a.body, "<title>Run "+html.EscapeString(id)+
+			" - stend</title>", `<div class="alert alert-error run-alert" `+
+			`role="alert">no run `+html.EscapeString(id)+`</div>`)
+		wantHasNot(t, a.body, "hx-sse:connect", "data-sse-", "<b>")
+	}
+}
+
+// TestRunPage_Rerun: the button Rerun queues a run of the agent on the
+// stand of the run, as the API does, and goes to its page; a run without a
+// manifest is refused on its page with why; a page of another site cannot
+// rerun a run.
+func TestRunPage_Rerun(t *testing.T) {
+	b := newRunBed(t)
+	ctx := t.Context()
+	count := func() int {
+		t.Helper()
+		runs, err := b.s.store.Runs(ctx, history.RunFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(runs)
+	}
+	before := count()
+
+	a := postForm(b.s, "/runs/"+b.failed.ID+"/rerun", nil)
+	id, ok := strings.CutPrefix(a.header.Get("Location"), "/runs/")
+	if a.status != 303 || !ok {
+		t.Fatalf("rerun: %d to %q, want 303 to the page of the new run",
+			a.status, a.header.Get("Location"))
+	}
+	r, err := b.s.store.Run(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != history.Queued || r.Trigger != history.TriggerUI ||
+		r.RerunOf != b.failed.ID || r.Stand != "stend-orders" ||
+		r.Dir != b.dir || r.StendVersion != version.String() {
+		t.Errorf("the rerun %+v", r)
+	}
+	body := page(t, b.s, "/runs/"+id, 200).body
+	wantHas(t, body, `run-status">queued<`, `<dt>Rerun of</dt>`)
+
+	for _, refused := range []struct {
+		id     string
+		status int
+		msg    string
+	}{
+		{b.legacy.ID, 400, "run " + b.legacy.ID + " tested /src/legacy " +
+			"without .stend/stend.yaml: only a run of a stand can be rerun"},
+		{"NOSUCHRUN2345678", 404, "no run NOSUCHRUN2345678"},
+	} {
+		a := postForm(b.s, "/runs/"+refused.id+"/rerun", nil)
+		wantPage(t, a, refused.status)
+		wantHas(t, a.body, `<div class="alert alert-error run-alert" `+
+			`role="alert">`+html.EscapeString(refused.msg))
+	}
+	wantHas(t, postForm(b.s, "/runs/"+b.legacy.ID+"/rerun", nil).body,
+		`data-sse-status>`, `hx-sse:connect="/events?run=`+b.legacy.ID)
+
+	req := httptest.NewRequest("POST", "http://localhost:7070/runs/"+
+		b.failed.ID+"/rerun", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	if a := serve(b.s.Handler(), req); a.status != 403 {
+		t.Errorf("a rerun of another site: %d %s, want 403", a.status,
+			a.body)
+	}
+	if n := count(); n != before+1 {
+		t.Errorf("%d runs, want %d: the refused reruns queued some", n,
+			before+1)
+	}
+}
+
+// TestRunPage_Cancel: the button Cancel ends a queued run at once and asks
+// the agent to stop its run, as the CLI and the API do, and goes back to
+// the page of the run; a run in a terminal and a run that has ended are
+// refused on their page with why.
+func TestRunPage_Cancel(t *testing.T) {
+	b := newRunBed(t)
+	ctx := t.Context()
+	for _, run := range []history.Run{b.queued, b.agent} {
+		a := postForm(b.s, "/runs/"+run.ID+"/cancel", nil)
+		if a.status != 303 || a.header.Get("Location") != "/runs/"+run.ID {
+			t.Fatalf("cancel of %s: %d to %q, want 303 to its page",
+				run.Status, a.status, a.header.Get("Location"))
+		}
+	}
+	queued, err := b.s.store.Run(ctx, b.queued.ID)
+	if err != nil || queued.Status != history.Canceled {
+		t.Errorf("the queued run after cancel: %+v, %v", queued, err)
+	}
+	agent, err := b.s.store.Run(ctx, b.agent.ID)
+	if err != nil || agent.Status != history.Running ||
+		!agent.CancelRequested {
+		t.Errorf("the run of the agent after cancel: %+v, %v", agent, err)
+	}
+	wantHas(t, page(t, b.s, "/runs/"+b.agent.ID, 200).body,
+		`run-status">canceling<`, "Cancel requested")
+
+	for _, refused := range []struct {
+		id     string
+		status int
+		msg    string
+	}{
+		{b.running.ID, 409, "run " + b.running.ID + " runs in a terminal: " +
+			"stop it with Ctrl-C in its terminal (pid " +
+			strconv.Itoa(os.Getpid()) + ")"},
+		{b.passed.ID, 409, "run " + b.passed.ID + " has ended: passed"},
+		{b.queued.ID, 409, "run " + b.queued.ID + " has ended: canceled"},
+		{"NOSUCHRUN2345678", 404, "no run NOSUCHRUN2345678"},
+	} {
+		a := postForm(b.s, "/runs/"+refused.id+"/cancel", nil)
+		wantPage(t, a, refused.status)
+		wantHas(t, a.body, `<div class="alert alert-error run-alert" `+
+			`role="alert">`+html.EscapeString(refused.msg))
+	}
+	running, err := b.s.store.Run(ctx, b.running.ID)
+	if err != nil || running.Status != history.Running ||
+		running.CancelRequested {
+		t.Errorf("the run in a terminal after a refused cancel: %+v, %v",
+			running, err)
 	}
 }

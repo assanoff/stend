@@ -82,6 +82,31 @@ type RunsView struct {
 	Error string
 }
 
+// RunView is the page of a run.
+type RunView struct {
+	ID      string
+	Project string // the project of the run; "" when there is no such run
+	// Events is the URL of the live events of the run; "" when the page
+	// shows no run.
+	Events string
+	// The parts of the run that the events fill, as the markup of the
+	// inner HTML of the elements marked data-sse-status, -actions,
+	// -inputs, -files and -results: its status, its buttons Rerun and
+	// Cancel, its inputs, the links to its files and its results.
+	StatusHTML  string
+	ActionsHTML string
+	InputsHTML  string
+	FilesHTML   string
+	ResultsHTML string
+	// LogHTML is the markup of the lines of its log so far, which the
+	// events add to; LogNote says why there are none.
+	LogHTML string
+	LogNote string
+	// Error says why the run is not shown, or why an action on it was
+	// refused.
+	Error string
+}
+
 // runsURL is the runs page of the project.
 func runsURL(project string) templ.SafeURL {
 	return templ.SafeURL("/runs?" + url.Values{"project": {project}}.Encode())

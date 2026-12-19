@@ -48,6 +48,27 @@ func (s *Server) runFiles(w http.ResponseWriter, r *http.Request) {
 		http.FileServerFS(runFS{root.FS()})).ServeHTTP(w, r)
 }
 
+// keptFiles returns which files the history keeps of the run id, as its
+// page links them: report/ and coverage/ with their index.html, and
+// log.txt. A file that cannot be read inside the directory of the run is
+// not kept.
+func (s *Server) keptFiles(id string) keptFiles {
+	root, err := s.store.OpenRunDir(id)
+	if err != nil {
+		return keptFiles{}
+	}
+	defer root.Close()
+	has := func(name string) bool {
+		fi, err := root.Stat(name)
+		return err == nil && fi.Mode().IsRegular()
+	}
+	return keptFiles{
+		report:   has("report/index.html"),
+		coverage: has("coverage/index.html"),
+		log:      has(logFile),
+	}
+}
+
 // runFS is the files of a run, through its os.Root. A file that is not
 // there is not found, and so is one that the root refuses, as the target
 // of a symbolic link outside the directory: http.FileServerFS would answer
