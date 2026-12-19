@@ -85,6 +85,7 @@ type Server struct {
 	driver  environ.Driver
 	stands  stand.Loader // the stands of the projects, as stend up started them
 	hub     *hub         // the live events of the pages
+	proxy   *proxy       // the UIs of the stands
 	ln      net.Listener
 	handler http.Handler
 
@@ -138,6 +139,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		hub:    newHub(store, log),
 		ln:     ln,
 	}
+	s.proxy = newProxy(s)
 	if cfg.Agent {
 		s.agent, err = agent.New(agent.Config{
 			Store:         store,
@@ -160,7 +162,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		log.Info("runs whose process went away are interrupted", "runs", n)
 	}
 	s.handler = middleware.AccessLog(log)(middleware.Panics(log)(
-		dispatch(s.routes(), http.NotFoundHandler())))
+		dispatch(s.routes(), s.proxy)))
 	return s, nil
 }
 
@@ -195,9 +197,9 @@ func (s *Server) Handler() http.Handler {
 
 // Run serves until a signal (SIGINT, SIGTERM) or the end of ctx, along
 // with the removal of the files of old runs and the agent, then stops
-// gracefully and closes the server. The live events of the pages end
-// first, so the graceful stop waits on no open page; the agent then stops
-// its runs.
+// gracefully and closes the server. The live events of the pages and the
+// requests to the stands end first, so the graceful stop waits on no open
+// page; the agent then stops its runs.
 func (s *Server) Run(ctx context.Context) error {
 	cl := closer.New()
 	cl.AddNamed("server", s.Close)
@@ -216,8 +218,8 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.agent != nil {
 		runnables = append(runnables, s.agent)
 	}
-	// Last, so that it stops first.
-	runnables = append(runnables, s.hub)
+	// Last, so that they stop first.
+	runnables = append(runnables, s.proxy, s.hub)
 	s.log.Info("stend server listening", "url", "http://"+s.Addr().String(),
 		"home", s.cfg.Home, "agent", s.cfg.Agent)
 	return app.Run(ctx, app.RunConfig{
@@ -227,11 +229,13 @@ func (s *Server) Run(ctx context.Context) error {
 	}, runnables...)
 }
 
-// Close stops listening, ends the live events and closes the history. Run
-// closes the server when it ends; calls after the first do nothing.
+// Close stops listening, ends the live events and the requests to the
+// stands, and closes the history. Run closes the server when it ends;
+// calls after the first do nothing.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
 		s.hub.close()
+		s.proxy.close()
 		err := s.ln.Close()
 		if errors.Is(err, net.ErrClosed) { // closed by the HTTP server
 			err = nil
@@ -259,6 +263,7 @@ func (s *Server) routes() http.Handler {
 		noCache(assets.Handler())))
 	r.HandleFunc("GET /health", s.health)
 	r.HandleFunc("GET /events", s.serveEvents)
+	r.HandleFunc("GET /envs/{id}/", s.openEnv)
 	s.apiRoutes(r)
 	s.fileRoutes(r)
 	return r

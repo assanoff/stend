@@ -154,7 +154,8 @@ func TestServer_Routes(t *testing.T) {
 			url: "http://evil.example:7070/health", status: 421,
 			body: `"error":"unknown host \"evil.example:7070\"`},
 		{name: "the host of a stand goes to the proxy", method: "GET",
-			url: "http://orders.localhost:7070/health", status: 404},
+			url: "http://orders.localhost:7070/health", status: 404,
+			body: "No stand stend-orders"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

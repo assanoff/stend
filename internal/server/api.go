@@ -390,19 +390,29 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 // respondEnv answers the environment id with the state of its stand.
 func (s *Server) respondEnv(w http.ResponseWriter, r *http.Request,
 	id string) {
-	envs, err := s.store.Envs(r.Context())
+	e, err := s.findEnv(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	respond(w, r, http.StatusOK, s.toEnv(r.Context(), e, time.Now()))
+}
+
+// findEnv returns the environment id of the history; one it does not know
+// is a history.ErrNotFound.
+func (s *Server) findEnv(ctx context.Context, id string) (history.Env,
+	error) {
+	envs, err := s.store.Envs(ctx)
+	if err != nil {
+		return history.Env{}, err
+	}
 	for _, e := range envs {
 		if e.ID == id {
-			respond(w, r, http.StatusOK, s.toEnv(r.Context(), e, time.Now()))
-			return
+			return e, nil
 		}
 	}
-	s.fail(w, r, fmt.Errorf("no environment %s: %w", id,
-		history.ErrNotFound))
+	return history.Env{}, fmt.Errorf("no environment %s: %w", id,
+		history.ErrNotFound)
 }
 
 // toEnv returns the environment e in the API, with its hold at now and the
@@ -419,29 +429,43 @@ func (s *Server) toEnv(ctx context.Context, e history.Env,
 }
 
 // envState returns the state of the stand of the environment e on this
-// machine, and why it is not up: the stand its directory and name open
-// now (internal/stand), and its sidecar.
+// machine, and why it is not up.
 func (s *Server) envState(ctx context.Context,
 	e history.Env) (state, msg string) {
 	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
 	defer cancel()
+	if _, err := s.sidecar(ctx, e); err != nil {
+		return stateOf(err), err.Error()
+	}
+	return stateUp, ""
+}
+
+// sidecar returns the base URL on this machine of the sidecar of the stand
+// of the environment e: the stand its directory and name open now
+// (internal/stand). A stand that is not up is a stand.ErrNotUp, one of
+// another checkout an environ.ErrForeign.
+func (s *Server) sidecar(ctx context.Context, e history.Env) (string,
+	error) {
 	env, err := s.stands.Open(e.Dir, e.Name)
-	if err == nil && env.ID() != e.ID {
-		err = fmt.Errorf("%s is now the project %s, whose stand is %s",
+	if err != nil {
+		return "", err
+	}
+	if env.ID() != e.ID {
+		return "", fmt.Errorf("%s is now the project %s, whose stand is %s",
 			e.Dir, env.Manifest.Project, env.ID())
 	}
-	if err == nil {
-		_, err = stand.SidecarURL(ctx, s.driver, env)
-	}
+	return stand.SidecarURL(ctx, s.driver, env)
+}
+
+// stateOf returns the state of a stand whose sidecar is not found for err.
+func stateOf(err error) string {
 	switch {
-	case err == nil:
-		return stateUp, ""
 	case errors.Is(err, stand.ErrNotUp):
-		return stateDown, err.Error()
+		return stateDown
 	case errors.Is(err, environ.ErrForeign):
-		return stateForeign, err.Error()
+		return stateForeign
 	}
-	return stateError, err.Error()
+	return stateError
 }
 
 // decode reads the JSON body of r, at most maxBody, into v; an empty body
