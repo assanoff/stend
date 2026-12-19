@@ -138,7 +138,7 @@ func TestCheck_Healthy(t *testing.T) {
 	f := &fakeDocker{}
 	s, out, _ := testStands(t, filepath.Join(root, ".stend"), &fakeDriver{})
 	s.runner, s.version = f.run, "v1.4.0"
-	s.environ = []string{"PATH=/usr/bin", "DOCKER_HOST=unix:///run/x.sock"}
+	s.Environ = []string{"PATH=/usr/bin", "DOCKER_HOST=unix:///run/x.sock"}
 
 	if err := (&checkCommand{}).run(context.Background(), s); err != nil {
 		t.Fatal(err)
@@ -426,7 +426,7 @@ func TestCheck_Problems(t *testing.T) {
 			if err == nil || err.Error() != wantErr {
 				t.Errorf("err = %v, want %s", err, wantErr)
 			}
-			want := strings.NewReplacer("ROOT", root, "HOME", s.home).
+			want := strings.NewReplacer("ROOT", root, "HOME", s.Home).
 				Replace(tt.want)
 			if out.String() != want {
 				t.Errorf("output:\n%s\nwant:\n%s", out, want)

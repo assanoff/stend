@@ -25,6 +25,7 @@ import (
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
 )
 
 // manifestVar turns the manifest off for the commands that test a project:
@@ -36,10 +37,10 @@ const manifestVar = "STEND_MANIFEST"
 // follow a Ctrl-C.
 const closeTimeout = 10 * time.Second
 
-// stand is what the loop of stend suite and stend run does to the stand it
-// tests: the resets of suite.conf, the application env of the matrix, and
-// the options the files run with.
-type stand interface {
+// testedStand is what the loop of stend suite and stend run does to the
+// stand it tests: the resets of suite.conf, the application env of the
+// matrix, and the options the files run with.
+type testedStand interface {
 	// reset applies a reset strategy of suite.conf: "", none,
 	// truncate:<tables>, truncate-restart:<tables> or remigrate.
 	reset(ctx context.Context, spec string) error
@@ -93,15 +94,15 @@ func findTarget(name string,
 	if err != nil {
 		return nil, err
 	}
-	m, vars, err := s.load(paths)
+	m, vars, err := s.Load(paths)
 	if err != nil {
 		return nil, err
 	}
 	t := &target{root: m.Path(m.Dir), stdout: s.stdout, stderr: s.stderr,
-		s: s, env: s.env(m, vars, name)}
+		s: s, env: s.Env(m, vars, name)}
 	t.report = t.env.ReportDir()
 	// only the coverage report needs the sources
-	if t.srcErr, err = s.started(t.env); err != nil {
+	if t.srcErr, err = s.Started(t.env); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -208,16 +209,17 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 		return nil, nil
 	}
 	env, m := t.env, t.env.Manifest
-	services, err := liveServices(ctx, t.s.driver, env)
+	services, err := stand.LiveServices(ctx, t.s.driver, env)
 	if err != nil {
 		return nil, err
 	}
 	for _, name := range []string{m.Stend.Service, m.App.Service} {
-		if _, err := runningService(env, services, name); err != nil {
+		if _, err := stand.RunningService(env, services, name); err != nil {
 			return nil, err
 		}
 	}
-	base, err := serviceURL(env, services, m.Stend.Service, m.Stend.Port)
+	base, err := stand.ServiceURL(env, services, m.Stend.Service,
+		m.Stend.Port)
 	if err != nil {
 		return nil, err
 	}

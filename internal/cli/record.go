@@ -237,7 +237,7 @@ func historyOff() (bool, error) {
 // stands of the manifest, else $STEND_HOME or ~/.stend.
 func (t *target) home() (string, error) {
 	if t.s != nil {
-		return t.s.home, nil
+		return t.s.Home, nil
 	}
 	return manifest.Home()
 }

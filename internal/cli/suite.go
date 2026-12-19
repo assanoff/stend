@@ -108,7 +108,7 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 
 	// Without a manifest the stend is at --url; with one it is the sidecar.
 	base := c.base()
-	var st stand = makeStand{root: root, base: base, stdout: t.stdout,
+	var st testedStand = makeStand{root: root, base: base, stdout: t.stdout,
 		stderr: t.stderr}
 	ms, err := t.openStand(ctx)
 	if err != nil {
@@ -128,8 +128,8 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 
 // loop runs the suites of col on the stand st, whose stend is at base; rec
 // records them.
-func (c *suiteCommand) loop(ctx context.Context, t *target, st stand, base string,
-	col *hurl.Collection, rec *recorder) error {
+func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
+	base string, col *hurl.Collection, rec *recorder) error {
 	// The stend page shows the run live (best effort: a stend that is down or old
 	// only gets a warning), under the id of the run in the history. A run that
 	// returns early, on an error, ends aborted.

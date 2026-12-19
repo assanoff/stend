@@ -101,7 +101,7 @@ func (k *checker) manifest() check {
 	m, err := manifest.Load(k.paths)
 	var vars *manifest.Env
 	if err == nil {
-		vars, err = m.Expand(k.s.lookup)
+		vars, err = m.Expand(k.s.Lookup)
 	}
 	if err != nil {
 		r.problems = problems(err)
@@ -131,7 +131,7 @@ func (k *checker) manifest() check {
 // enough. Neither needs the manifest.
 func (k *checker) docker(ctx context.Context) check {
 	r := check{name: "docker"}
-	c := &compose.Command{Environ: k.s.environ, Runner: k.s.runner}
+	c := &compose.Command{Environ: k.s.Environ, Runner: k.s.runner}
 	server, err := c.ServerVersion(ctx)
 	if errors.Is(err, compose.ErrNoDocker) {
 		r.problems = []error{compose.ErrNoDocker}
@@ -160,7 +160,7 @@ func (k *checker) sources() check {
 		r.skipped = needsManifest
 		return r
 	}
-	dir, err := k.s.source(k.m, "")
+	dir, err := k.s.Source(k.m, "")
 	switch {
 	case err != nil:
 		r.problems = problems(err)
@@ -184,7 +184,7 @@ func (k *checker) services(ctx context.Context) check {
 		r.skipped = "needs docker compose"
 		return r
 	}
-	env := k.s.env(k.m, k.vars, "")
+	env := k.s.Env(k.m, k.vars, "")
 	env.Source = k.source
 	c, err := compose.New(env, k.s.runner)
 	if err != nil {

@@ -34,7 +34,7 @@ func (c *pruneCommand) Execute(args []string) error {
 // compose projects whose containers all carry environ.ManagedLabel are
 // stands: prune leaves every other project alone.
 func (c *pruneCommand) run(ctx context.Context, s *stands) error {
-	p := &compose.Pruner{Runner: s.runner, Environ: s.environ,
+	p := &compose.Pruner{Runner: s.runner, Environ: s.Environ,
 		Progress: s.stderr}
 	all, err := p.Stands(ctx)
 	if err != nil {

@@ -46,7 +46,7 @@ func bedHome(t *testing.T, tb *testbed) string {
 	t.Helper()
 	home := t.TempDir()
 	if tb.s != nil {
-		home = tb.s.home
+		home = tb.s.Home
 	}
 	t.Setenv("STEND_HOME", home)
 	return home
