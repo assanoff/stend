@@ -266,6 +266,7 @@ func (s *Server) routes() http.Handler {
 	r.HandleFunc("GET /envs/{id}/", s.openEnv)
 	s.apiRoutes(r)
 	s.fileRoutes(r)
+	s.pageRoutes(r)
 	return r
 }
 

@@ -2,7 +2,7 @@
  * → pages). Every page loads every layer (shell.HeadAssets), so a boosted
  * navigation never misses a page's styles. Sections:
  *   hurl runner · markdown (doc.md) · scenario builder · querier · api docs ·
- *   mockserver */
+ *   mockserver · stend server (projects, runs) */
 
 /* ===== hurl runner ======================================================= */
 
@@ -2188,4 +2188,93 @@ summary.case-head::-webkit-details-marker {
   .visualization-filters-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ===== stend server ====================================================== */
+
+/* The pages of stend server (internal/server/ui). The rows of the runs list
+ * are the markup the live events swap (internal/server/fragments.go). */
+
+.project-add {
+  max-width: 48rem;
+}
+
+.project-add-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.project-add-row .btn {
+  flex: none;
+}
+
+.project-add-hint {
+  margin-top: var(--space-2);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+#projects > .alert {
+  margin-bottom: var(--space-4);
+}
+
+.project-name {
+  white-space: nowrap;
+}
+
+.project-dir {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+.project-last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.run-id,
+.run-id a {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.run-counts,
+.run-times {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.runs-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.runs-filter .form-group {
+  min-width: 12rem;
+  margin-bottom: 0;
+}
+
+.runs-table .run-passed,
+.runs-table .run-failed {
+  font-family: var(--font-mono);
+  text-align: right;
+}
+
+.runs-table .run-row.is-failed .run-failed {
+  color: var(--destructive);
+  font-weight: var(--weight-semibold);
+}
+
+.runs-empty td {
+  padding: var(--space-6) var(--space-2);
+  color: var(--muted-foreground);
+  text-align: center;
 }

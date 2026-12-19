@@ -199,16 +199,7 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	switch {
-	case req.Dir == "":
-		badRequest(w, r, "dir: the directory of the project is needed")
-		return
-	case !filepath.IsAbs(req.Dir):
-		badRequest(w, r, fmt.Sprintf("dir %s: want an absolute path",
-			req.Dir))
-		return
-	}
-	name, dir, hasManifest, err := stand.ProjectOf(filepath.Clean(req.Dir))
+	name, dir, hasManifest, err := projectOfDir(req.Dir)
 	if err != nil {
 		badRequest(w, r, err.Error())
 		return
@@ -219,6 +210,22 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, r, http.StatusOK, toProject(p))
+}
+
+// projectOfDir returns the project of the directory dir, an absolute
+// path, as stand.ProjectOf finds it; the error says why dir is not the
+// directory of a project.
+func projectOfDir(dir string) (name, root string, manifest bool,
+	err error) {
+	switch {
+	case dir == "":
+		return "", "", false,
+			errors.New("dir: the directory of the project is needed")
+	case !filepath.IsAbs(dir):
+		return "", "", false,
+			fmt.Errorf("dir %s: want an absolute path", dir)
+	}
+	return stand.ProjectOf(filepath.Clean(dir))
 }
 
 // removeProject hides the project {name}; its runs stay.
@@ -484,22 +491,26 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// fail answers r with err: with the status its kind means, or 500, which
-// is logged.
+// fail answers r with err: with the status its kind means; a 500 is
+// logged.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
-	status := http.StatusInternalServerError
+	writeError(w, r, s.statusOf(r, err), err.Error())
+}
+
+// statusOf returns the status of the answer of r that fails with err: the
+// one its kind means, or 500, which it logs.
+func (s *Server) statusOf(r *http.Request, err error) int {
 	switch {
 	case errors.Is(err, history.ErrNotFound):
-		status = http.StatusNotFound
+		return http.StatusNotFound
 	case errors.Is(err, history.ErrConflict):
-		status = http.StatusConflict
+		return http.StatusConflict
 	case errors.Is(err, history.ErrInvalid):
-		status = http.StatusBadRequest
-	default:
-		s.log.ErrorContext(r.Context(), "stend server", "method", r.Method,
-			"path", r.URL.Path, "error", err)
+		return http.StatusBadRequest
 	}
-	writeError(w, r, status, err.Error())
+	s.log.ErrorContext(r.Context(), "stend server", "method", r.Method,
+		"path", r.URL.Path, "error", err)
+	return http.StatusInternalServerError
 }
 
 // badRequest answers r with 400 and msg.

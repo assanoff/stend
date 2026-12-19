@@ -51,13 +51,19 @@ func esc(s string) string {
 }
 
 // runsBody is the body of the runs list: a row for each of runs, whose
-// stands have the holds of holds, at now; an out-of-band swap if oob.
+// stands have the holds of holds, at now, or a row that says there is
+// none; an out-of-band swap if oob.
 func runsBody(runs []history.Run, holds map[string]history.Hold,
 	now time.Time, oob bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<tbody id="%s"%s>`+"\n", runsBodyID, oobAttr(oob))
 	for _, r := range runs {
 		b.WriteString(runRow(r, holds[r.Stand], now, false))
+	}
+	if len(runs) == 0 {
+		b.WriteString(`<tr class="runs-empty"><td colspan="7">No runs to ` +
+			`show: stend suite records every run of a project here.` +
+			"</td></tr>\n")
 	}
 	b.WriteString("</tbody>\n")
 	return b.String()

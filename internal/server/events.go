@@ -39,15 +39,16 @@ package server
 //     one <div> each, which go to the end of the log, the target of the
 //     section.
 //
-// The runs page, GET /events?page=runs, with the filter of GET /api/runs
-// (project=, status=, limit=):
+// The runs page (GET /runs of pages.go), GET /events?page=runs, with the
+// filter of GET /api/runs (project=, status=, limit=):
 //
 //	<div hidden hx-sse:connect="/events?page=runs&project=orders"></div>
 //	<table>…<tbody id="runs-rows">runRow…</tbody></table>
 //
 //   - at the start, and when a run the list does not show comes to match
 //     its filter (a new run): the whole list, <tbody id="runs-rows"
-//     hx-swap-oob="true">, newest first;
+//     hx-swap-oob="true">, newest first, or with a row that says there is
+//     none;
 //   - when a run of the list is written, or the hold of the stand of a
 //     queued one changes: its row, <tr id="run-<id>" hx-swap-oob="true">.
 //

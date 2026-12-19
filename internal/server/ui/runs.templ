@@ -1,0 +1,67 @@
+package ui
+
+import "github.com/assanoff/stend/internal/ui/shell"
+
+// RunsPage is the runs page: the runs of its filter, newest first, which
+// the live events of the list keep up to date (the contract of
+// internal/server/events.go): a new run gives the whole <tbody
+// id="runs-rows">, a run that changes its row, <tr id="run-<id>">. The
+// element that connects is hidden: the messages are out-of-band swaps.
+templ RunsPage(v RunsView) {
+	@shell.LayoutWith(Nav(), "Runs", SlugRuns) {
+		<div class="page-header">
+			<div>
+				<h1>Runs</h1>
+				<p class="page-description">The runs of the history, newest first: stend suite in a terminal, and the runs the agent executes.</p>
+			</div>
+		</div>
+		<form class="runs-filter" method="get" action="/runs">
+			<div class="form-group">
+				<label class="form-label" for="runs-project">Project</label>
+				<select id="runs-project" name="project" class="form-select">
+					<option value="">All projects</option>
+					for _, p := range v.Projects {
+						<option value={ p } selected?={ p == v.Project }>{ p }</option>
+					}
+				</select>
+			</div>
+			<div class="form-group">
+				<label class="form-label" for="runs-status">Status</label>
+				<select id="runs-status" name="status" class="form-select">
+					<option value="">Any status</option>
+					for _, st := range v.Statuses {
+						<option value={ st } selected?={ st == v.Status }>{ st }</option>
+					}
+				</select>
+			</div>
+			if v.Limit != "" {
+				<input type="hidden" name="limit" value={ v.Limit }/>
+			}
+			<div class="btn-group">
+				<button type="submit" class="btn btn-outline">Filter</button>
+				if v.Project != "" || v.Status != "" || v.Limit != "" {
+					<a class="btn btn-ghost" href="/runs">Clear</a>
+				}
+			</div>
+		</form>
+		if v.Error != "" {
+			<div class="alert alert-error" role="alert">{ v.Error }</div>
+		} else {
+			<div hidden hx-sse:connect={ v.Events } hx-config="sse.reconnectMaxDelay:5s"></div>
+			<table class="table runs-table">
+				<thead>
+					<tr>
+						<th>Run</th>
+						<th>Project</th>
+						<th>Status</th>
+						<th>Passed</th>
+						<th>Failed</th>
+						<th>Started</th>
+						<th>Took</th>
+					</tr>
+				</thead>
+				@templ.Raw(v.RowsHTML)
+			</table>
+		}
+	}
+}
