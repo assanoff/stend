@@ -23,6 +23,11 @@ func TestHelperExecute(*testing.T) {
 			break
 		}
 	}
+	// stend server -d starts stend again: this binary as stend, too.
+	exe := os.Args[0]
+	selfCommand = func() (string, []string, error) {
+		return exe, []string{"-test.run=^TestHelperExecute$", "--"}, nil
+	}
 	os.Args = append([]string{"stend"}, args...)
 	Execute()
 	os.Exit(0)

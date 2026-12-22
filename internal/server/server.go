@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -107,25 +108,13 @@ type Server struct {
 // An address that is not a loopback one is refused. Run serves it; a
 // Server that is not run must be closed.
 func New(ctx context.Context, cfg Config) (*Server, error) {
-	if err := checkAddr(cfg.Addr); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
-	}
-	if cfg.Home == "" {
-		return nil, errors.New("no home directory of the history")
-	}
-	if cfg.Retention < 0 {
-		return nil, fmt.Errorf("retention %s: want 0 or more", cfg.Retention)
 	}
 	acfg := agent.Config{
 		Environ:       cfg.Environ,
 		Workers:       cfg.Workers,
 		HoldOnFailure: cfg.HoldOnFailure,
-	}
-	if cfg.Agent {
-		// Before the history is opened, as the other flags.
-		if err := acfg.Validate(); err != nil {
-			return nil, err
-		}
 	}
 	log := cfg.Logger
 	if log == nil {
@@ -189,6 +178,29 @@ func checkAddr(addr string) error {
 	return fmt.Errorf("listen on %s: not a loopback address: stend server "+
 		"has no authentication until phase 5, so it listens only on "+
 		"127.0.0.1, [::1] or localhost", addr)
+}
+
+// Validate checks cfg without listening or opening the history: an address
+// that is not a loopback one, no home directory, a negative retention and,
+// with Agent, the settings of the agent are refused.
+func (cfg Config) Validate() error {
+	if err := checkAddr(cfg.Addr); err != nil {
+		return err
+	}
+	if cfg.Home == "" {
+		return errors.New("no home directory of the history")
+	}
+	if cfg.Retention < 0 {
+		return fmt.Errorf("retention %s: want 0 or more", cfg.Retention)
+	}
+	if cfg.Agent {
+		acfg := agent.Config{Workers: cfg.Workers,
+			HoldOnFailure: cfg.HoldOnFailure}
+		if err := acfg.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // listen listens on addr, a loopback address as checkAddr accepts it; a
@@ -309,7 +321,8 @@ func (s *Server) routes() http.Handler {
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	_ = rest.Respond(r.Context(), w, rest.JSON(struct {
 		Agent bool `json:"agent"`
-	}{s.cfg.Agent}))
+		PID   int  `json:"pid"`
+	}{s.cfg.Agent, os.Getpid()}))
 }
 
 // noCache makes the browser revalidate the embedded assets, which have no

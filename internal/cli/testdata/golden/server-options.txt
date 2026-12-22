@@ -4,3 +4,5 @@
 --workers env= default=2
 --hold-on-failure env= default=30m
 --retention env= default=720h
+-d --detach env= default=
+--log env= default=

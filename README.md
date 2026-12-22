@@ -80,7 +80,9 @@ and `stend runs show <id>` print them. `stend server --agent` shows the history 
 from `stend rerun` and `stend cancel`, bringing the stand up when needed, holds the stand of a
 failed run for 30 minutes (`stend env hold` holds one by hand), and opens the UI of a stand at
 `http://<project>.localhost:7070/`. It listens on the loopback address only and has no
-authentication. A CI job without a server sets `STEND_HISTORY=0`.
+authentication. `stend server` runs in the terminal; `stend server -d` starts it in the
+background and returns, with its log in `~/.stend/server.log`. `stend server status`, `stop` and
+`restart` reach it from any directory. A CI job without a server sets `STEND_HISTORY=0`.
 
 ## Documentation
 

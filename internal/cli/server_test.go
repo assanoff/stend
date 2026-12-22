@@ -114,7 +114,8 @@ func runServerCommand(t *testing.T, agent bool) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if want := fmt.Sprintf(`{"agent":%t}`, agent); string(body) != want {
+	want := fmt.Sprintf(`{"agent":%t,"pid":%d}`, agent, cmd.Process.Pid)
+	if string(body) != want {
 		t.Errorf("GET /health: %s %s, want %s", resp.Status, body, want)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "home", "stend.db")); err != nil {

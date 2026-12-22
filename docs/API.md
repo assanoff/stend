@@ -747,11 +747,13 @@ server answers may change between two requests without a request to it.
 ### 11.2 `GET /health`
 
 ```json
-{"agent": true}
+{"agent": true, "pid": 41237}
 ```
 
 `agent` tells whether this server executes the queue (`--agent`). `stend rerun` asks it at its
-`--addr` to say whether a queued run will wait.
+`--addr` to say whether a queued run will wait. `pid` is the process of the server: `stend server
+status`, `stop` and `restart` tell by it that the server `server.json` of stend's home names is the
+one that answers.
 
 ### 11.3 Projects
 

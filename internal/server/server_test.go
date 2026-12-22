@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -107,7 +108,7 @@ func TestServer_StartStop(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusOK ||
 		resp.Header.Get("Content-Type") != "application/json" ||
-		string(body) != `{"agent":true}` {
+		string(body) != fmt.Sprintf(`{"agent":true,"pid":%d}`, os.Getpid()) {
 		t.Errorf("GET /health: %s %q %s", resp.Status,
 			resp.Header.Get("Content-Type"), body)
 	}
@@ -138,7 +139,7 @@ func TestServer_Routes(t *testing.T) {
 		body   string
 	}{
 		{name: "health", method: "GET", url: "http://localhost:7070/health",
-			status: 200, body: `{"agent":false}`},
+			status: 200, body: `{"agent":false,"pid":`},
 		{name: "assets", method: "GET",
 			url: "http://127.0.0.1:7070/assets/favicon.svg", status: 200,
 			body: "<svg"},

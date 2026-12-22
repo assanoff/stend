@@ -779,6 +779,7 @@
 //	--workers                             2               runs at once
 //	--hold-on-failure                     30m             0 holds none
 //	--retention                           720h            0 keeps the files
+//	-d, --detach                                          in the background
 //
 // --workers and --hold-on-failure are those of the agent, see Agent and
 // Hold; --retention is how long the files of a run stay, see History.
@@ -794,6 +795,22 @@
 // of the server; on the UIs of the stands any request of such a page does,
 // a read too (see Proxy). It logs JSON on stdout and stops on SIGINT or
 // SIGTERM.
+//
+// stend server runs in the terminal. stend server -d starts it in the
+// background, in a session of its own, and returns once it answers, with
+// its address and its log, server.log in stend's home, which each start
+// begins again. Either way the server records itself in server.json there
+// once it answers, so these reach it from any directory:
+//
+//	stend server status   address, process, agent, uptime, log; exit 1: none
+//	stend server stop     SIGTERM, then SIGKILL after 30s
+//	stend server restart  the last server again, in the background, at its
+//	                      address and with its flags
+//
+// A second stend server while one runs is refused; with -d it prints the
+// address of the one that runs. A server runs while the process server.json
+// names answers GET /health at its address, so one that was killed leaves
+// server.json behind, and restart starts it again.
 //
 // The pages of the runs, of a run and of the environments follow the history
 // live, also a stend suite in a terminal:

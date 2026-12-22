@@ -46,7 +46,7 @@ type Opts struct {
 	Cancel   cancelCommand   `command:"cancel"   description:"cancel a run of the history: a queued run at once, a run of the agent by asking the agent to stop it; a run of stend suite in a terminal stops with Ctrl-C there"`
 	Env      envCommand      `command:"env"      description:"the stands of the history, which the agent runs the queued runs on: hold"`
 	Project  projectCommand  `command:"project"  description:"the projects of the history, which the pages of stend server show: add|list|rm"`
-	Server   serverCommand   `command:"server"   description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/, and with --agent runs the queued runs; it listens on a loopback address only and has no authentication"`
+	Server   serverCommand   `command:"server"   subcommands-optional:"true" description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/, in the terminal or with -d in the background, and with --agent runs the queued runs; it listens on a loopback address only and has no authentication: stop|status|restart"`
 }
 
 // startEnviron is the environment stend was started with, before it loaded
