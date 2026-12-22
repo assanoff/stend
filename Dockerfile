@@ -1,4 +1,6 @@
 ARG GO_VERSION=1.27
+# The version of hurl: the tag of its official image, the base of the final image.
+ARG HURL_VERSION=8.0.1
 
 #############################
 # Backend build
@@ -20,22 +22,17 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 make VERSION=$VERSION RELEAS
 #############################
 # Final image
 #############################
-# debian-slim (glibc): the official hurl ships glibc builds only, so hurl/hurlfmt
-# come from the .deb for the Hurl runner. The stend binary is static (CGO off).
-# wget is for compose healthchecks.
-FROM debian:bookworm-slim
+# The official image of hurl: Alpine with hurl and hurlfmt built for musl by the
+# Hurl project, ca-certificates, and busybox wget for compose healthchecks. The
+# stend binary is static (CGO off) and runs on it as is. hurl sends requests
+# through the libcurl of Alpine; the libcurl 7.88 of debian bookworm, the base
+# before, sent an empty chunked body without its last chunk.
+FROM ghcr.io/orange-opensource/hurl:${HURL_VERSION}
 WORKDIR /opt/stend
 EXPOSE 8080 8081
 
-ARG HURL_VERSION=8.0.1
-RUN ARCH="$(dpkg --print-architecture)" \
- && apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates wget \
- && wget -qO /tmp/hurl.deb "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_${ARCH}.deb" \
- && apt-get install -y --no-install-recommends /tmp/hurl.deb \
- && rm -f /tmp/hurl.deb \
- && rm -rf /var/lib/apt/lists/*
-
 COPY --from=backend /go/src/stend/build/stend ./stend
 
+# The image of hurl runs hurl; this one runs the server of stend.
+ENTRYPOINT []
 CMD ["./stend", "serve"]
