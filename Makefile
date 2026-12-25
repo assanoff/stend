@@ -107,6 +107,6 @@ watch: $(REFLEX)
 # A release is a vX.Y.Z tag pushed to origin: .github/workflows/release.yml then
 # publishes the image. The tag is cut by rel (.rel.yaml holds what it verifies):
 #   go install github.com/assanoff/cmd/rel@latest
-#   rel suggest      the version the commits since the last release call for
+#   rel next         the version the commits since the last release call for
 #   rel auto         verify, tag and push that version
 #   rel patch        the next patch version, when the commits do not call for one
