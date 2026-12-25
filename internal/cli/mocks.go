@@ -20,7 +20,7 @@ type mocksListCmd struct {
 }
 
 func (c *mocksListCmd) Execute(_ []string) error {
-	out, err := doRequest("GET", c.base(), "/api/mockserver/api/mocks", "", nil)
+	out, err := request("GET", c.base(), "/api/mockserver/api/mocks", "", nil)
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func (c *mocksLoadCmd) Execute(_ []string) error {
 	if c.Reset {
 		path += "?reset=true"
 	}
-	out, err := doRequest("POST", c.base(), path, ct, data)
+	out, err := request("POST", c.base(), path, ct, data)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (c *mocksResetCmd) Execute(_ []string) error {
 	if c.Force {
 		path += "?force=true"
 	}
-	out, err := doRequest("POST", c.base(), path, "", nil)
+	out, err := request("POST", c.base(), path, "", nil)
 	if err != nil {
 		return err
 	}

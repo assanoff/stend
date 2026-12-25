@@ -76,6 +76,14 @@ type scenarioRunCommand struct {
 }
 
 func (c *scenarioRunCommand) Execute(_ []string) error {
+	// Ctrl-C or SIGTERM kills hurl, and the temporary files are removed.
+	ctx, stop := signalContext()
+	defer stop()
+	return c.run(ctx)
+}
+
+// run compiles the scenario and runs it until ctx ends.
+func (c *scenarioRunCommand) run(ctx context.Context) error {
 	compiled, err := compileScenarioFile(c.Args.File)
 	if err != nil {
 		return err
@@ -103,7 +111,10 @@ func (c *scenarioRunCommand) Execute(_ []string) error {
 	if c.Verbose {
 		opts.Mode = hurl.ModeVerbose
 	}
-	passed, err := hurl.Run(context.Background(), hurlPath, opts, nil)
+	passed, err := hurl.Run(ctx, hurlPath, opts, nil)
+	if ctx.Err() != nil {
+		return fmt.Errorf("interrupted")
+	}
 	if err != nil {
 		return err
 	}

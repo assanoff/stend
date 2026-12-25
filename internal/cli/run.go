@@ -28,14 +28,9 @@ func (c *runCommand) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	// Without a manifest hurl runs here and a Ctrl-C ends it with stend, as
-	// before; in the sidecar of a stand it has to be stopped there.
-	ctx := context.Background()
-	if t.env != nil {
-		var stop context.CancelFunc
-		ctx, stop = signalContext()
-		defer stop()
-	}
+	// Ctrl-C or SIGTERM kills the hurl in flight, here or in the sidecar.
+	ctx, stop := signalContext()
+	defer stop()
 	return c.run(ctx, t)
 }
 

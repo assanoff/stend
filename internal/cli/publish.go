@@ -32,7 +32,7 @@ func (c *publishCommand) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := doRequest("POST", c.base(), "/api/publisher/publish", "application/json", body)
+	out, err := request("POST", c.base(), "/api/publisher/publish", "application/json", body)
 	if err != nil {
 		return err
 	}

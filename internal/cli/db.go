@@ -25,7 +25,7 @@ type dbQueryCmd struct {
 }
 
 func (c *dbQueryCmd) Execute(_ []string) error {
-	out, err := doRequest("QUERY", c.base(), "/api/querier", "text/plain", []byte(c.Args.SQL))
+	out, err := request("QUERY", c.base(), "/api/querier", "text/plain", []byte(c.Args.SQL))
 	if err != nil {
 		return err
 	}
@@ -41,7 +41,7 @@ type dbExecCmd struct {
 }
 
 func (c *dbExecCmd) Execute(_ []string) error {
-	out, err := doRequest("POST", c.base(), "/api/querier", "text/plain", []byte(c.Args.SQL))
+	out, err := request("POST", c.base(), "/api/querier", "text/plain", []byte(c.Args.SQL))
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func (c *dbTruncateCmd) Execute(_ []string) error {
 		return fmt.Errorf("no tables given")
 	}
 	body, _ := json.Marshal(map[string]any{"operation": "truncate", "tables": tables, "restart_identity": c.RestartIdentity})
-	out, err := doRequest("POST", c.base(), "/api/querier", "application/json", body)
+	out, err := request("POST", c.base(), "/api/querier", "application/json", body)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (c *dbMutateJSON) run(op string) error {
 	}
 	m["operation"] = op
 	body, _ := json.Marshal(m)
-	out, err := doRequest("POST", c.base(), "/api/querier", "application/json", body)
+	out, err := request("POST", c.base(), "/api/querier", "application/json", body)
 	if err != nil {
 		return err
 	}

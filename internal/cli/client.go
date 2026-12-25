@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,14 +31,23 @@ func (c clientOpts) base() string {
 
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
+// request is doRequest for a command: Ctrl-C or SIGTERM ends it.
+func request(method, base, path, contentType string,
+	body []byte) ([]byte, error) {
+	ctx, stop := signalContext()
+	defer stop()
+	return doRequest(ctx, method, base, path, contentType, body)
+}
+
 // doRequest sends method to base+path with a body (may be nil) and returns the
 // response body. Non-2xx → an error with the body; a network error comes with a hint.
-func doRequest(method, base, path, contentType string, body []byte) ([]byte, error) {
+func doRequest(ctx context.Context, method, base, path, contentType string,
+	body []byte) ([]byte, error) {
 	var r io.Reader
 	if body != nil {
 		r = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(method, base+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, r)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +56,9 @@ func doRequest(method, base, path, contentType string, body []byte) ([]byte, err
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		if ctx.Err() != nil { // interrupted: the stack may well be up
+			return nil, fmt.Errorf("request to stend (%s%s): %w", base, path, err)
+		}
 		return nil, fmt.Errorf("request to stend (%s%s): %w — is the stack up?", base, path, err)
 	}
 	defer resp.Body.Close()
