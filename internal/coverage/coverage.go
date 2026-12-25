@@ -32,10 +32,13 @@ import (
 
 // Options are the inputs for building a report.
 type Options struct {
-	DataDir string // GOCOVERDIR directory with the counters (covmeta.* + covcounters.*)
-	SrcDir  string // service module root (for `go list` and reading sources)
-	OutDir  string // where to write the report
-	Title   string // report title (usually the service name)
+	// DataDirs are the GOCOVERDIR directories with the counters (covmeta.* +
+	// covcounters.*): one for each copy of the service that ran, whose
+	// counters add up.
+	DataDirs []string
+	SrcDir   string // service module root (for `go list` and reading sources)
+	OutDir   string // where to write the report
+	Title    string // report title (usually the service name)
 }
 
 // Summary is the total for the whole module.
@@ -84,15 +87,18 @@ func (f *fileCov) percent() float64 {
 
 // Build builds the whole report: textfmt → parsing → html.
 func Build(o Options) (Summary, error) {
-	if o.DataDir == "" || o.SrcDir == "" || o.OutDir == "" {
+	if len(o.DataDirs) == 0 || slices.Contains(o.DataDirs, "") || o.SrcDir == "" || o.OutDir == "" {
 		return Summary{}, fmt.Errorf("coverage: --data, --src and --out are required")
 	}
 	// `go tool covdata` and `go list` run with Dir=SrcDir, so relative data and
 	// report paths would resolve against the service sources rather than the
 	// current directory. Make everything absolute before the first call.
 	var err error
-	if o.DataDir, err = filepath.Abs(o.DataDir); err != nil {
-		return Summary{}, err
+	dataDirs := make([]string, len(o.DataDirs))
+	for i, dir := range o.DataDirs {
+		if dataDirs[i], err = filepath.Abs(dir); err != nil {
+			return Summary{}, err
+		}
 	}
 	if o.OutDir, err = filepath.Abs(o.OutDir); err != nil {
 		return Summary{}, err
@@ -103,12 +109,15 @@ func Build(o Options) (Summary, error) {
 	if err := os.MkdirAll(filepath.Join(o.OutDir, "files"), 0o755); err != nil {
 		return Summary{}, err
 	}
-	if err := hasCounters(o.DataDir); err != nil {
-		return Summary{}, err
+	for _, dir := range dataDirs {
+		if err := hasCounters(dir); err != nil {
+			return Summary{}, err
+		}
 	}
 
 	profile := filepath.Join(o.OutDir, "coverage.out")
-	if err := run(o.SrcDir, "go", "tool", "covdata", "textfmt", "-i="+o.DataDir, "-o="+profile); err != nil {
+	if err := run(o.SrcDir, "go", "tool", "covdata", "textfmt",
+		"-i="+strings.Join(dataDirs, ","), "-o="+profile); err != nil {
 		return Summary{}, fmt.Errorf("go tool covdata textfmt: %w", err)
 	}
 	// The standard report alongside: without it there's nothing to cross-check if our renderer lies.

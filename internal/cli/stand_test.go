@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1125,13 +1126,13 @@ func TestSuite_Coverage(t *testing.T) {
 				return
 			}
 			want := coverage.Options{
-				DataDir: covdata,
-				SrcDir:  filepath.Join(root, "src"),
+				DataDirs: []string{covdata},
+				SrcDir:   filepath.Join(root, "src"),
 				OutDir: filepath.Join(root, ".stend", "state", "report",
 					"coverage"),
 				Title: "orders-api",
 			}
-			if len(got) != 1 || got[0] != want {
+			if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Errorf("coverage report %+v, want %+v", got, want)
 			}
 		})
@@ -1473,14 +1474,14 @@ func TestCoverageReportOptions(t *testing.T) {
 		{
 			name: "no manifest", dir: plain,
 			cmd: coverageReportCmd{Src: "/src/orders-api"},
-			want: coverage.Options{DataDir: "report/coverage/data",
+			want: coverage.Options{DataDirs: []string{"report/coverage/data"},
 				SrcDir: "/src/orders-api", OutDir: "report/coverage",
 				Title: "orders-api"},
 		},
 		{
 			name: "no manifest, flags", dir: plain,
 			cmd: coverageReportCmd{Data: "d", Src: "s", Out: "o", Title: "t"},
-			want: coverage.Options{DataDir: "d", SrcDir: "s", OutDir: "o",
+			want: coverage.Options{DataDirs: []string{"d"}, SrcDir: "s", OutDir: "o",
 				Title: "t"},
 		},
 		{
@@ -1490,23 +1491,23 @@ func TestCoverageReportOptions(t *testing.T) {
 		{
 			name: "manifest", dir: project,
 			want: coverage.Options{
-				DataDir: filepath.Join(state, "envs", "default", "covdata"),
-				SrcDir:  filepath.Join(project, "src"),
-				OutDir:  filepath.Join(state, "report", "coverage"),
-				Title:   "orders-api"},
+				DataDirs: []string{filepath.Join(state, "envs", "default", "covdata")},
+				SrcDir:   filepath.Join(project, "src"),
+				OutDir:   filepath.Join(state, "report", "coverage"),
+				Title:    "orders-api"},
 		},
 		{
 			name: "copy", dir: project, cmd: coverageReportCmd{Name: "b"},
 			want: coverage.Options{
-				DataDir: filepath.Join(state, "envs", "b", "covdata"),
-				SrcDir:  filepath.Join(project, "src"),
-				OutDir:  filepath.Join(state, "envs", "b", "report", "coverage"),
-				Title:   "orders-api"},
+				DataDirs: []string{filepath.Join(state, "envs", "b", "covdata")},
+				SrcDir:   filepath.Join(project, "src"),
+				OutDir:   filepath.Join(state, "envs", "b", "report", "coverage"),
+				Title:    "orders-api"},
 		},
 		{
 			name: "manifest, flags", dir: project,
 			cmd: coverageReportCmd{Data: "d", Src: "s", Out: "o", Title: "t"},
-			want: coverage.Options{DataDir: "d", SrcDir: "s", OutDir: "o",
+			want: coverage.Options{DataDirs: []string{"d"}, SrcDir: "s", OutDir: "o",
 				Title: "t"},
 		},
 		{
@@ -1524,8 +1525,8 @@ func TestCoverageReportOptions(t *testing.T) {
 			name: "sources gone, --src", dir: gone,
 			cmd: coverageReportCmd{Src: "s"},
 			want: coverage.Options{
-				DataDir: filepath.Join(gone, ".stend", "state", "envs",
-					"default", "covdata"),
+				DataDirs: []string{filepath.Join(gone, ".stend", "state", "envs",
+					"default", "covdata")},
 				SrcDir: "s",
 				OutDir: filepath.Join(gone, ".stend", "state", "report",
 					"coverage"),
@@ -1552,7 +1553,7 @@ func TestCoverageReportOptions(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got != tt.want {
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("options %+v, %v; want %+v", got, err, tt.want)
 			}
 		})
@@ -1563,7 +1564,7 @@ func TestWriteCoverage(t *testing.T) {
 	var out, stderr bytes.Buffer
 	o := coverage.Options{SrcDir: "/src", OutDir: "/r/coverage"}
 	build := func(got coverage.Options) (coverage.Summary, error) {
-		if got != o {
+		if !reflect.DeepEqual(got, o) {
 			t.Errorf("options %+v, want %+v", got, o)
 		}
 		return coverage.Summary{Statements: 3, Covered: 2, Files: 2,

@@ -98,7 +98,8 @@ func commandLine(args []string) (string, []string) {
 	i := 1
 	for ; i < len(args); i++ {
 		switch args[i] {
-		case "--project-name", "--project-directory", "--env-file":
+		case "--project-name", "--project-directory", "--env-file",
+			"--profile":
 			i++
 			continue
 		case "--file":
@@ -927,13 +928,47 @@ func TestDriver_Destroy(t *testing.T) {
 			filepath.Join(state, OverrideFile), filepath.Join(state, SidecarFile),
 			filepath.Join(state, "env-app.yml"),
 			filepath.Join(state, "env-worker.yml")}
-		if got := s.find(t, "compose down").files; !slices.Equal(got, want) {
-			t.Errorf("files:\n got %q\nwant %q", got, want)
+		c := s.find(t, "compose down")
+		if !slices.Equal(c.files, want) {
+			t.Errorf("files:\n got %q\nwant %q", c.files, want)
+		}
+		// the services of a profile that COMPOSE_PROFILES of stend up
+		// turned on go too: compose leaves out those of the other profiles
+		if !strings.Contains(strings.Join(c.cmd.Args, " "),
+			" --profile * down ") {
+			t.Errorf("down: %q, want all profiles", c.cmd.Args)
 		}
 	}
 	// the state stays
 	if got := len(stateFiles(t, env)); got != 6 {
 		t.Errorf("state directory has %d files, want 6", got)
+	}
+}
+
+// TestDriver_Logs_All reads the log of the whole stand by its project name
+// alone: with its files compose leaves out the services of the profiles
+// that are not on. The log of one service needs no such care.
+func TestDriver_Logs_All(t *testing.T) {
+	for _, tt := range []struct {
+		service, line string
+		files         int
+	}{
+		{"", "compose logs --tail 5", 0},
+		{"grafana", "compose logs --tail 5 grafana", 1},
+	} {
+		s := &script{}
+		d := &Driver{Runner: s.run}
+		err := d.Logs(t.Context(), driverStand(t.TempDir()), tt.service,
+			io.Discard, environ.LogsOptions{Tail: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := s.find(t, "compose logs")
+		if c.line != tt.line || len(c.files) != tt.files ||
+			!slices.Contains(c.cmd.Args, "stend-orders-api") {
+			t.Errorf("service %q: %q, want %q with %d files", tt.service,
+				c.cmd.Args, tt.line, tt.files)
+		}
 	}
 }
 

@@ -80,20 +80,12 @@ func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 		}
 	}
 	var errs []error
-	var removed []string
 	for _, st := range gone {
 		if err := p.Remove(ctx, st.ID); err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		fmt.Fprintf(s.stdout, "%s removed\n", st.ID)
-		removed = append(removed, st.ID)
-	}
-	// after all of them: a stand and those it needed share a network
-	for _, id := range removed {
-		if err := p.RemoveNeeds(ctx, id); err != nil {
-			errs = append(errs, err)
-		}
 	}
 	return errors.Join(errs...)
 }

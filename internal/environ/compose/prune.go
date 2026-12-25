@@ -145,10 +145,3 @@ func (p *Pruner) Remove(ctx context.Context, id string) error {
 	return byName(id, p.Environ, p.Runner).Run(ctx, progressStdio(p.Progress),
 		"down", "--volumes", "--remove-orphans")
 }
-
-// RemoveNeeds removes the network that the stand id, which Remove removed,
-// shared with the stands it needed, unless one of them is still on it: it
-// goes with the last of them then.
-func (p *Pruner) RemoveNeeds(ctx context.Context, id string) error {
-	return p.docker().removeUnused(ctx, environ.NeedsNetwork(id))
-}

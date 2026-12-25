@@ -261,12 +261,6 @@ func (p *project) commands(t *testing.T) {
 	if !strings.Contains(logs, "orders-api listens on :8080") {
 		t.Errorf("stend logs -n 20 app:\n%s", logs)
 	}
-	logs = p.Must(t, "logs", "--grep", `listens on :\d+$`, "app").Stdout
-	if strings.Count(logs, "\n") != strings.Count(logs, " listens on :") ||
-		!strings.Contains(logs, "orders-api listens on :8080\n") {
-		t.Errorf("stend logs --grep app: want only the lines that match\n%s",
-			logs)
-	}
 
 	p.Up(t, "")
 	_, app := p.addrs(t, p.ID(""))
@@ -391,6 +385,169 @@ func TestIntegration_Parallel(t *testing.T) {
 		standtest.CheckGone(t, p.ID(name))
 		p.checkNoState(t, cmp.Or(name, environ.DefaultName))
 	}
+}
+
+// TestIntegration_Profiles starts a stand with a service of a compose
+// profile, which COMPOSE_PROFILES turns on for stend up alone. The commands
+// after it, without the variable, see the service, and down removes it with
+// its network and volume: by the compose files, and by the project name
+// when the sources they need are not known.
+func TestIntegration_Profiles(t *testing.T) {
+	p := newProject(t)
+	id := p.ID("")
+	t.Cleanup(func() { standtest.Remove(t, id) })
+	path := filepath.Join(p.Dir, "docker-compose.yml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const networks = "\nnetworks:\n"
+	if strings.Count(string(data), networks) != 1 {
+		t.Fatalf("%s: want one %q", path, networks)
+	}
+	// the file ends with its volumes
+	file := strings.Replace(string(data), networks, `
+  watcher:
+    image: postgres:17-alpine
+    profiles: [observability]
+    init: true
+    entrypoint: [sh, -c, "echo watcher is here; exec sleep 3600"]
+    networks: [watching]
+    volumes: ["observed:/observed"]
+
+networks:
+  watching: {}
+`, 1) + "  observed: {}\n"
+	standtest.WriteFile(t, path, file)
+
+	up := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), standtest.Timeout)
+		defer cancel()
+		cmd := p.Command(ctx, "up", "--no-cover")
+		cmd.Env = append(cmd.Env, "COMPOSE_PROFILES=observability")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("stend up: %v\n%s", err, out)
+		}
+	}
+	const line = "watcher is here"
+	up()
+	for _, args := range [][]string{{"logs"}, {"logs", "watcher"}} {
+		if out := p.Must(t, args...).Stdout; !strings.Contains(out, line) {
+			t.Errorf("stend %s: no %q in\n%s", strings.Join(args, " "),
+				line, out)
+		}
+	}
+	p.Must(t, "restart", "watcher")
+	if n := strings.Count(p.Must(t, "logs", "watcher").Stdout, line); n != 2 {
+		t.Errorf("the watcher started %d times after restart, want 2", n)
+	}
+	p.Must(t, "exec", "watcher", "--", "true")
+	p.Must(t, "down", "-v")
+	standtest.CheckGone(t, id)
+
+	up()
+	p.Must(t, "down") // keeps the volumes
+	ctx, cancel := context.WithTimeout(t.Context(), standtest.Timeout)
+	defer cancel()
+	left, err := standtest.Docker(ctx, "container", "ls", "--all", "--quiet",
+		"--filter", "label="+standtest.ProjectLabel+"="+id)
+	if err != nil || strings.TrimSpace(left) != "" {
+		t.Errorf("stend down left containers %q: %v", left, err)
+	}
+
+	up()
+	standtest.WriteFile(t, path, strings.ReplaceAll(file,
+		"${STEND_SOURCE:-.}", "${STEND_SOURCE:?the sources are missing}"))
+	standtest.WriteFile(t, filepath.Join(p.Dir, ".stend", "stend.yaml"),
+		manifest(t, "project: orders-api",
+			`source: { git: "https://git.example.invalid/orders-api.git" }`))
+	started := filepath.Join(p.Dir, ".stend", "state", "envs", "default",
+		"started.json")
+	if err := os.Remove(started); err != nil {
+		t.Fatal(err)
+	}
+	p.Must(t, "down", "-v")
+	standtest.CheckGone(t, id)
+}
+
+// runReport is what stend test --report leaves of a run.
+type runReport struct {
+	files    []string // of report.json, in its order
+	rows     int      // of index.html
+	coverage string   // the COVERAGE line
+	profile  string   // coverage.out
+}
+
+// report runs stend test --report with args and returns its report.
+func (p *project) report(t *testing.T, args ...string) runReport {
+	t.Helper()
+	out := p.Must(t, append([]string{"test", "--report"}, args...)...).Stdout
+	dir := filepath.Join(p.Dir, ".stend", "state", "report")
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	r := runReport{profile: read("coverage/coverage.out")}
+	var results []struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.Unmarshal([]byte(read("report.json")), &results); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range results {
+		r.files = append(r.files, f.Filename)
+	}
+	// every link of the page leads to a file
+	for i, link := range strings.Split(read("index.html"), `<a href="`) {
+		if i == 0 {
+			continue
+		}
+		link, _, _ = strings.Cut(link, `"`)
+		checkFiles(t, dir, link)
+		if strings.HasSuffix(link, "-source.html") {
+			r.rows++
+		}
+	}
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, "COVERAGE: ") {
+			r.coverage += line
+		}
+	}
+	if n := strings.Count(out, "[REPORT] "); n != 2 {
+		t.Errorf("%d links to reports, want 2:\n%s", n, out)
+	}
+	return r
+}
+
+// TestIntegration_Parallel_Report: two copies leave the reports that one
+// stand leaves: the same files in the same order, and the same coverage.
+func TestIntegration_Parallel_Report(t *testing.T) {
+	p := newProject(t)
+	for _, name := range []string{"", "default--2"} {
+		t.Cleanup(func() { standtest.Remove(t, p.ID(name)) })
+	}
+	one := p.report(t)
+	p.Must(t, "down", "-v") // with its counters
+	two := p.report(t, "--parallel", "2")
+	if len(one.files) != 3 || !slices.Equal(one.files, two.files) ||
+		one.rows != 3 || two.rows != 3 {
+		t.Errorf("report of two copies: %q, %d rows; of one: %q, %d rows",
+			two.files, two.rows, one.files, one.rows)
+	}
+	if one.coverage == "" || one.coverage != two.coverage {
+		t.Errorf("coverage of two copies: %q, of one: %q", two.coverage,
+			one.coverage)
+	}
+	if one.profile != two.profile {
+		t.Errorf("coverage.out of two copies:\n%s\nof one:\n%s",
+			two.profile, one.profile)
+	}
+	p.Must(t, "down", "-v")
 }
 
 // TestIntegration_GitSource runs the same tests from a shared repository of

@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -597,36 +596,5 @@ func TestLoad_MissingManifest(t *testing.T) {
 	_, err := Load(Paths{Root: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), ".stend/stend.yaml") {
 		t.Errorf("err = %v, want one that names .stend/stend.yaml", err)
-	}
-}
-
-// TestLoad_Needs: the names are parts of host names, and null in local.yaml
-// takes one away.
-func TestLoad_Needs(t *testing.T) {
-	const app = "project: shop\napp: { service: app, port: 8080 }\n"
-	root := t.TempDir()
-	p := Paths{Root: root}
-	write := func(file, data string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(data), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(p.Manifest(), app+"needs: { sms: ../sms, mail: ../mail }\n")
-	write(p.Local(), "needs: { mail: null }\n")
-	m, err := Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(m.Needs) != 1 || m.Needs["sms"] != "../sms" {
-		t.Errorf("needs = %v, want sms alone", m.Needs)
-	}
-	write(p.Local(), "needs: { SMS_1: ../sms }\n")
-	if _, err := Load(p); err == nil ||
-		!strings.Contains(err.Error(), "needs.SMS_1") {
-		t.Errorf("err = %v, want one of needs.SMS_1", err)
 	}
 }

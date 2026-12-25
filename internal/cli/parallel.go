@@ -9,10 +9,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 
 	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
 )
@@ -37,10 +39,6 @@ func (c *testCommand) copies(m *manifest.Manifest) (int, error) {
 	if n < 1 || n > manifest.MaxParallel {
 		return 0, fmt.Errorf("--parallel %d: want a number of copies from 1 "+
 			"to %d", n, manifest.MaxParallel)
-	}
-	if n > 1 && c.Report {
-		return 0, errors.New("--report: the reports of a parallel run are " +
-			"not built yet: add --parallel 1 to run on one stand")
 	}
 	return n, nil
 }
@@ -69,6 +67,8 @@ type standCopy struct {
 	// tried tells that stend began to start the copy, up that it is up.
 	tried, up bool
 	out, err  *lineWriter // of t
+	// ms is the stand once its suites could start.
+	ms *manifestStand
 }
 
 // parallel runs suites on n copies of the stand: that of t and n-1 beside it.
@@ -90,12 +90,26 @@ func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
 	if err != nil {
 		return err
 	}
-	err = c.onCopies(ctx, s, t, copies, suites, rec)
+	report, err := c.onCopies(ctx, s, t, copies, suites, rec)
+	coverReport := ""
+	if ctx.Err() != nil { // stopped: as a run on one stand
+		report = ""
+	} else if c.Report {
+		var stands []*manifestStand
+		for _, sc := range copies {
+			if sc.ms != nil {
+				stands = append(stands, sc.ms)
+			}
+		}
+		if t.cover(ctx, stands...) {
+			coverReport = t.env.CoverReportDir()
+		}
+	}
 	for _, sc := range copies {
 		sc.out.flush()
 		sc.err.flush()
 	}
-	rec.finish(err, "", "")
+	rec.finish(err, report, coverReport)
 	shown := 0
 	for _, sc := range copies {
 		if sc.up || sc.tried {
@@ -147,29 +161,45 @@ func newStandCopy(s *stands, t *target, i int,
 }
 
 // onCopies brings the copies up and runs suites on them, recorded by rec. An
-// error that is not a failed file stops all of them.
+// error that is not a failed file stops all of them. report is the directory
+// of the report of the run, "" without one: with --report it holds the files
+// that ran, also after an error.
 func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
-	copies []*standCopy, suites []hurl.Suite, rec *recorder) error {
+	copies []*standCopy, suites []hurl.Suite,
+	rec *recorder) (report string, err error) {
 	if err := t.checkResets(suites); err != nil {
-		return err
+		return "", err
 	}
 	fmt.Fprintf(s.stderr, "[INFO] %d suites on %d copies of the stand\n",
 		len(suites), len(copies))
 	if err := c.bringUpCopies(ctx, s, copies); err != nil {
-		return err
+		return "", err
+	}
+	t.env, t.srcErr = copies[0].t.env, nil // as it is up
+	if c.Report {
+		parts, err := os.MkdirTemp(t.env.StateDir(), "parts-")
+		if err != nil {
+			return "", fmt.Errorf("make the directory of the reports of the "+
+				"copies: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(parts) }()
+		for i, sc := range copies {
+			sc.t.report = filepath.Join(parts, strconv.Itoa(i+1))
+		}
 	}
 	_, total := fileRuns(suites)
 	rec.start(total)
 	queue := suiteQueue(longestFirst(ctx, s.stderr, t.root, suites, rec))
 	suite := &suiteCommand{suiteOpts: c.suiteOpts}
 	var passed, failed atomic.Int64
-	err := eachCopy(ctx, copies, func(ctx context.Context,
+	err = eachCopy(ctx, copies, func(ctx context.Context,
 		sc *standCopy) error {
 		ms, err := sc.t.openStand(ctx)
 		if err != nil {
 			return err
 		}
 		defer ms.close()
+		sc.ms = ms
 		fmt.Fprintf(sc.t.stderr, "[INFO] Stand: %s, stend at %s\n",
 			sc.t.env.ID(), ms.base)
 		// which files the copy will run is not known: none is shown queued
@@ -181,10 +211,43 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 		failed.Add(int64(bad))
 		return err
 	})
-	if err != nil {
-		return err
+	if c.Report {
+		merged, errMerge := mergeReports(t.report, copies, suites)
+		if errMerge != nil {
+			fmt.Fprintf(s.stderr, "[WARN] report: %v\n", errMerge)
+		}
+		if merged {
+			report = t.report
+		}
 	}
-	return printTotals(s.stdout, int(passed.Load()), int(failed.Load()))
+	if err != nil {
+		return report, err
+	}
+	if report != "" {
+		printReportLink(s.stdout, report)
+	}
+	return report, printTotals(s.stdout, int(passed.Load()), int(failed.Load()))
+}
+
+// mergeReports puts one report of the reports of copies in place of the
+// report in dir, in the order of suites as they were found, not in that in
+// which the copies ran them: two runs compare file by file. It tells whether
+// it did: without a file that ran, dir stays as it is.
+func mergeReports(dir string, copies []*standCopy,
+	suites []hurl.Suite) (bool, error) {
+	var parts []string
+	for _, sc := range copies {
+		if hurl.HasReport(sc.t.report) {
+			parts = append(parts, sc.t.report)
+		}
+	}
+	if len(parts) == 0 {
+		return false, nil
+	}
+	err := compose.ReplaceReport(dir, func(tmp string) error {
+		return hurl.MergeReports(tmp, parts, suites)
+	})
+	return err == nil, err
 }
 
 // longestFirst returns suites of the project at root in the order in which a
@@ -268,7 +331,7 @@ func (c *testCommand) bringUpCopies(ctx context.Context, s *stands,
 			return err
 		}
 		switch {
-		case c.asItRuns(ctx, s, sc.t.env, services):
+		case c.asItRuns(s, sc.t.env, services):
 			sc.up = true
 		case !built:
 			if err := start(ctx, s, sc); err != nil {

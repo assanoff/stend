@@ -104,6 +104,10 @@ type Command struct {
 	// a later one wins. Without them compose does not read .env either, so
 	// the compose files see the variables the manifest sees.
 	EnvFiles []string
+	// AllProfiles turns on every profile of the compose files. Without it
+	// compose sees those of COMPOSE_PROFILES, which may be others than when
+	// the stand started, and down leaves the services of the rest.
+	AllProfiles bool
 	// Vars are extra variables for the compose files: environ.SourceVar
 	// and compose.env. They win over the environment and the env files.
 	Vars map[string]string
@@ -270,7 +274,8 @@ func firstFile(dir string, names []string) (string, bool) {
 }
 
 // Args returns the arguments of docker for the compose command args:
-// "compose", the project, the files and the env files, then args.
+// "compose", the project, the files, the env files and the profiles, then
+// args.
 func (c *Command) Args(args ...string) []string {
 	a := []string{"compose", "--project-name", c.Project}
 	if c.Dir != "" {
@@ -281,6 +286,9 @@ func (c *Command) Args(args ...string) []string {
 	}
 	for _, f := range c.EnvFiles {
 		a = append(a, "--env-file", f)
+	}
+	if c.AllProfiles {
+		a = append(a, "--profile", "*")
 	}
 	return append(a, args...)
 }

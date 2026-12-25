@@ -47,7 +47,6 @@ const (
 // Labels compose puts on the containers of a project.
 const (
 	projectLabel    = "com.docker.compose.project"
-	serviceLabel    = "com.docker.compose.service"
 	workingDirLabel = "com.docker.compose.project.working_dir"
 )
 
@@ -128,11 +127,9 @@ func (e *ForeignError) Is(target error) bool {
 // directory, resolves the compose files with `config`, writes the override
 // file and, when the files do not describe the sidecar, the sidecar's files
 // into the state directory, and runs `build` and `up -d` with them. On a
-// running stand compose recreates only what changed. A stand that needs
-// others, or that another needs, joins their network before its containers
-// start (see link). The environment of Restart is dropped: up gives the stand
-// of the files. With env.Cover the counters of an earlier binary go (see
-// freshCounters).
+// running stand compose recreates only what changed. The environment of
+// Restart is dropped: up gives the stand of the files. With env.Cover the
+// counters of an earlier binary go (see freshCounters).
 func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 	c, err := New(env, d.Runner)
 	if err != nil {
@@ -177,9 +174,6 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 		return err
 	}
 	if err := c.Run(ctx, d.progress(), "build"); err != nil {
-		return err
-	}
-	if err := d.link(ctx, c, env); err != nil {
 		return err
 	}
 	if err := c.Run(ctx, d.progress(), "up", "-d"); err != nil {
@@ -280,32 +274,17 @@ func makeDirs(env *environ.Env) error {
 	return os.Chmod(env.CoverDir(), 0o777)
 }
 
-// Destroy stops and removes the stand env, its volumes too with volumes.
-// It refuses a stand of another directory. The files of the state
+// Destroy stops and removes the stand env, its volumes too with volumes. The
+// services of every profile go, whatever COMPOSE_PROFILES says now. It
+// refuses a stand of another directory. The files of the state
 // directory stay. When compose fails with the files of the stand, as after
 // a service of the stand was renamed in them or a variable they need was
 // unset, or the project directory has lost the compose files compose takes
 // by default, Destroy removes the stand by its project name alone, as
 // prune does: compose finds its containers, networks and volumes by their
 // label. So it does, without trying the files, when they need sources that
-// are not known (see address). A network of needed stands goes with the last
-// stand on it.
+// are not known (see address).
 func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
-	volumes bool) error {
-	if err := d.destroy(ctx, env, volumes); err != nil {
-		return err
-	}
-	docker := &Command{Environ: env.Environ, Runner: d.Runner}
-	for _, l := range links(env) {
-		if err := docker.removeUnused(ctx, l.network); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// destroy is Destroy without the networks of needed stands.
-func (d *Driver) destroy(ctx context.Context, env *environ.Env,
 	volumes bool) error {
 	c, err := d.address(env)
 	noFiles := errors.Is(err, errNoFiles)
@@ -317,6 +296,7 @@ func (d *Driver) destroy(ctx context.Context, env *environ.Env,
 	if err := checkOwner(ctx, c, env); err != nil {
 		return err
 	}
+	c.AllProfiles = len(c.Files) > 0 // by its name compose sees them all
 	args := []string{"down", "--remove-orphans"}
 	if volumes {
 		args = append(args, "--volumes")
@@ -371,14 +351,8 @@ func (d *Driver) Restart(ctx context.Context, env *environ.Env,
 	if c, err = d.command(env); err != nil {
 		return err
 	}
-	args := []string{"--no-deps", "--force-recreate", service}
-	if len(links(env)) > 0 {
-		if err := d.link(ctx, c, env, args...); err != nil {
-			return err
-		}
-		args = []string{"--no-deps", service} // link has recreated it
-	}
-	err = c.Run(ctx, d.progress(), append([]string{"up", "-d"}, args...)...)
+	err = c.Run(ctx, d.progress(), "up", "-d", "--no-deps", "--force-recreate",
+		service)
 	if err != nil {
 		return err
 	}
@@ -492,8 +466,10 @@ func (d *Driver) RestartContainer(ctx context.Context, env *environ.Env,
 	return d.wait(ctx, c, env, service)
 }
 
-// Logs writes the log of service to w, of all services when service is "".
-// With opts.Follow the end of ctx ends the log without an error.
+// Logs writes the log of service to w, of all services when service is "":
+// then by the project name alone, since with its files compose leaves out
+// the services of profiles that are not on. With opts.Follow the end of ctx
+// ends the log without an error.
 func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
 	w io.Writer, opts environ.LogsOptions) error {
 	if service != "" {
@@ -504,6 +480,9 @@ func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
 	c, err := d.address(env)
 	if err != nil {
 		return err
+	}
+	if service == "" {
+		c = byName(c.Project, c.Environ, c.Runner)
 	}
 	args := []string{"logs"}
 	if opts.Follow {

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/assanoff/stend/internal/coverage"
@@ -206,8 +207,8 @@ func remigrates(spec string) bool {
 }
 
 // openStand returns the stand of the manifest, checked that it is up: its
-// sidecar and application run, as do those of the stands it needs, and the
-// sidecar's API has an address on this machine. It is nil without a manifest.
+// sidecar and application run, and the sidecar's API has an address on
+// this machine. It is nil without a manifest.
 func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 	if t.env == nil {
 		return nil, nil
@@ -222,24 +223,20 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 			return nil, err
 		}
 	}
-	if err := t.s.needsRun(ctx, env); err != nil {
-		return nil, err
-	}
 	base, err := stand.ServiceURL(env, services, m.Stend.Service,
 		m.Stend.Port)
 	if err != nil {
 		return nil, err
 	}
 	return &manifestStand{
-		driver:        t.s.driver,
-		env:           env,
-		base:          base,
-		hurl:          compose.NewHurl(t.s.driver, env),
-		vars:          varArgs(m.Vars),
-		srcErr:        t.srcErr,
-		buildCoverage: t.s.buildCoverage,
-		stdout:        t.stdout,
-		stderr:        t.stderr,
+		driver: t.s.driver,
+		env:    env,
+		base:   base,
+		hurl:   compose.NewHurl(t.s.driver, env),
+		vars:   varArgs(m.Vars),
+		report: t.report,
+		stdout: t.stdout,
+		stderr: t.stderr,
 	}, nil
 }
 
@@ -273,12 +270,10 @@ type manifestStand struct {
 	hurl *compose.Hurl
 	// vars are the vars of the manifest, as name=value.
 	vars []string
-	// srcErr tells why env.Source is not known.
-	srcErr error
-	// buildCoverage builds the coverage report.
-	buildCoverage func(coverage.Options) (coverage.Summary, error)
-	stdout        io.Writer
-	stderr        io.Writer
+	// report is the directory of the report of the runs.
+	report string
+	stdout io.Writer
+	stderr io.Writer
 }
 
 func (s *manifestStand) reset(ctx context.Context, spec string) error {
@@ -331,11 +326,11 @@ func (s *manifestStand) appEnv(ctx context.Context, vars []string) error {
 
 // options runs hurl in the sidecar, with the vars of the manifest before
 // those of opts, the matrix, the report in the report directory of the
-// stand and the output of hurl on that of the stand.
+// target and the output of hurl on that of the stand.
 func (s *manifestStand) options(opts hurl.Options) hurl.Options {
 	opts.Remote = s.hurl
 	opts.Stdout, opts.Stderr = s.stdout, s.stderr
-	opts.ReportDir = s.env.ReportDir()
+	opts.ReportDir = s.report
 	opts.ExtraVars = slices.Concat(s.vars, opts.ExtraVars)
 	return opts
 }
@@ -349,51 +344,96 @@ func (s *manifestStand) close() {
 	}
 }
 
-// cover builds the coverage report of the stand after a run (see
-// writeCoverage) and tells whether it did. Its problems are warnings: the
+// cover builds the coverage report of the target t after a run on stands,
+// one or the copies of a parallel run, whose counters add up (see
+// buildCoverage), and tells whether it did. Its problems are warnings: the
 // result of the run stands.
-func (s *manifestStand) cover(ctx context.Context) bool {
-	built, err := s.writeCoverage(ctx)
+func (t *target) cover(ctx context.Context, stands ...*manifestStand) bool {
+	built, err := t.buildCoverage(ctx, stands)
 	if err != nil {
-		fmt.Fprintf(s.stderr, "[WARN] coverage: %v\n", err)
+		fmt.Fprintf(t.stderr, "[WARN] coverage: %v\n", err)
 	}
 	return built
 }
 
-// writeCoverage builds the coverage report of the stand when the
-// application runs with coverage: it stops and starts the application, so
-// that it writes its counters, then builds the report into the coverage
-// report directory of the stand. It tells whether it built the report.
-func (s *manifestStand) writeCoverage(ctx context.Context) (bool, error) {
-	env := s.env
-	if !env.Cover {
+// buildCoverage builds the coverage report of the target t from the counters
+// of those of stands whose application runs with coverage: it stops and
+// starts the applications, so that they write their counters, then builds
+// the report into the coverage report directory of t. It tells whether it
+// built the report. One application that did not write its counters costs the
+// report: it would show what its suites ran as not covered.
+func (t *target) buildCoverage(ctx context.Context,
+	stands []*manifestStand) (bool, error) {
+	var with, without []*manifestStand
+	for _, s := range stands {
+		ok, err := s.counts()
+		switch {
+		case err != nil:
+			return false, err
+		case ok:
+			with = append(with, s)
+		default:
+			without = append(without, s)
+		}
+	}
+	if len(with) == 0 {
 		return false, nil
 	}
-	// an application with coverage writes its meta-data file when it starts
-	meta, err := filepath.Glob(filepath.Join(env.CoverDir(), "covmeta.*"))
-	if err != nil || len(meta) == 0 {
-		fmt.Fprintf(s.stderr, "[INFO] coverage: no counters in %s: the "+
-			"application runs without coverage\n", env.CoverDir())
-		return false, nil
+	for _, s := range without {
+		fmt.Fprintf(t.stderr, "[WARN] coverage: %s runs without coverage: "+
+			"what its suites ran is not in the report\n", s.env.ID())
 	}
-	if env.Source == "" {
+	if t.env.Source == "" {
 		return false, fmt.Errorf("the report needs the sources of the "+
-			"application: %w", sourcesUnknown(env, s.srcErr))
+			"application: %w", sourcesUnknown(t.env, t.srcErr))
 	}
-	app := env.Manifest.App.Service
+	errs := make([]error, len(with))
+	dirs := make([]string, len(with))
+	var wg sync.WaitGroup
+	for i, s := range with {
+		dirs[i] = s.env.CoverDir()
+		wg.Go(func() { errs[i] = s.flushCounters(ctx) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return false, err
+	}
+	err := writeCoverage(t.stdout, t.stderr, t.s.buildCoverage,
+		coverage.Options{
+			DataDirs: dirs,
+			SrcDir:   t.env.Source,
+			OutDir:   t.env.CoverReportDir(),
+			Title:    t.env.Manifest.Project,
+		})
+	return err == nil, err
+}
+
+// counts tells whether the application of the stand runs with coverage: it
+// writes its meta-data file when it starts.
+func (s *manifestStand) counts() (bool, error) {
+	if !s.env.Cover {
+		return false, nil
+	}
+	dir := s.env.CoverDir()
+	meta, err := filepath.Glob(filepath.Join(dir, "covmeta.*"))
+	if err != nil {
+		return false, err
+	}
+	if len(meta) == 0 {
+		fmt.Fprintf(s.stderr, "[INFO] coverage: no counters in %s: the "+
+			"application runs without coverage\n", dir)
+	}
+	return len(meta) > 0, nil
+}
+
+// flushCounters stops and starts the application of the stand, so that it
+// writes its counters.
+func (s *manifestStand) flushCounters(ctx context.Context) error {
+	app := s.env.Manifest.App.Service
 	fmt.Fprintf(s.stderr, "[INFO] coverage: stopping and starting %s, so "+
 		"that it writes its counters\n", app)
-	if err := s.driver.Stop(ctx, env, app); err != nil {
-		return false, err
+	if err := s.driver.Stop(ctx, s.env, app); err != nil {
+		return err
 	}
-	if err := s.driver.Start(ctx, env, app); err != nil {
-		return false, err
-	}
-	err = writeCoverage(s.stdout, s.stderr, s.buildCoverage, coverage.Options{
-		DataDir: env.CoverDir(),
-		SrcDir:  env.Source,
-		OutDir:  env.CoverReportDir(),
-		Title:   env.Manifest.Project,
-	})
-	return err == nil, err
+	return s.driver.Start(ctx, s.env, app)
 }

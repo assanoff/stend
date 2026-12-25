@@ -213,6 +213,15 @@ func (h *Hurl) stop(ctx context.Context, n int64) error {
 // of the stream is left out. The entries of dir change, not dir itself: the
 // sidecar of a stand mounts it.
 func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
+	return ReplaceReport(dir, func(tmp string) error {
+		return h.untarReport(ctx, tmp)
+	})
+}
+
+// ReplaceReport puts the report that write writes into an empty directory
+// in place of the report in dir (see replace). dir keeps its report when
+// write fails; until then write may read it.
+func ReplaceReport(dir string, write func(tmp string) error) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -221,11 +230,18 @@ func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	if err := write(tmp); err != nil {
+		return err
+	}
+	return replace(dir, tmp)
+}
 
+// untarReport writes the report of the runs of h in the sidecar into dir.
+func (h *Hurl) untarReport(ctx context.Context, dir string) error {
 	pr, pw := io.Pipe()
 	untarred := make(chan error, 1)
 	go func() {
-		err := untar(pr, tmp)
+		err := untar(pr, dir)
 		if err == nil {
 			// the padding after the end of the archive
 			_, err = io.Copy(io.Discard, pr)
@@ -248,7 +264,7 @@ func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
 	case errUntar != nil:
 		return fmt.Errorf("copy the report out of the sidecar: %w", errUntar)
 	}
-	return replace(dir, tmp)
+	return nil
 }
 
 // untar writes the directories and regular files of the tar stream r into

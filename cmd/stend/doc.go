@@ -130,7 +130,6 @@
 //	    CENTRIFUGO_TOKEN_SECRET: ${CENTRIFUGO_SECRET}
 //	    CENTRIFUGO_SUBSCRIPTION_SECRET: ${CENTRIFUGO_SECRET}
 //	  consumers: [{ name: orders, exchange: orders, queue: stend.orders }]
-//	needs: { billing: ../billing }   # other projects whose stands it uses, see Needs
 //	vars: { host: "app:8080", stend_host: "localhost:8081" }   # hurl variables
 //	reset:
 //	  remigrate:                     # the remigrate reset of suite.conf
@@ -311,13 +310,14 @@
 // also work when compose files that require STEND_SOURCE do not get it on this
 // machine.
 //
-// stend down removes the stand, and with it the copies stend test --parallel
-// added to it: default--2, default--3 and so on, or b--2 with --name b. It
-// knows them by their directories in .stend/state/envs/ of the project, not by
-// the names Docker has, and leaves a copy that another checkout started alone,
-// with a warning. --name default--2 removes that copy alone. Other copies, as
-// those of stend up --name, need a stend down --name of their own. The stands a
-// removed one needs go with it (see Needs).
+// stend down removes the stand with the services of every compose profile, also
+// those that COMPOSE_PROFILES turned on for stend up alone, and with it the
+// copies stend test --parallel added to it: default--2, default--3 and so on,
+// or b--2 with --name b. It knows them by their directories in
+// .stend/state/envs/ of the project, not by the names Docker has, and leaves a
+// copy that another checkout started alone, with a warning. --name default--2
+// removes that copy alone. Other copies, as those of stend up --name, need a
+// stend down --name of their own.
 //
 // stend down -v removes the volumes and the state of a stand too. The latest report
 // of the default stand stays. stend prune removes the stands of this machine
@@ -331,48 +331,6 @@
 //	docker image ls --filter label=com.docker.compose.project=stend-<project>
 //
 // and those of a copy N by stend-<project>_<N>.
-//
-// # Needs
-//
-// An application whose neighbours are services with stands of their own can use
-// those stands instead of stubs. needs names their project directories, each
-// with a .stend/stend.yaml:
-//
-//	needs:
-//	  billing: ../billing
-//	  mail: ../mail
-//
-// stend up and stend test then bring up a copy of each needed stand first,
-// named after the stand that needs it, stend-billing_orders-api, beside
-// the stand of the project itself and with data of its own. In the stand and in
-// its compose files every service of a needed stand is <service>.<name>, on
-// the port it has there: http://app.billing:8080, and the sidecar as
-// stend.billing:8081. Name them in environment of the application, in the
-// mocks and in vars. A needed stand does not see the names of the stand that
-// needs it, and app or postgres is always the service of the own stand.
-//
-// A needed stand is that of its project: its manifest, local.yaml, compose
-// files and env_files apply, and its sources come from there or from
-// config.yaml. --source, --fixed-ports, --no-cover and coverage are about the
-// stand of the project alone. A project it needs in turn comes up too; a circle
-// is an error, as is the same directory twice.
-//
-// stend ps, up and test print the addresses of the needed stands, stend down
-// removes them, with -v their volumes too. stend suite, stend run and stend
-// test --no-build stop when one does not run: stend up starts it. The other
-// commands take a needed stand by its project and name:
-//
-//	stend -C ../billing logs --name orders-api app
-//
-// The resets of suite.conf touch the stand of the project alone; what the tests
-// need in a neighbour they create through its API, or the application does at
-// its start. stend test --parallel gives each copy needed stands of its own, so
-// all of them count towards the limit of eight stands: a project with one need
-// runs on four copies at most.
-//
-// The stands meet on a Docker network, stend-<project>_needs, that holds the
-// services of all of them under these names. It goes with the last stand on
-// it. A service with network_mode is not on it.
 //
 // # Copies
 //
@@ -569,9 +527,16 @@
 // that copy ran. An error that is not a failed file, as of a reset or of a
 // copy that does not come up, and Ctrl-C stop all copies. The copies stay up
 // and warm for the next run; stend test prints the stend down of each, and the
-// one of the first stand, which removes them all (see Stands). The
-// reports are not built for a parallel run: --report with more than one copy
-// is an error, and --parallel 1 overrides the manifest.
+// one of the first stand, which removes them all (see Stands).
+//
+// --report leaves one report of a parallel run, in the report directory of the
+// first stand, with the files and the last lines of a run on one stand. Its
+// report.json and index.html list the files in the order of stend suite,
+// whichever copy ran them and when, so that the reports of two runs compare.
+// Every copy restarts its application, and their counters add up to one
+// coverage report; when one of them does not write its counters, there is a
+// warning and no coverage report. After an error the report has the files that
+// ran.
 //
 // # Suites
 //
@@ -724,10 +689,7 @@
 //	                               -v also their volumes and state
 //	ps                             the stands with their addresses; in a workspace
 //	                               root, those of all its projects
-//	logs [-f] [-n N] [--grep PATTERN] [SERVICE]
-//	                               the log of the stand or of one service; with
-//	                               --grep only the lines that match a regular
-//	                               expression (RE2), as '"level":"error"'
+//	logs [-f] [-n N] [SERVICE]     the log of the stand or of one service
 //	exec SERVICE -- CMD [ARG...]   run a command in a service, exit with its code
 //	restart [SERVICE]              restart the application or one service, wait
 //	                               until it is ready, print the addresses
@@ -827,8 +789,9 @@
 // the application writes its counters to coverage.dir (default /covdata), a
 // directory of the state of the stand. After the run stend suite stops and
 // starts the application, so Go writes the counters, and builds the report into
-// coverage/ of the report; stend test does it only with --report. When stend up builds another binary, it drops the
-// counters of the one before. stend up --no-cover starts a stand without
+// coverage/ of the report; stend test does it only with --report, for all the
+// copies of a parallel run together. When stend up builds another binary, it
+// drops the counters of the one before. stend up --no-cover starts a stand without
 // coverage. An application built by its own Dockerfile needs go build -cover
 // there.
 //

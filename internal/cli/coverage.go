@@ -46,13 +46,13 @@ func (c *coverageReportCmd) Execute(_ []string) error {
 // command, the rest from the stand of the manifest, or without one the
 // defaults of report/.
 func (c *coverageReportCmd) options(t *target) (coverage.Options, error) {
-	o := coverage.Options{DataDir: c.Data, SrcDir: c.Src, OutDir: c.Out,
-		Title: c.Title}
+	o := coverage.Options{SrcDir: c.Src, OutDir: c.Out, Title: c.Title}
 	if t.env == nil {
 		if o.SrcDir == "" {
 			return o, errors.New("the required flag `--src' was not specified")
 		}
-		o.DataDir = cmp.Or(o.DataDir, filepath.Join("report", "coverage", "data"))
+		o.DataDirs = []string{cmp.Or(c.Data,
+			filepath.Join("report", "coverage", "data"))}
 		o.OutDir = cmp.Or(o.OutDir, filepath.Join("report", "coverage"))
 		o.Title = cmp.Or(o.Title, filepath.Base(o.SrcDir))
 		return o, nil
@@ -64,7 +64,7 @@ func (c *coverageReportCmd) options(t *target) (coverage.Options, error) {
 		return o, fmt.Errorf("--src: the sources of the application are "+
 			"not known: %w", sourcesUnknown(t.env, t.srcErr))
 	}
-	o.DataDir = cmp.Or(o.DataDir, t.env.CoverDir())
+	o.DataDirs = []string{cmp.Or(c.Data, t.env.CoverDir())}
 	o.OutDir = cmp.Or(o.OutDir, t.env.CoverReportDir())
 	o.Title = cmp.Or(o.Title, t.env.Manifest.Project)
 	return o, nil

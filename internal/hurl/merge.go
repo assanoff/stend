@@ -1,0 +1,189 @@
+package hurl
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+)
+
+// The files of a report directory of hurl.
+const (
+	reportJSON  = "report.json"
+	reportHTML  = "index.html"
+	reportStore = "store" // the pages of the files and the bodies of responses
+)
+
+// HasReport tells whether a run of hurl wrote a report into dir: one that
+// only had files hurl could not parse did not.
+func HasReport(dir string) bool {
+	return FileExists(filepath.Join(dir, reportJSON))
+}
+
+// MergeReports writes into the directory dir one report of the reports in
+// parts, the directories of hurls that shared suites between them, each
+// suite run whole by one hurl. It is the report one hurl would have left: the
+// files of dir/store have unique names, report.json has the entries of all
+// parts as they are, and index.html is the page of the first part with the
+// rows of all of them. The entries come in the order of suites, and in the
+// order they ran in a suite, whichever part ran it and when it did. dir holds
+// no report yet; parts, at least one, all have one (see HasReport).
+func MergeReports(dir string, parts []string, suites []Suite) error {
+	rank := make(map[string]int, len(suites))
+	for i, s := range suites {
+		rank[path.Join("tests", s.Name)] = i
+	}
+	var page []byte
+	var entries []reportEntry
+	for _, part := range parts {
+		p, es, err := readReport(part)
+		if err != nil {
+			return fmt.Errorf("read the report %s: %w", part, err)
+		}
+		if page == nil {
+			page = p
+		}
+		for i := range es {
+			r, ok := rank[path.Dir(es[i].filename)]
+			if !ok {
+				r = len(suites)
+			}
+			es[i].rank = r
+		}
+		entries = append(entries, es...)
+		err = os.CopyFS(filepath.Join(dir, reportStore),
+			os.DirFS(filepath.Join(part, reportStore)))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("copy the report %s: %w", part, err)
+		}
+	}
+	slices.SortStableFunc(entries, func(a, b reportEntry) int {
+		return a.rank - b.rank
+	})
+	index, err := mergedPage(page, entries)
+	if err != nil {
+		return err
+	}
+	results := make([][]byte, len(entries))
+	for i, e := range entries {
+		results[i] = e.result
+	}
+	data := slices.Concat([]byte("["), bytes.Join(results, []byte(",")),
+		[]byte("]\n"))
+	if err := os.WriteFile(filepath.Join(dir, reportJSON), data,
+		0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, reportHTML), index, 0o644)
+}
+
+// reportEntry is the run of a file in a report.
+type reportEntry struct {
+	filename string
+	success  bool
+	result   []byte // its element of report.json, as hurl wrote it
+	row      []byte // its row of index.html
+	rank     int    // of its suite
+}
+
+// readReport returns index.html of the report in dir and the entries of the
+// report: hurl adds an element to report.json and a row to index.html for
+// every run, in the same order.
+func readReport(dir string) (page []byte, entries []reportEntry, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, reportJSON))
+	if err != nil {
+		return nil, nil, err
+	}
+	var results []json.RawMessage
+	if err := json.Unmarshal(data, &results); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", reportJSON, err)
+	}
+	page, err = os.ReadFile(filepath.Join(dir, reportHTML))
+	if err != nil {
+		return nil, nil, err
+	}
+	_, body, _, err := cutRows(page)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := bytes.SplitAfter(body, rowEnd)
+	rows = rows[:len(rows)-1] // what follows the last row
+	if len(rows) != len(results) {
+		return nil, nil, fmt.Errorf("%s has %d rows, %s %d entries",
+			reportHTML, len(rows), reportJSON, len(results))
+	}
+	for i, r := range results {
+		var f FileResult
+		if err := json.Unmarshal(r, &f); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", reportJSON, err)
+		}
+		entries = append(entries, reportEntry{filename: f.Filename,
+			success: f.Success, result: r, row: bytes.TrimSpace(rows[i])})
+	}
+	return page, entries, nil
+}
+
+// The parts of index.html of hurl that a merge changes: the rows of its
+// table and the three counts above it.
+var (
+	rowsStart = []byte("<tbody>")
+	rowsEnd   = []byte("</tbody>")
+	rowEnd    = []byte("</tr>")
+	countLine = regexp.MustCompile(
+		`(<div class="count">(Executed|Succeeded|Failed): )[^<]*`)
+)
+
+// cutRows cuts index.html of hurl around the rows of its table.
+func cutRows(page []byte) (before, rows, after []byte, err error) {
+	before, rest, ok := bytes.Cut(page, rowsStart)
+	rows, after, ok2 := bytes.Cut(rest, rowsEnd)
+	if !ok || !ok2 {
+		return nil, nil, nil, fmt.Errorf("%s has no table of files as hurl "+
+			"writes it", reportHTML)
+	}
+	return before, rows, after, nil
+}
+
+// mergedPage returns page, an index.html of hurl, with the rows of entries
+// and their counts.
+func mergedPage(page []byte, entries []reportEntry) ([]byte, error) {
+	before, _, after, err := cutRows(page)
+	if err != nil {
+		return nil, err
+	}
+	passed := 0
+	for _, e := range entries {
+		if e.success {
+			passed++
+		}
+	}
+	total := len(entries)
+	counts := map[string]string{
+		"Executed":  fmt.Sprintf("%d (100%%)", total),
+		"Succeeded": share(passed, total),
+		"Failed":    share(total-passed, total),
+	}
+	before = countLine.ReplaceAllFunc(before, func(line []byte) []byte {
+		m := countLine.FindSubmatch(line)
+		return append(slices.Clone(m[1]), counts[string(m[2])]...)
+	})
+	const indent = "\n        "
+	rows := make([][]byte, len(entries))
+	for i, e := range entries {
+		rows[i] = e.row
+	}
+	return slices.Concat(before, rowsStart, []byte(indent),
+		bytes.Join(rows, []byte("\n")), []byte("\n"+indent), rowsEnd,
+		after), nil
+}
+
+// share returns n of total as hurl shows it: 1 (50.0%).
+func share(n, total int) string {
+	return fmt.Sprintf("%d (%.1f%%)", n, float64(n)*100/float64(max(total, 1)))
+}

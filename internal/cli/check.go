@@ -71,9 +71,6 @@ func (c *checkCommand) run(ctx context.Context, s *stands) error {
 	checks = append(checks, k.docker(ctx))
 	checks = append(checks, k.sources())
 	checks = append(checks, k.services(ctx))
-	if k.m != nil && len(k.m.Needs) > 0 {
-		checks = append(checks, k.needs())
-	}
 	switch n := printChecks(s.stdout, checks); n {
 	case 0:
 		return nil
@@ -214,23 +211,6 @@ func (k *checker) services(ctx context.Context) check {
 	}
 	r.found = fmt.Sprintf("application %s, sidecar %s (%s)", m.App.Service,
 		m.Stend.Service, sidecar)
-	return r
-}
-
-// needs finds the projects whose stands the stand needs, and their sources,
-// as up does. stend check in the directory of each checks the rest of it.
-func (k *checker) needs() check {
-	r := check{name: "needs"}
-	needed, err := k.s.needsToStart(k.s.Env(k.m, k.vars, ""))
-	if err != nil {
-		r.problems = problems(err)
-		return r
-	}
-	found := make([]string, len(needed))
-	for i, n := range needed {
-		found[i] = n.NeededBy.As + " in " + n.Manifest.Paths.Root
-	}
-	r.found = strings.Join(found, ", ")
 	return r
 }
 

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Test Report</title>
+    <style>
+        body {
+    font-family: "Helvetica Neue", Arial, sans-serif;
+    font-size: 1.125rem;
+    line-height: 1.4;
+}
+
+.container {
+    max-width: 1200px;
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+h2 {
+    color: #ff0288;
+    font-size: 2.5rem;
+}
+
+.summary {
+    margin: 32px 0 32px 0;
+    font-size: 1.25rem;
+}
+
+a {
+    color: royalblue;
+}
+
+@media (prefers-color-scheme: dark) {
+    a {
+        color: #34a7ff;
+    }
+}
+
+.date {
+    margin-bottom: 20px;
+}
+
+td {
+    padding: 4px 8px 4px 0;
+}
+
+thead {
+    font-weight: bold;
+}
+
+.success, .success a {
+    color: green;
+}
+
+.failure, .failure a {
+    color: red;
+}
+
+@media (prefers-color-scheme: dark) {
+    body {
+        background-color: #19191c;
+        color: #c2c2c2;
+    }
+}
+
+    </style>
+</head>
+<body>
+<div class="container">
+    <h2>Report</h2>
+    <div class="summary">
+        <div class="date">Fri, 25 Dec 2026 19:14:53 +0000</div>
+        <div class="count">Executed: 6 (100%)</div>
+        <div class="count">Succeeded: 5 (83.3%)</div>
+        <div class="count">Failed: 1 (16.7%)</div>
+    </div>
+    <table>
+        <thead>
+        <td>File</td>
+        <td>Status</td>
+        <td>Start Time</td>
+        <td>Duration</td>
+        </thead>
+        <tbody>
+        <tr data-duration="3" data-status="failure" data-filename="tests/01.a/01.no.hurl" data-id="c9861cf7-0310-4577-b303-b00b68db875f" data-timestamp="1798226092">
+    <td><a href="store/c9861cf7-0310-4577-b303-b00b68db875f-source.html">tests/01.a/01.no.hurl</a></td>
+    <td class="failure"><a href="store/c9861cf7-0310-4577-b303-b00b68db875f-timeline.html">failure</a></td>
+    <td>2026-12-25T19:14:52+00:00</td>
+    <td>0.003</td>
+</tr>
+<tr data-duration="0" data-status="success" data-filename="tests/02.b/01.ok.hurl" data-id="5d0e7481-1ad5-4ce9-9cab-8d963b2dbb49" data-timestamp="1798226092">
+    <td><a href="store/5d0e7481-1ad5-4ce9-9cab-8d963b2dbb49-source.html">tests/02.b/01.ok.hurl</a></td>
+    <td class="success"><a href="store/5d0e7481-1ad5-4ce9-9cab-8d963b2dbb49-timeline.html">success</a></td>
+    <td>2026-12-25T19:14:52+00:00</td>
+    <td>0</td>
+</tr>
+<tr data-duration="0" data-status="success" data-filename="tests/02.b/02.a&b.hurl" data-id="fd08e421-8d0d-4ff0-8c35-fe7e34cfa769" data-timestamp="1798226093">
+    <td><a href="store/fd08e421-8d0d-4ff0-8c35-fe7e34cfa769-source.html">tests/02.b/02.a&b.hurl</a></td>
+    <td class="success"><a href="store/fd08e421-8d0d-4ff0-8c35-fe7e34cfa769-timeline.html">success</a></td>
+    <td>2026-12-25T19:14:53+00:00</td>
+    <td>0</td>
+</tr>
+<tr data-duration="0" data-status="success" data-filename="tests/02.b/01.ok.hurl" data-id="19af2bee-f417-471a-aba2-e5e1bf95dd28" data-timestamp="1798226093">
+    <td><a href="store/19af2bee-f417-471a-aba2-e5e1bf95dd28-source.html">tests/02.b/01.ok.hurl</a></td>
+    <td class="success"><a href="store/19af2bee-f417-471a-aba2-e5e1bf95dd28-timeline.html">success</a></td>
+    <td>2026-12-25T19:14:53+00:00</td>
+    <td>0</td>
+</tr>
+<tr data-duration="0" data-status="success" data-filename="tests/02.b/02.a&b.hurl" data-id="aebf99c9-5ffe-43e9-aba4-d7e749c4326d" data-timestamp="1798226093">
+    <td><a href="store/aebf99c9-5ffe-43e9-aba4-d7e749c4326d-source.html">tests/02.b/02.a&b.hurl</a></td>
+    <td class="success"><a href="store/aebf99c9-5ffe-43e9-aba4-d7e749c4326d-timeline.html">success</a></td>
+    <td>2026-12-25T19:14:53+00:00</td>
+    <td>0</td>
+</tr>
+<tr data-duration="0" data-status="success" data-filename="tests/03.c/01.ok.hurl" data-id="e8aa2a4b-625b-47d2-ad22-b0c191fe4bb5" data-timestamp="1798226093">
+    <td><a href="store/e8aa2a4b-625b-47d2-ad22-b0c191fe4bb5-source.html">tests/03.c/01.ok.hurl</a></td>
+    <td class="success"><a href="store/e8aa2a4b-625b-47d2-ad22-b0c191fe4bb5-timeline.html">success</a></td>
+    <td>2026-12-25T19:14:53+00:00</td>
+    <td>0</td>
+</tr>
+
+        </tbody>
+    </table>
+</div>
+</body>
+</html>

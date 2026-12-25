@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"database/sql"
@@ -11,13 +12,16 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/hurl"
 )
 
 // IDs of the stands of a parallel run of the default stand.
@@ -627,6 +631,319 @@ func TestParallel_ResetFails(t *testing.T) {
 	}
 }
 
+// fakeReports are the reports of the sidecars of a parallel run: every run of
+// hurl adds its file to the report of its copy, as hurl does, and tar writes
+// that report out.
+type fakeReports struct {
+	mu    sync.Mutex
+	files map[string][]string // of a report directory in a sidecar
+}
+
+// run is a run of hurl with the arguments cmd; it returns the exit code.
+func (r *fakeReports) run(cmd []string) int {
+	dir := cmd[slices.Index(cmd, "--report-json")+1]
+	i := slices.IndexFunc(cmd, func(a string) bool {
+		return strings.HasSuffix(a, ".hurl")
+	})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.files == nil {
+		r.files = map[string][]string{}
+	}
+	r.files[dir] = append(r.files[dir], cmd[i])
+	if badFile(cmd) {
+		return 4
+	}
+	return 0
+}
+
+// tar writes the report that cmd, tar -c -f - -C <dir> ., asks for to w.
+func (r *fakeReports) tar(cmd []string, w io.Writer) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var results, rows []string
+	files := map[string]string{}
+	for _, f := range r.files[cmd[5]] {
+		results = append(results, fmt.Sprintf(`{"filename":%q,"success":%t}`,
+			f, !badFile([]string{f})))
+		rows = append(rows, "<tr><td>"+f+"</td></tr>")
+		files["store/"+strings.ReplaceAll(f, "/", "_")+".html"] = f
+	}
+	files["report.json"] = "[" + strings.Join(results, ",") + "]\n"
+	files["index.html"] = "<table><tbody>\n" + strings.Join(rows, "\n") +
+		"\n</tbody></table>"
+	tw := tar.NewWriter(w)
+	for name, body := range files {
+		_ = tw.WriteHeader(&tar.Header{Name: "./" + name, Mode: 0o644,
+			Size: int64(len(body)), Typeflag: tar.TypeReg})
+		_, _ = io.WriteString(tw, body)
+	}
+	_ = tw.Close()
+	return 0
+}
+
+// newReportCase is newParallelCase of a project with coverage, whose
+// applications on the first n stands have written their meta-data, and with
+// an earlier report. built gets the options of the coverage reports.
+func newReportCase(t *testing.T, n int, files map[string]string) (tc *testCase,
+	built *[]coverage.Options) {
+	t.Helper()
+	tc = newParallelCase(t, standManifest+"source: .\ncoverage: {}\n", files)
+	old := map[string]string{
+		".stend/state/report/report.json":    "old",
+		".stend/state/report/store/old.html": "old",
+	}
+	for i := range n {
+		name := environ.DefaultName
+		if i > 0 {
+			name = copyName("", i+1)
+		}
+		old[".stend/state/envs/"+name+"/covdata/covmeta.1"] = ""
+	}
+	writeProject(t, tc.root, old)
+	built = new([]coverage.Options)
+	tc.tb.s.buildCoverage = func(o coverage.Options) (coverage.Summary,
+		error) {
+		*built = append(*built, o)
+		writeProject(t, o.OutDir, map[string]string{"coverage.out": "new"})
+		return coverage.Summary{Statements: 2, Covered: 1, Files: 1,
+			IndexPath: filepath.Join(o.OutDir, "index.html")}, nil
+	}
+	return tc, built
+}
+
+// reported returns the files of the report in dir, <suite>/<file> in its
+// order, and checks that its page and its store have the same ones.
+func reported(t *testing.T, dir string) []string {
+	t.Helper()
+	rep, err := hurl.ParseReport(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files, rows []string
+	for _, f := range rep {
+		files = append(files, strings.TrimPrefix(f.Filename, "tests/"))
+		rows = append(rows, "<tr><td>"+f.Filename+"</td></tr>")
+		stored := strings.ReplaceAll(f.Filename, "/", "_") + ".html"
+		if !hurl.FileExists(filepath.Join(dir, "store", stored)) {
+			t.Errorf("%s: no %s in store", dir, stored)
+		}
+	}
+	if !strings.Contains(string(page), strings.Join(rows, "\n")) ||
+		strings.Count(string(page), "<tr>") != len(rows) {
+		t.Errorf("%s: index.html:\n%s\nwant the rows:\n%s", dir, page,
+			strings.Join(rows, "\n"))
+	}
+	return files
+}
+
+// TestParallel_Report: --report leaves one report of all copies where a run
+// on one stand leaves it, its files in the order of the suites, and one
+// coverage report of the counters of all applications, each of which
+// restarts to write them; the run of the history has copies of both.
+func TestParallel_Report(t *testing.T) {
+	names := []string{"01.s", "02.s", "03.s", "04.s"}
+	files := noReset(names...)
+	files["03.s/03.bad.hurl"] = ""
+	tc, built := newReportCase(t, 3, files)
+	// the last suites first
+	tc.earlier(t, history.Passed, fileTime{"01.s/01.a.hurl", "", 1},
+		fileTime{"02.s/01.a.hurl", "", 2}, fileTime{"03.s/01.a.hurl", "", 3},
+		fileTime{"04.s/01.a.hurl", "", 4})
+	var reports fakeReports
+	together(tc.d, 3)
+	wait := tc.d.exec
+	tc.d.exec = func(service string, cmd []string, s environ.Stdio) int {
+		if cmd[0] == "tar" {
+			return reports.tar(cmd, s.Stdout)
+		}
+		wait(service, cmd, s)
+		if isHurl(cmd) {
+			return reports.run(cmd)
+		}
+		return 0
+	}
+	c := parallelTest(3)
+	c.Report = true
+	out, errOut, err := tc.run(t, c)
+	var failed filesFailed
+	if !errors.As(err, &failed) || failed != 1 {
+		t.Fatalf("err = %v, want 1 file failed\n%s", err, errOut)
+	}
+
+	report := filepath.Join(tc.root, ".stend", "state", "report")
+	want := []string{"01.s/01.a.hurl", "01.s/02.b.hurl", "02.s/01.a.hurl",
+		"02.s/02.b.hurl", "03.s/01.a.hurl", "03.s/02.b.hurl",
+		"03.s/03.bad.hurl", "04.s/01.a.hurl", "04.s/02.b.hurl"}
+	if got := reported(t, report); !slices.Equal(got, want) {
+		t.Errorf("report of %q, want %q", got, want)
+	}
+	if hurl.FileExists(filepath.Join(report, "store", "old.html")) {
+		t.Error("the store of the earlier report is still there")
+	}
+	head := "[REPORT] HTML report: file://" + report + "/index.html\n" +
+		"SUITE: passed=8 failed=1 (files=9)\n" +
+		"COVERAGE: 50.0% of statements (1/2) in 1 files\n" +
+		"[REPORT] file://" + report + "/coverage/index.html\n" +
+		firstID + " stays up\n"
+	if !strings.HasPrefix(out, head) {
+		t.Errorf("stdout:\n%s\nwant first:\n%s", out, head)
+	}
+
+	envs := filepath.Join(tc.root, ".stend", "state", "envs")
+	cover := coverage.Options{SrcDir: tc.root, Title: "orders-api",
+		OutDir: filepath.Join(report, "coverage")}
+	for i, id := range []string{firstID, secondID, thirdID} {
+		name := []string{"default", "default--2", "default--3"}[i]
+		cover.DataDirs = append(cover.DataDirs,
+			filepath.Join(envs, name, "covdata"))
+		for _, method := range []string{"Stop", "Start"} {
+			if call := method + " " + id + " app"; !slices.Contains(
+				tc.calls(method), call) {
+				t.Errorf("no %q", call)
+			}
+		}
+	}
+	if !reflect.DeepEqual(*built, []coverage.Options{cover}) {
+		t.Errorf("coverage reports %+v, want one, %+v", *built, cover)
+	}
+	left, err := filepath.Glob(filepath.Join(envs, "*", "parts-*"))
+	if err != nil || len(left) > 0 {
+		t.Errorf("reports of the copies are left: %q, %v", left, err)
+	}
+
+	last := runs(t, tc.tb.s.Home)[0]
+	dir := filepath.Join(tc.tb.s.Home, "runs", last.ID)
+	if got := reported(t, filepath.Join(dir, "report")); !slices.Equal(got,
+		want) {
+		t.Errorf("the history has a report of %q, want %q", got, want)
+	}
+	if !hurl.FileExists(filepath.Join(dir, "coverage", "coverage.out")) {
+		t.Error("the history has no coverage report")
+	}
+}
+
+// TestParallel_Report_Aborted: after an error that stops the copies the
+// report has the files that ran, and the coverage report is built; no
+// totals are printed.
+func TestParallel_Report_Aborted(t *testing.T) {
+	files := noReset("01.s", "02.s")
+	files["02.s/suite.conf"] = "before = remigrate\n"
+	tc, built := newReportCase(t, 2, files)
+	var reports fakeReports
+	copied, stopped := make(chan struct{}), make(chan struct{})
+	tc.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+		line := strings.Join(cmd, " ")
+		switch {
+		case strings.Contains(line, "01.s/02.b.hurl"):
+			close(copied) // the report of the first file is there
+			<-stopped
+		case isHurl(cmd):
+			return reports.run(cmd)
+		case cmd[0] == "tar":
+			return reports.tar(cmd, s.Stdout)
+		case strings.Contains(line, "orders-api migrate reset"):
+			<-copied
+			return 1
+		case strings.Contains(line, "kill -KILL"):
+			close(stopped)
+		}
+		return 0
+	}
+	c := parallelTest(2)
+	c.Report = true
+	out, errOut, err := tc.run(t, c)
+	if err == nil || !strings.Contains(err.Error(), "(02.s)") {
+		t.Fatalf("err = %v, want the failed reset\n%s", err, errOut)
+	}
+	want := []string{"01.s/01.a.hurl"}
+	report := filepath.Join(tc.root, ".stend", "state", "report")
+	if got := reported(t, report); !slices.Equal(got, want) {
+		t.Errorf("report of %q, want %q", got, want)
+	}
+	if len(*built) != 1 || strings.Contains(out, "SUITE:") {
+		t.Errorf("coverage reports %+v, stdout:\n%s", *built, out)
+	}
+	run := onlyRun(t, tc.tb.s.Home)
+	if got := reported(t, filepath.Join(tc.tb.s.Home, "runs", run.ID,
+		"report")); run.Status != history.Aborted || !slices.Equal(got,
+		want) {
+		t.Errorf("run %+v with a report of %q, want it aborted, of %q", run,
+			got, want)
+	}
+}
+
+// TestParallel_Report_Warnings: a copy that does not come up leaves the
+// earlier report; an application that does not write its counters costs the
+// coverage report, and one that runs without coverage is named.
+func TestParallel_Report_Warnings(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name   string
+		covers int // stands with counters
+		errs   map[string]error
+		err    string
+		warn   string
+		built  int
+		report bool // of this run
+	}{
+		{name: "not up", covers: 2, err: "start " + secondID + ": boom",
+			errs: map[string]error{"Provision " + secondID: boom}},
+		{name: "no counters", covers: 2, report: true,
+			errs: map[string]error{"Stop " + secondID: boom},
+			warn: "[WARN] coverage: boom\n"},
+		{name: "without coverage", covers: 1, report: true, built: 1,
+			warn: "[WARN] coverage: " + secondID + " runs without coverage"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tc, built := newReportCase(t, tt.covers, noReset("01.s", "02.s"))
+			tc.d.errs = tt.errs
+			var reports fakeReports
+			tc.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+				switch {
+				case isHurl(cmd):
+					return reports.run(cmd)
+				case cmd[0] == "tar":
+					return reports.tar(cmd, s.Stdout)
+				}
+				return 0
+			}
+			c := parallelTest(2)
+			c.Report = true
+			_, errOut, err := tc.run(t, c)
+			if got := fmt.Sprint(err); tt.err != "" && got != tt.err ||
+				tt.err == "" && err != nil {
+				t.Fatalf("err = %v, want %q", err, tt.err)
+			}
+			if !strings.Contains(errOut, tt.warn) ||
+				tt.warn == "" && strings.Contains(errOut, "[WARN]") {
+				t.Errorf("stderr:\n%s\nwant %q", errOut, tt.warn)
+			}
+			if len(*built) != tt.built {
+				t.Errorf("%d coverage reports, want %d", len(*built),
+					tt.built)
+			}
+			report := filepath.Join(tc.root, ".stend", "state", "report")
+			if !tt.report {
+				data, err := os.ReadFile(filepath.Join(report, "report.json"))
+				if err != nil || string(data) != "old" {
+					t.Errorf("report.json = %q, %v; want the old one", data,
+						err)
+				}
+				return
+			}
+			if got := reported(t, report); len(got) != 4 {
+				t.Errorf("report of %q, want 4 files", got)
+			}
+		})
+	}
+}
+
 // TestParallel_Stopped: the end of the context, a Ctrl-C, ends the run
 // aborted, and the copies are still shown.
 func TestParallel_Stopped(t *testing.T) {
@@ -675,8 +992,8 @@ func TestParallel_UpFails(t *testing.T) {
 	}
 }
 
-// TestParallel_Refused: a number of copies out of bounds and --report are
-// errors before anything starts.
+// TestParallel_Refused: a number of copies out of bounds is an error before
+// anything starts.
 func TestParallel_Refused(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -690,11 +1007,6 @@ func TestParallel_Refused(t *testing.T) {
 			stderr: "--parallel 9: want a number of copies from 1 to 8"},
 		{name: "manifest", yaml: "parallel: 0\n",
 			stderr: "stend.yaml:6: parallel: 0: want a number of copies"},
-		{name: "report", args: []string{"--parallel", "2", "--report"},
-			stderr: "reports of a parallel run are not built yet"},
-		{name: "report with the manifest", yaml: "parallel: 2\n",
-			args:   []string{"--report"},
-			stderr: "add --parallel 1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

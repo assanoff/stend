@@ -142,7 +142,7 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 			fmt.Fprintln(t.stderr, "[INFO] coverage: skipped; "+
 				"--report builds it")
 		}
-	case ms.cover(ctx):
+	case t.cover(ctx, ms):
 		coverReport = t.env.CoverReportDir()
 	}
 	return err
