@@ -648,7 +648,7 @@ func TestSuite_NotUp(t *testing.T) {
 			}
 			tb.open(t, tt.cmdName)
 
-			err := (&suiteCommand{Name: tt.cmdName}).run(context.Background(), tb.tg)
+			err := (&suiteCommand{suiteOpts: suiteOpts{Name: tt.cmdName}}).run(context.Background(), tb.tg)
 
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
@@ -784,7 +784,7 @@ vars: { host: "app:8080", a_first: "1" }
 	}
 	tb.open(t, "b")
 
-	err := (&suiteCommand{Report: true}).run(context.Background(), tb.tg)
+	err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(), tb.tg)
 	if err != nil {
 		t.Fatal(err)
 	}

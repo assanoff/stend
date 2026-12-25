@@ -21,12 +21,21 @@ import (
 // run inside the stand of the manifest (see stand.go).
 type suiteCommand struct {
 	clientOpts
-	Verbose bool   `long:"verbose" short:"v" description:"verbose hurl output"`
-	Report  bool   `long:"report"  short:"r" description:"HTML report in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
-	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
+	suiteOpts
 	// Run is the run of the history that the agent claimed for this
 	// process: it records into that run instead of a new one.
 	Run string `long:"run" value-name:"ID" hidden:"true" description:"record into the run ID of the history, which the agent claimed"`
+
+	// skipCover leaves out the coverage report after the run, and with it
+	// the restart of the application: stend test without --report.
+	skipCover bool
+}
+
+// suiteOpts are the flags of stend suite that stend test takes too.
+type suiteOpts struct {
+	Verbose bool   `long:"verbose" short:"v" description:"verbose hurl output"`
+	Report  bool   `long:"report"  short:"r" description:"HTML report in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
+	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
 }
 
 func (c *suiteCommand) Execute(_ []string) error {
@@ -126,7 +135,14 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 		st, base = ms, ms.base
 	}
 	err = c.loop(ctx, t, st, base, col, rec)
-	if ms != nil && ctx.Err() == nil && ms.cover(ctx) {
+	switch {
+	case ms == nil || ctx.Err() != nil:
+	case c.skipCover:
+		if t.env.Cover {
+			fmt.Fprintln(t.stderr, "[INFO] coverage: skipped; "+
+				"--report builds it")
+		}
+	case ms.cover(ctx):
 		coverReport = t.env.CoverReportDir()
 	}
 	return err

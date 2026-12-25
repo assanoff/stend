@@ -38,6 +38,10 @@ stend suite --report    # runs every suite inside the stand
 stend down -v           # removes the stand
 ```
 
+Day to day, `stend test` (or `stend test <dir>`) is up and suite in one: it rebuilds what
+changed, runs every suite and prints where the stand is; `--report` adds the HTML and coverage
+reports.
+
 `stend init` prints what it could not find out, and `stend check` lists what is still missing.
 A test, `e2e/tests/01.orders/01.create.hurl`, mocks the upstream, calls the service and checks
 the database:

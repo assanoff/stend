@@ -1,0 +1,168 @@
+package cli
+
+// stend test: the local loop in one command. It brings the stand up as
+// stend up does and runs the suites as stend suite does; it has no way of
+// its own to do either.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/stand"
+)
+
+// testCommand is `stend test`.
+type testCommand struct {
+	suiteOpts
+	NoBuild bool `long:"no-build" description:"test a stand that is up as it runs, without building it again"`
+	Args    struct {
+		Dir string `positional-arg-name:"DIR" description:"the project, or a directory below it: the same as -C DIR, and relative to -C; default: here"`
+	} `positional-args:"yes"`
+}
+
+// Execute runs stend test in the working directory, which is DIR already
+// (see chdir).
+func (c *testCommand) Execute(args []string) error {
+	if err := noMore("test", args); err != nil {
+		return err
+	}
+	return runStands(c.run)
+}
+
+// run brings the stand up, runs the suites on it and prints where it is.
+// The run is recorded before the stand is touched: a stand on which another
+// recorded run is running is refused, not rebuilt under that run.
+func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
+	t, err := c.target(s)
+	if err != nil {
+		return err
+	}
+	rec, err := startRecord(ctx, t)
+	if err != nil {
+		return err
+	}
+	env, err := c.bringUp(ctx, s, t.env)
+	if err != nil {
+		rec.finish(err, "", "")
+		return err
+	}
+	t.env, t.srcErr = env, nil
+	// after a failed or stopped run too: the stand stays up
+	defer func() {
+		c.where(ctx, s, env)
+	}()
+	suite := &suiteCommand{suiteOpts: c.suiteOpts, skipCover: !c.Report}
+	return suite.recorded(ctx, t, rec)
+}
+
+// target returns the stand of the project of the working directory, which
+// has to have a manifest.
+func (c *testCommand) target(s *stands) (*target, error) {
+	if err := environ.CheckName(c.Name); err != nil {
+		return nil, err
+	}
+	off, err := manifestOff()
+	if err != nil {
+		return nil, err
+	}
+	if off {
+		return nil, fmt.Errorf("%s=0 turns .stend/stend.yaml off, and stend "+
+			"test brings up its stand: stend suite tests a stend that runs "+
+			"(--url); stend init writes a manifest", manifest.ManifestVar)
+	}
+	paths, err := manifest.Find(s.dir)
+	if errors.Is(err, manifest.ErrNotFound) {
+		return nil, fmt.Errorf("%w: stend test brings up the stand of the "+
+			"manifest, which stend init writes; stend suite tests a stend "+
+			"that runs (--url)", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	m, vars, err := s.Load(paths)
+	if err != nil {
+		return nil, err
+	}
+	return s.target(m, vars, c.Name)
+}
+
+// bringUp returns the stand env up and built from the sources as they are
+// now. A stand that is not up starts as stend up starts it; one that is up
+// is built again with what stend up last gave it, env, and compose
+// recreates only what changed. With --no-build a stand whose application
+// and sidecar run is left as it is.
+func (c *testCommand) bringUp(ctx context.Context, s *stands,
+	env *environ.Env) (*environ.Env, error) {
+	services, err := s.driver.Services(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	if c.NoBuild && running(env, services) {
+		fmt.Fprintf(s.stderr, "[INFO] --no-build: testing %s as it runs, "+
+			"without building the sources again\n", env.ID())
+		return env, nil
+	}
+	up := &upCommand{Name: c.Name}
+	if len(services) > 0 {
+		// a plain stend up would drop the flags the stand was started with
+		up.Source, up.FixedPorts = env.Source, env.FixedPorts
+		up.NoCover = !env.Cover
+		fmt.Fprintf(s.stderr, "[INFO] %s is up: building it again, compose "+
+			"recreates what changed\n", env.ID())
+	}
+	return up.start(ctx, s)
+}
+
+// running tells whether the sidecar and the application of the stand env
+// run, among its services.
+func running(env *environ.Env, services []environ.Service) bool {
+	m := env.Manifest
+	for _, name := range []string{m.Stend.Service, m.App.Service} {
+		if _, err := stand.RunningService(env, services, name); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// where prints the addresses of the stand env and how to remove it, also
+// after a Ctrl-C. A stand that cannot be looked at is a warning: the result
+// of the run stands.
+func (c *testCommand) where(ctx context.Context, s *stands,
+	env *environ.Env) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx),
+		closeTimeout)
+	defer cancel()
+	services, err := s.driver.Services(ctx, env)
+	if err != nil {
+		fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
+	} else {
+		printStand(s.stdout, env.ID()+" stays up", env.Manifest, services)
+	}
+	fmt.Fprintf(s.stdout, "Remove it with: %s\n", downHint(env))
+}
+
+// downHint returns the command that removes the stand env from the
+// directory stend was started in: with -C when that directory is not of the
+// project.
+func downHint(env *environ.Env) string {
+	root := env.Manifest.Paths.Root
+	dir := startDir
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	hint := "stend "
+	if p, err := manifest.Find(dir); err != nil ||
+		!environ.SameDir(p.Root, root) {
+		hint += "-C " + root + " "
+	}
+	hint += "down"
+	if env.Name != "" {
+		hint += " --name " + env.Name
+	}
+	return hint
+}

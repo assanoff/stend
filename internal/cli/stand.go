@@ -93,10 +93,18 @@ func findTarget(name string,
 	if err != nil {
 		return nil, err
 	}
+	return s.target(m, vars, name)
+}
+
+// target returns the target that the stand name of the project m is, as
+// stend up started it.
+func (s *stands) target(m *manifest.Manifest, vars *manifest.Env,
+	name string) (*target, error) {
 	t := &target{root: m.Path(m.Dir), stdout: s.stdout, stderr: s.stderr,
 		s: s, env: s.Env(m, vars, name)}
 	t.report = t.env.ReportDir()
 	// only the coverage report needs the sources
+	var err error
 	if t.srcErr, err = s.Started(t.env); err != nil {
 		return nil, err
 	}

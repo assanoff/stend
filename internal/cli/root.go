@@ -24,6 +24,7 @@ type Opts struct {
 	Serve    ServeCommand    `command:"serve"    description:"start stend in a stand, its sidecar (mock engine + querier + publisher/consumer + websocket + admin API)"`
 	Run      runCommand      `command:"run"      description:"run a .hurl file or directory"`
 	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, --url is ignored, and a stand on which another recorded run is running is refused. Every run is recorded in the history of this machine (~/.stend/, or STEND_HOME), which stend runs and stend server show; STEND_HISTORY=0 turns that off."`
+	Test     testCommand     `command:"test"     description:"bring up the stand of the project, or rebuild what changed in one that is up, run every suite in it and print its addresses" long-description:"stend test [DIR] is stend up followed by stend suite in the project in DIR (default: here), found as every command finds it: DIR means the same as -C DIR, and with -C a relative DIR starts there. A stand that is up is built again with the sources, ports and coverage stend up last gave it, and compose recreates only what changed, so a stale build is never tested; --no-build tests it as it runs. The coverage report, which restarts the application, is built only with --report. The stand stays up: stend down removes it. A project needs .stend/stend.yaml."`
 	Mocks    mocksCommand    `command:"mocks"    description:"manage mocks: load|list|reset"`
 	DB       dbCommand       `command:"db"       description:"querier from the CLI: query|truncate|exec|insert|update"`
 	Publish  publishCommand  `command:"publish"  description:"publish a message to the broker"`
@@ -54,6 +55,10 @@ type Opts struct {
 // env files of the manifest are not overridden by ./.env.
 var startEnviron []string
 
+// startDir is the directory stend was started in, before -C and the DIR of
+// stend test.
+var startDir string
+
 // Execute changes to the directory of -C, loads .env, parses flags/env and
 // runs the selected subcommand (the skit config parser calls Execute of the
 // active command). The process exits here: --help → 0, a parse or command
@@ -61,6 +66,8 @@ var startEnviron []string
 // prints the errors of the parse and of the command itself.
 func Execute() {
 	startEnviron = os.Environ()
+	// without it the hints of stend test take the directory it runs in
+	startDir, _ = os.Getwd()
 	err := chdir(os.Args[1:])
 	if err == nil {
 		err = skconfig.LoadDotenv(".env")
@@ -104,25 +111,36 @@ func commandHandler(code *exitCode) func(flags.Commander, []string) error {
 	}
 }
 
-// chdir changes to the directory -C names in args, before anything reads
-// the working directory: ./.env is loaded from there, and the project and
-// relative paths (also --source) are looked up there, as with git -C and
-// make -C. It parses args without running a command; their errors are left
-// to the parse that runs it.
+// chdir changes to the directory -C names in args, then to the DIR of stend
+// test, before anything reads the working directory: ./.env is loaded from
+// there, and the project and relative paths (also --source) are looked up
+// there, as with git -C and make -C. It parses args without running a
+// command; their errors are left to the parse that runs it.
 func chdir(args []string) error {
 	var opts Opts
 	p := skconfig.NewParser(&opts)
 	p.Options &^= flags.PrintErrors
 	p.CommandHandler = func(flags.Commander, []string) error { return nil }
-	if _, err := p.ParseArgs(args); err != nil || opts.Dir == "" {
+	if _, err := p.ParseArgs(args); err != nil {
 		return nil
 	}
-	if err := os.Chdir(opts.Dir); err != nil {
+	if err := enter("-C", opts.Dir); err != nil {
+		return err
+	}
+	return enter("stend test", opts.Test.Args.Dir)
+}
+
+// enter changes to dir, unless it is ""; what names it in the error.
+func enter(what, dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.Chdir(dir); err != nil {
 		var pe *fs.PathError
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return fmt.Errorf("-C %s: %w", opts.Dir, err)
+		return fmt.Errorf("%s %s: %w", what, dir, err)
 	}
 	return nil
 }

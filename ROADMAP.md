@@ -43,7 +43,7 @@ Principles:
   runs them on the stands, holds a stand after a failed run, and proxies the UI of a stand at
   `<project>.localhost`.
 - CLI: `init`, `check`, `config`, `up`, `down`, `ps`, `logs`, `exec`, `open`, `prune`, `serve`,
-  `run`, `suite`, `runs`, `rerun`, `cancel`, `env hold`, `project`, `server`, `mocks`, `db`,
+  `test`, `run`, `suite`, `runs`, `rerun`, `cancel`, `env hold`, `project`, `server`, `mocks`, `db`,
   `publish`, `scenario`, `report`, `coverage`, `version`.
 - Code coverage reports for the service under test from `go build -cover` binaries.
 - API reference page built from the module route metadata.

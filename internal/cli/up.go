@@ -67,40 +67,50 @@ func (c *psCommand) Execute(args []string) error {
 // run builds and starts the stand, waits for its health and prints its
 // addresses.
 func (c *upCommand) run(ctx context.Context, s *stands) error {
-	if err := environ.CheckName(c.Name); err != nil {
-		return err
-	}
-	m, vars, err := s.project()
+	env, err := c.start(ctx, s)
 	if err != nil {
-		return err
-	}
-	env := s.Env(m, vars, c.Name)
-	env.FixedPorts = c.FixedPorts
-	env.Cover = env.Cover && !c.NoCover
-	if env.Source, err = s.Source(m, c.Source); err != nil {
-		return err
-	}
-	if env.Source != "" {
-		fmt.Fprintf(s.stderr, "[INFO] sources: %s\n", env.Source)
-	}
-	if err := writeStateIgnore(m); err != nil {
-		return err
-	}
-	if err := s.build(ctx, env); err != nil {
-		return err
-	}
-	if err := env.SaveStarted(); err != nil {
-		return err
-	}
-	if err := s.driver.Provision(ctx, env); err != nil {
 		return err
 	}
 	services, err := s.driver.Services(ctx, env)
 	if err != nil {
 		return err
 	}
-	printStand(s.stdout, env.ID()+" is up", m, services)
+	printStand(s.stdout, env.ID()+" is up", env.Manifest, services)
 	return nil
+}
+
+// start builds and starts the stand, waits for its health and returns it.
+func (c *upCommand) start(ctx context.Context,
+	s *stands) (*environ.Env, error) {
+	if err := environ.CheckName(c.Name); err != nil {
+		return nil, err
+	}
+	m, vars, err := s.project()
+	if err != nil {
+		return nil, err
+	}
+	env := s.Env(m, vars, c.Name)
+	env.FixedPorts = c.FixedPorts
+	env.Cover = env.Cover && !c.NoCover
+	if env.Source, err = s.Source(m, c.Source); err != nil {
+		return nil, err
+	}
+	if env.Source != "" {
+		fmt.Fprintf(s.stderr, "[INFO] sources: %s\n", env.Source)
+	}
+	if err := writeStateIgnore(m); err != nil {
+		return nil, err
+	}
+	if err := s.build(ctx, env); err != nil {
+		return nil, err
+	}
+	if err := env.SaveStarted(); err != nil {
+		return nil, err
+	}
+	if err := s.driver.Provision(ctx, env); err != nil {
+		return nil, err
+	}
+	return env, nil
 }
 
 // run stops and removes the stand; with -v also its volumes and its state

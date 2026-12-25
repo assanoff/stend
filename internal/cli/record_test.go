@@ -563,7 +563,7 @@ func TestRecord_Aborted(t *testing.T) {
 		}
 		tb.open(t, "")
 
-		err := (&suiteCommand{Report: true}).run(ctx, tb.tg)
+		err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(ctx, tb.tg)
 
 		if err == nil || !strings.HasPrefix(err.Error(), "interrupted at ") {
 			t.Fatalf("err = %v, want interrupted", err)
@@ -634,7 +634,7 @@ func TestRecord_BusyStand(t *testing.T) {
 		}
 
 		tb.open(t, "b")
-		if err := (&suiteCommand{Name: "b"}).run(context.Background(),
+		if err := (&suiteCommand{suiteOpts: suiteOpts{Name: "b"}}).run(context.Background(),
 			tb.tg); err != nil {
 			t.Fatalf("a copy of a busy stand: %v", err)
 		}
@@ -706,7 +706,7 @@ func TestRecord_Copies(t *testing.T) {
 	}
 	tb.open(t, "")
 
-	if err := (&suiteCommand{Report: true}).run(context.Background(),
+	if err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(),
 		tb.tg); err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +770,7 @@ func TestRecord_WriteFails(t *testing.T) {
 		return 0
 	}
 	tb.open(t, "")
-	if err := (&suiteCommand{Report: true}).run(context.Background(),
+	if err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(),
 		tb.tg); err != nil {
 		t.Fatal(err)
 	}
@@ -789,7 +789,7 @@ func TestRecord_WriteFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(runsDir, 0o755) })
 	tb.open(t, "")
-	err := (&suiteCommand{Report: true}).run(context.Background(), tb.tg)
+	err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(), tb.tg)
 
 	if err != nil {
 		t.Fatal(err)

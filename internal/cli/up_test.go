@@ -1090,6 +1090,12 @@ func TestChdir(t *testing.T) {
 		{name: "relative", args: []string{"-C", "orders-api", "up",
 			"--name", "b"}, want: dir},
 		{name: "none", args: []string{"version"}},
+		{name: "DIR of test", args: []string{"test", "orders-api"}, want: dir},
+		{name: "DIR of test from -C", args: []string{"-C", base, "test",
+			"--name", "b", "orders-api"}, want: dir},
+		{name: "test here", args: []string{"test", "--report"}},
+		{name: "missing DIR of test", args: []string{"test", "gone"},
+			err: "stend test gone: no such file or directory"},
 		{name: "after --", args: []string{"ps", "--", "-C", dir}},
 		// left to the parse that runs the command
 		{name: "unknown option", args: []string{"-C", dir, "ps", "--nope"}},

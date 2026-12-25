@@ -45,6 +45,8 @@
 //	stend suite --report   # run every suite inside the stand
 //	stend down -v          # remove the stand, its volumes and its state
 //
+// stend test does up and suite at once, for the local loop (see Test).
+//
 // The example project is skit-x, https://github.com/assanoff/skit-x: a service
 // with REST, gRPC, PostgreSQL and a webhook. Its stand is in .stend/, its tests
 // in e2e/.
@@ -440,6 +442,32 @@
 // /api/mockserver/api/* stay in memory. stend mocks load goes through the UI's
 // endpoint, so the mocks it loads are written to that file too.
 //
+// # Test
+//
+//	stend test [DIR] [--name N] [--report] [-v] [--no-build]
+//
+// stend test is the local loop of a project: stend up, then stend suite, with
+// the same output, run of the history and exit code as stend suite. DIR means
+// the same as -C DIR: the project, ./.env and relative paths are looked up
+// there; with -C a relative DIR starts in the directory of -C. The project
+// needs .stend/stend.yaml: without one, or with STEND_MANIFEST=0, stend test
+// fails; stend init writes a manifest, and stend suite tests a stend that
+// runs.
+//
+// A stand that is not up starts as stend up starts it. One that is up is built
+// again, so that a change of the code is never left untested: build.run and
+// compose build reuse their caches, and compose recreates only what changed,
+// so the database and the broker stay warm. It keeps the --source,
+// --fixed-ports and --no-cover of the last stend up. --no-build tests a stand
+// whose application and sidecar run as it is, which is faster, and tests the
+// build it has: stend up, or stend test without it, rebuilds after a change.
+// The run is recorded before the stand is touched, so a stand on which another
+// recorded run is running is refused, not rebuilt under it.
+//
+// The HTML report and the coverage report, which restarts the application (see
+// Coverage), are made only with --report. At the end stend test prints the
+// addresses of the stand, which stays up, and the stend down that removes it.
+//
 // # Suites
 //
 // The CLI and the UI find suites the same way, in tests/ of dir:
@@ -590,6 +618,11 @@
 //	open [app|report|coverage]     open the UI, the application or a report
 //	prune [-y]                     remove the stands whose project directory is gone
 //
+// The local loop of a project, see Test:
+//
+//	test [DIR] [--name N] [--report] [-v] [--no-build]
+//	                               up, or rebuild what changed, then suite
+//
 // The commands of runs and reports work with a stand or without one:
 //
 //	run <suite|dir|file.hurl>      run on the current state, without resets
@@ -675,7 +708,7 @@
 // the application writes its counters to coverage.dir (default /covdata), a
 // directory of the state of the stand. After the run stend suite stops and
 // starts the application, so Go writes the counters, and builds the report into
-// coverage/ of the report. When stend up builds another binary, it drops the
+// coverage/ of the report; stend test does it only with --report. When stend up builds another binary, it drops the
 // counters of the one before. stend up --no-cover starts a stand without
 // coverage. An application built by its own Dockerfile needs go build -cover
 // there.

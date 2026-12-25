@@ -168,7 +168,8 @@ func TestSuiteReportsProgress(t *testing.T) {
 	})
 	t.Chdir(root)
 
-	err := (&suiteCommand{clientOpts: clientOpts{URL: s.URL}, Report: true}).Execute(nil)
+	err := (&suiteCommand{clientOpts: clientOpts{URL: s.URL},
+		suiteOpts: suiteOpts{Report: true}}).Execute(nil)
 
 	if err == nil {
 		t.Error("suite with a failed file: no error")

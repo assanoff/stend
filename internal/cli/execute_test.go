@@ -103,6 +103,7 @@ func TestExecute_TooManyArguments(t *testing.T) {
 		{"up", "b"},
 		{"down", "-v", "b"},
 		{"ps", "b"},
+		{"test", ".", "b"},
 		{"check", "b"},
 		{"config", "b"},
 		{"prune", "-y", "b"},
