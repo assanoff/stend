@@ -178,7 +178,7 @@ func TestExecute_ExitCode(t *testing.T) {
 	writeProject(t, bin, map[string]string{"docker": `#!/bin/sh
 case " $* " in
 *" exec "*) echo "in app: $*" >&2; exit 3 ;;
-*" compose "*" ps "*) echo '{"Service": "app", "State": "running"}' ;;
+*" compose "*" ps "*) echo '{"ID": "a1", "Service": "app", "State": "running"}' ;;
 " ps "*) printf 'true\t%s\n' "$STEND_TEST_ROOT" ;;
 esac
 `})

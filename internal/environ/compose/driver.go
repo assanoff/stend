@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/assanoff/stend/internal/environ"
@@ -81,7 +82,8 @@ type Driver struct {
 	// Client runs the health checks over HTTP; nil is http.DefaultClient.
 	Client *http.Client
 
-	poll time.Duration // 0 is defaultPoll
+	poll    time.Duration // 0 is defaultPoll
+	targets sync.Map      // targetKey to *target, for Exec
 }
 
 // ForeignError is a stand whose compose project was started in another
@@ -440,46 +442,6 @@ func (d *Driver) Start(ctx context.Context, env *environ.Env,
 	return d.wait(ctx, c, env, service)
 }
 
-// Exec runs cmd in the running service and returns its exit code. Without
-// s.TTY the command gets no terminal (exec -T). A service that is not
-// running is environ.ErrNotRunning, not an exit code: compose's own errors
-// share the code 1 with the command.
-func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
-	cmd []string, s environ.Stdio) (int, error) {
-	if err := checkService(service); err != nil {
-		return -1, err
-	}
-	if len(cmd) == 0 {
-		return -1, errors.New("exec: no command")
-	}
-	c, err := d.command(env)
-	if err != nil {
-		return -1, err
-	}
-	containers, err := c.ps(ctx, service)
-	if err != nil {
-		return -1, err
-	}
-	if !running(containers) {
-		return -1, fmt.Errorf("%s of the stand %s is %w", service, c.Project,
-			environ.ErrNotRunning)
-	}
-	args := []string{"exec"}
-	if !s.TTY {
-		args = append(args, "-T")
-	}
-	args = append(append(args, service), cmd...)
-	err = c.Run(ctx, s, args...)
-	var e *Error
-	switch {
-	case errors.As(err, &e):
-		return e.Code, nil
-	case err != nil:
-		return -1, err
-	}
-	return 0, nil
-}
-
 // Logs writes the log of service to w, of all services when service is "".
 // With opts.Follow the end of ctx ends the log without an error.
 func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
@@ -737,12 +699,15 @@ func (c *Command) runByName(ctx context.Context, s environ.Stdio,
 
 // container is a container of the stand, as `docker compose ps` shows it.
 type container struct {
+	ID         string      `json:"ID"`
 	Name       string      `json:"Name"`
 	Service    string      `json:"Service"`
 	State      string      `json:"State"`
 	Health     string      `json:"Health"`
 	ExitCode   int         `json:"ExitCode"`
 	Publishers []publisher `json:"Publishers"`
+	// Labels are name=value pairs, joined by commas.
+	Labels string `json:"Labels"`
 }
 
 // publisher is a port of a container: published on URL:PublishedPort, or
@@ -781,16 +746,6 @@ func parsePS(data []byte) ([]container, error) {
 		}
 		all = append(all, c)
 	}
-}
-
-// running tells whether one of containers runs.
-func running(containers []container) bool {
-	for _, c := range containers {
-		if c.State == "running" {
-			return true
-		}
-	}
-	return false
 }
 
 // waiting is a service that is not ready yet, and why.

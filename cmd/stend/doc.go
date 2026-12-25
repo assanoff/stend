@@ -878,8 +878,8 @@
 // children outlive it, and the agent stops their group then, if the group
 // still runs the command of that run; on Windows it does not. On Windows
 // the children are in no process group: a cancel or a stop kills the child
-// at once, without SIGTERM, and what it started, docker compose exec and
-// hurl, goes on.
+// at once, without SIGTERM, and what it started, docker exec and hurl,
+// goes on.
 //
 // # Hold
 //

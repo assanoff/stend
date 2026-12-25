@@ -225,8 +225,8 @@ case " $* " in
 	echo "progress in the sidecar" >&2
 	case " $* " in *bad.hurl*) exit 4 ;; esac ;;
 *" compose "*" ps "*)
-	echo '{"Service": "app", "State": "running"}'
-	echo '{"Service": "stend", "State": "running", "Health": "healthy", ` +
+	echo '{"ID": "a1", "Service": "app", "State": "running"}'
+	echo '{"ID": "s1", "Service": "stend", "State": "running", "Health": "healthy", ` +
 	`"Publishers": [{"URL": "127.0.0.1", "TargetPort": 8081, ` +
 	`"PublishedPort": %d, "Protocol": "tcp"}]}' ;;
 " ps "*) printf 'true\t%%s\n' "$STEND_TEST_ROOT" ;;

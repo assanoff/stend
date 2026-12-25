@@ -132,10 +132,9 @@ func TestHurl_Run(t *testing.T) {
 
 	want := []string{
 		"compose ps --all --format json stend",
-		"compose exec -T stend sh -c " + h.runScript(1) +
+		"exec id-stend sh -c " + h.runScript(1) +
 			" hurl --test tests/01.s/01.a.hurl",
-		"compose ps --all --format json stend",
-		"compose exec -T stend sh -c " + h.runScript(2) + " hurl b.hurl",
+		"exec id-stend sh -c " + h.runScript(2) + " hurl b.hurl",
 	}
 	if got := s.lines(); !slices.Equal(got, want) {
 		t.Errorf("commands:\n got %q\nwant %q", got, want)
@@ -210,7 +209,7 @@ func TestHurl_Run_Fails(t *testing.T) {
 				t.Errorf("error %v is not %v", err, tt.is)
 			}
 			for _, line := range s.lines() {
-				if tt.noExec && strings.HasPrefix(line, "compose exec") {
+				if tt.noExec && strings.HasPrefix(line, "exec ") {
 					t.Errorf("exec ran: %q", line)
 				}
 			}
@@ -219,7 +218,7 @@ func TestHurl_Run_Fails(t *testing.T) {
 }
 
 // blockingRun returns a Runner that answers with s, except that the exec of
-// a run of hurl waits for the end of its context, as docker compose exec of
+// a run of hurl waits for the end of its context, as docker exec of
 // a long test; started is closed when it does.
 func blockingRun(s *script, started chan struct{}) Runner {
 	var once sync.Once
@@ -287,12 +286,12 @@ func TestHurl_Run_Cancel(t *testing.T) {
 			}
 			want := []string{
 				"compose ps --all --format json stend",
-				"compose exec -T stend sh -c " + h.runScript(1) + " hurl a.hurl",
-				"compose ps --all --format json stend",
-				"compose exec -T stend sh -c " + h.stopScript(1),
+				"exec id-stend sh -c " + h.runScript(1) + " hurl a.hurl",
+				"exec id-stend sh -c " + h.stopScript(1),
 			}
 			if tt.gone {
-				want = want[:3]
+				// the refusal of the stop makes the driver ask again
+				want = append(want, "compose ps --all --format json stend")
 			}
 			if got := s.lines(); !slices.Equal(got, want) {
 				t.Errorf("commands:\n got %q\nwant %q", got, want)
@@ -325,9 +324,8 @@ func TestHurl_Run_EndsWithContext(t *testing.T) {
 		}
 		want := []string{
 			"compose ps --all --format json stend",
-			"compose exec -T stend sh -c " + h.runScript(1) + " hurl a.hurl",
-			"compose ps --all --format json stend",
-			"compose exec -T stend sh -c " + h.stopScript(1),
+			"exec id-stend sh -c " + h.runScript(1) + " hurl a.hurl",
+			"exec id-stend sh -c " + h.stopScript(1),
 		}
 		if got := s.lines(); !slices.Equal(got, want) {
 			t.Fatalf("commands:\n got %q\nwant %q", got, want)
@@ -336,11 +334,15 @@ func TestHurl_Run_EndsWithContext(t *testing.T) {
 }
 
 // goneAfterRun answers the first ps of the sidecar with a running
-// container, the next ones with an exited one.
+// container and the next ones with an exited one; docker exec refuses the
+// stop, as the container has stopped by then.
 func goneAfterRun() func(line string) reply {
 	var mu sync.Mutex
 	runs := 0
 	return func(line string) reply {
+		if strings.HasPrefix(line, "exec ") && strings.Contains(line, "kill") {
+			return refusal("container id-stend0123 is not running")
+		}
 		if !strings.HasPrefix(line, "compose ps ") {
 			return reply{}
 		}
@@ -476,7 +478,7 @@ func waitFile(t *testing.T, file string) {
 }
 
 // localDriver is an environ.Driver whose Exec runs the command on this
-// machine as docker compose exec runs it in a container: the end of ctx
+// machine as docker exec runs it in a container: the end of ctx
 // ends Exec at once and leaves the command running.
 type localDriver struct {
 	environ.Driver
@@ -668,7 +670,7 @@ func TestHurl_CopyReport(t *testing.T) {
 	}
 	wantLines := []string{
 		"compose ps --all --format json stend",
-		"compose exec -T stend tar -c -f - -C " + h.ReportDir() + " .",
+		"exec id-stend tar -c -f - -C " + h.ReportDir() + " .",
 	}
 	if got := s.lines(); !slices.Equal(got, wantLines) {
 		t.Errorf("commands:\n got %q\nwant %q", got, wantLines)
@@ -799,7 +801,7 @@ func TestHurl_Close(t *testing.T) {
 				t.Fatalf("Close = %v, want %q", err, tt.want)
 			}
 			if tt.name == "removed" {
-				want := "compose exec -T stend rm -rf " + h.dir
+				want := "exec id-stend rm -rf " + h.dir
 				if got := s.lines(); len(got) != 2 || got[1] != want {
 					t.Errorf("commands %q, want %q last", got, want)
 				}

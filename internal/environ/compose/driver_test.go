@@ -135,8 +135,8 @@ func psLinesAt(state, health, addr string, services ...string) string {
 	}
 	var b strings.Builder
 	for _, s := range services {
-		data, _ := json.Marshal(container{Name: "orders-api-" + s + "-1",
-			Service: s, State: state, Health: health, Publishers: pubs})
+		data, _ := json.Marshal(container{ID: "id-" + s,
+			Name: "orders-api-" + s + "-1", Service: s, State: state, Health: health, Publishers: pubs})
 		b.Write(data)
 		b.WriteByte('\n')
 	}
@@ -1246,7 +1246,7 @@ func TestDriver_Exec(t *testing.T) {
 		switch {
 		case strings.HasPrefix(line, "compose ps"):
 			return reply{stdout: psLines("running", "", "app")}
-		case strings.HasPrefix(line, "compose exec"):
+		case strings.HasPrefix(line, "exec "):
 			return reply{stdout: "out\n", stderr: "err\n", code: 3}
 		}
 		return reply{}
@@ -1261,14 +1261,14 @@ func TestDriver_Exec(t *testing.T) {
 		t.Fatalf("Exec = %d, %v; want 3, nil", code, err)
 	}
 	want := []string{"compose ps --all --format json app",
-		"compose exec -T app ls -l /"}
+		"exec -i id-app ls -l /"}
 	if got := s.lines(); !slices.Equal(got, want) {
 		t.Errorf("commands:\n got %q\nwant %q", got, want)
 	}
 	if stdout.String() != "out\n" || stderr.String() != "err\n" {
 		t.Errorf("stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
-	if s.find(t, "compose exec").cmd.Stdin != in {
+	if s.find(t, "exec ").cmd.Stdin != in {
 		t.Errorf("stdin is not passed through")
 	}
 
@@ -1285,7 +1285,9 @@ func TestDriver_Exec(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("Exec = %d, %v; want 0, nil", code, err)
 	}
-	if got := s.lines()[1]; got != "compose exec app sh" {
+	// the container is known from the exec before
+	want = []string{"exec -it id-app sh"}
+	if got := s.lines(); !slices.Equal(got, want) {
 		t.Errorf("exec in a terminal: %q", got)
 	}
 }
@@ -1327,7 +1329,7 @@ func TestDriver_Exec_Fails(t *testing.T) {
 				}
 				return reply{code: -1, err: exec.ErrNotFound}
 			},
-			want: "docker compose exec: docker not found",
+			want: "docker exec: docker not found",
 		},
 	}
 	for _, tt := range tests {
@@ -1342,7 +1344,7 @@ func TestDriver_Exec_Fails(t *testing.T) {
 			if code != -1 {
 				t.Errorf("code = %d, want -1", code)
 			}
-			ran := slices.Contains(s.lines(), "compose exec -T app true")
+			ran := slices.Contains(s.lines(), "exec id-app true")
 			if want := tt.name == "no docker"; ran != want {
 				t.Errorf("exec ran %v, want %v: %q", ran, want, s.lines())
 			}
@@ -1597,7 +1599,7 @@ func TestParsePS(t *testing.T) {
 				`{"Name": "a-db-1", "Service": "db", "State": "exited",` +
 				` "ExitCode": 2}` + "\n",
 			want: []container{
-				{Name: "a-app-1", Service: "app", State: "running",
+				{Name: "a-app-1", Service: "app", State: "running", Labels: "x=y",
 					Health: "healthy"},
 				{Name: "a-db-1", Service: "db", State: "exited", ExitCode: 2},
 			},

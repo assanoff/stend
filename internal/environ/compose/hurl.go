@@ -116,7 +116,7 @@ func (h *Hurl) ReportDir() string {
 }
 
 // Run runs hurl with args in the sidecar and returns its exit code. When ctx
-// ends, Run also stops hurl in the sidecar: the end of docker compose exec
+// ends, Run also stops hurl in the sidecar: the end of docker exec
 // leaves the command running in the container. The error is ctx.Err() then,
 // or the error of the stop when hurl could not be stopped. A sidecar that
 // is not running is environ.ErrNotRunning.
