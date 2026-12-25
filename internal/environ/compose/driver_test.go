@@ -1209,6 +1209,204 @@ func TestDriver_StopStart(t *testing.T) {
 	}
 }
 
+// TestDriver_RestartContainer restarts one container and waits until the
+// application is ready; the environment of Restart stays in the files.
+func TestDriver_RestartContainer(t *testing.T) {
+	env := driverStand(t.TempDir())
+	envFile := filepath.Join(env.StateDir(), "env-app.yml")
+	writeFile(t, envFile, "services: {}\n")
+	h := newHealthServer(t)
+	s := &script{answer: healthy("", h.addr())}
+	d := &Driver{Runner: s.run, poll: time.Millisecond}
+	if err := d.RestartContainer(t.Context(), env, "app"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"compose restart --no-deps app",
+		"compose ps --all --format json app"}
+	if got := s.lines(); !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
+	}
+	if got := s.find(t, "compose restart").files; !slices.Contains(got,
+		envFile) {
+		t.Errorf("files %q, want %s among them", got, envFile)
+	}
+	if got := h.seen(); !slices.Equal(got, []string{"/health"}) {
+		t.Errorf("health checks %q, want one of the application", got)
+	}
+
+	s.answer = func(string) reply {
+		return reply{code: 1, stderr: "cannot restart"}
+	}
+	err := d.RestartContainer(t.Context(), env, "app")
+	if err == nil || !strings.Contains(err.Error(), "cannot restart") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// missingSource answers as compose does for files with
+// ${STEND_SOURCE:?no source} while the variable has no value: every command
+// with the files fails. Without them the application runs.
+func missingSource(addr string) func(c Cmd) reply {
+	return func(c Cmd) reply {
+		line, files := commandLine(c.Args)
+		switch {
+		case len(files) > 0 && !slices.ContainsFunc(c.Env,
+			func(kv string) bool {
+				v, ok := strings.CutPrefix(kv, "STEND_SOURCE=")
+				return ok && v != ""
+			}):
+			return reply{code: 1, stderr: "error while interpolating " +
+				"services.app.build.context: required variable " +
+				"STEND_SOURCE is missing a value: no source"}
+		case strings.HasPrefix(line, "compose ps"):
+			return reply{stdout: psLinesAt("running", "", addr, "app")}
+		}
+		return reply{}
+	}
+}
+
+// TestDriver_NoSource: the commands that only address the containers of a
+// stand work when its compose files need sources that are not known on this
+// machine: by the project name, without the files. With a source, of stend
+// up or of the environment, they take the files as ever.
+func TestDriver_NoSource(t *testing.T) {
+	h := newHealthServer(t)
+	methods := map[string]func(ctx context.Context, d *Driver,
+		env *environ.Env) error{
+		"Services": func(ctx context.Context, d *Driver,
+			env *environ.Env) error {
+			services, err := d.Services(ctx, env)
+			if err == nil && len(services) != 1 {
+				err = fmt.Errorf("services %+v, want app", services)
+			}
+			return err
+		},
+		"Logs": func(ctx context.Context, d *Driver,
+			env *environ.Env) error {
+			return d.Logs(ctx, env, "app", io.Discard, environ.LogsOptions{})
+		},
+		"Exec": func(ctx context.Context, d *Driver,
+			env *environ.Env) error {
+			_, err := d.Exec(ctx, env, "app", []string{"true"},
+				environ.Stdio{})
+			return err
+		},
+		"Stop": func(ctx context.Context, d *Driver,
+			env *environ.Env) error {
+			return d.Stop(ctx, env, "app")
+		},
+		"Start": func(ctx context.Context, d *Driver,
+			env *environ.Env) error {
+			return d.Start(ctx, env, "app")
+		},
+		"RestartContainer": func(ctx context.Context, d *Driver,
+			env *environ.Env) error {
+			return d.RestartContainer(ctx, env, "app")
+		},
+		"Destroy": func(ctx context.Context, d *Driver,
+			env *environ.Env) error {
+			return d.Destroy(ctx, env, true)
+		},
+	}
+	sources := []struct {
+		name  string
+		set   func(env *environ.Env)
+		files bool // the commands get the compose files
+	}{
+		{"unknown", func(*environ.Env) {}, false},
+		{"empty in compose.env", func(env *environ.Env) {
+			env.Source = "/src"
+			env.Manifest.Compose.Env = map[string]string{
+				environ.SourceVar: ""}
+		}, false},
+		{"of stend up", func(env *environ.Env) { env.Source = "/src" }, true},
+		{"in the environment", func(env *environ.Env) {
+			env.Environ = append(env.Environ, "STEND_SOURCE=/src")
+			vars, err := env.Manifest.Expand(func(name string) (string,
+				bool) {
+				return "/src", name == environ.SourceVar
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.Vars = vars
+		}, true},
+	}
+	for _, src := range sources {
+		for method, run := range methods {
+			t.Run(src.name+"/"+method, func(t *testing.T) {
+				root := t.TempDir()
+				writeFile(t, filepath.Join(root, "docker-compose.yml"),
+					"services: {app: {build: "+
+						"\"${STEND_SOURCE:?no source}\"}}\n")
+				env := driverStand(root)
+				writeFile(t, filepath.Join(env.StateDir(), OverrideFile),
+					"services: {}\n")
+				src.set(env)
+				s := &script{}
+				answer := missingSource(h.addr())
+				var progress bytes.Buffer
+				d := &Driver{poll: time.Millisecond, Progress: &progress,
+					Runner: func(ctx context.Context, c Cmd) (int, error) {
+						s.mu.Lock()
+						s.answer = func(string) reply { return answer(c) }
+						s.mu.Unlock()
+						return s.run(ctx, c)
+					}}
+				if err := run(t.Context(), d, env); err != nil {
+					t.Fatal(err)
+				}
+				if progress.Len() > 0 {
+					t.Errorf("progress %q, want none", progress.String())
+				}
+				got := s.find(t, "compose ")
+				if (len(got.files) > 0) != src.files {
+					t.Errorf("%q: files %q, want files: %v", got.line,
+						got.files, src.files)
+				}
+				if !slices.Contains(got.cmd.Args, "stend-orders-api") {
+					t.Errorf("%q does not name the project", got.cmd.Args)
+				}
+				if !src.files && slices.Contains(got.cmd.Args,
+					"--project-directory") {
+					t.Errorf("%q names a project directory", got.cmd.Args)
+				}
+			})
+		}
+	}
+}
+
+// TestDriver_NoSource_Fails: a down by the project name that fails is not
+// tried again, and a restart that recreates the container still needs the
+// files.
+func TestDriver_NoSource_Fails(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "docker-compose.yml"),
+		"services: {app: {build: \"${STEND_SOURCE:?no source}\"}}\n")
+	env := driverStand(root)
+	s := &script{answer: func(line string) reply {
+		if strings.HasPrefix(line, "compose ") {
+			return reply{code: 1, stderr: "boom"}
+		}
+		return reply{}
+	}}
+	d := &Driver{Runner: s.run}
+	err := d.Destroy(t.Context(), env, false)
+	if err == nil || err.Error() != "docker compose down: boom" {
+		t.Errorf("Destroy: err = %v", err)
+	}
+	want := []string{ownerCheck, "compose down --remove-orphans"}
+	if got := s.lines(); !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
+	}
+	if err := d.Restart(t.Context(), env, "app", nil); err == nil {
+		t.Error("Restart: no error")
+	}
+	if got := s.find(t, "compose up").files; len(got) == 0 {
+		t.Error("Restart: compose up without the files of the stand")
+	}
+}
+
 // TestDriver_NoService checks that the methods of one service do not take
 // all of them: compose stop without a service stops every service. A name
 // that starts with a hyphen would be an option of compose.
@@ -1222,6 +1420,7 @@ func TestDriver_NoService(t *testing.T) {
 			d.Stop(ctx, env, service),
 			d.Start(ctx, env, service),
 			d.Restart(ctx, env, service, nil),
+			d.RestartContainer(ctx, env, service),
 		}
 		_, err := d.Exec(ctx, env, service, []string{"true"}, environ.Stdio{})
 		errs = append(errs, err)

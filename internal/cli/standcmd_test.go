@@ -134,12 +134,14 @@ func TestLogs_Errors(t *testing.T) {
 	}
 }
 
-// TestStandCmds_MissingManifest runs logs, exec and open outside a project.
+// TestStandCmds_MissingManifest runs logs, exec, restart and open outside a
+// project.
 func TestStandCmds_MissingManifest(t *testing.T) {
 	cmds := map[string]func(context.Context, *stands) error{
-		"logs": (&logsCommand{}).run,
-		"exec": (&execCommand{}).run,
-		"open": (&openCommand{}).run,
+		"logs":    (&logsCommand{}).run,
+		"exec":    (&execCommand{}).run,
+		"restart": (&restartCommand{}).run,
+		"open":    (&openCommand{}).run,
 	}
 	for name, run := range cmds {
 		d := &fakeDriver{}
@@ -322,6 +324,113 @@ func TestExec_Errors(t *testing.T) {
 			}
 			if !slices.Equal(d.calls, tt.calls) {
 				t.Errorf("calls %q, want %q", d.calls, tt.calls)
+			}
+		})
+	}
+}
+
+// restartCmd returns stend restart of service, in the copy name.
+func restartCmd(name, service string) *restartCommand {
+	c := &restartCommand{Name: name}
+	c.Args.Service = service
+	return c
+}
+
+// TestRestart restarts the application or the service named, and prints the
+// addresses as they are after it: Docker gave the application a new port.
+func TestRestart(t *testing.T) {
+	tests := []struct {
+		name        string
+		cmd         *restartCommand
+		id, service string
+	}{
+		{"the application", restartCmd("", ""), "stend-orders-api", "app"},
+		{"a service of a copy", restartCmd("b", "postgres"),
+			"stend-orders-api_b", "postgres"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, _, out := standCmdStands(t, upServices)
+			d.hook = func(method string, _ []string) {
+				if method != "RestartContainer" {
+					return
+				}
+				after := slices.Clone(upServices)
+				after[0].Ports = []environ.Port{{Target: 8080,
+					Protocol: "tcp", Addr: "127.0.0.1:50001"}}
+				d.services[tt.id] = after
+			}
+			if err := tt.cmd.run(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			calls := []string{"Services " + tt.id,
+				"RestartContainer " + tt.id + " " + tt.service,
+				"Services " + tt.id}
+			if !slices.Equal(d.calls, calls) {
+				t.Errorf("calls %q, want %q", d.calls, calls)
+			}
+			want := tt.id + ": " + tt.service + " is restarted\n" +
+				"  UI        http://127.0.0.1:49153\n" +
+				"  app       http://127.0.0.1:50001\n" +
+				"  postgres  127.0.0.1:49155 (5432)\n"
+			if out.String() != want {
+				t.Errorf("output:\n%s\nwant:\n%s", out, want)
+			}
+		})
+	}
+}
+
+func TestRestart_Errors(t *testing.T) {
+	tests := []struct {
+		name     string
+		cmd      *restartCommand
+		services []environ.Service
+		errs     map[string]error
+		want     string
+		calls    []string
+	}{
+		{name: "bad name", cmd: restartCmd("B", ""), want: `--name "B"`},
+		{
+			name: "not up", cmd: restartCmd("", ""),
+			want:  "the stand stend-orders-api is not up: stend up starts it",
+			calls: []string{"Services stend-orders-api"},
+		},
+		{
+			name: "no such service", cmd: restartCmd("", "db"),
+			services: upServices,
+			want: "db of the stand stend-orders-api has no container: stend " +
+				"up starts it",
+			calls: []string{"Services stend-orders-api"},
+		},
+		{
+			name: "exited", cmd: restartCmd("", ""),
+			services: exited(upServices, "app"),
+			want: "app of the stand stend-orders-api is exited (1): stend up " +
+				"starts it again",
+			calls: []string{"Services stend-orders-api"},
+		},
+		{
+			name: "not ready", cmd: restartCmd("", ""), services: upServices,
+			errs: map[string]error{
+				"RestartContainer": errors.New("app is not ready")},
+			want: "app is not ready",
+			calls: []string{"Services stend-orders-api",
+				"RestartContainer stend-orders-api app"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, d, _, out := standCmdStands(t, tt.services)
+			d.errs = tt.errs
+			err := tt.cmd.run(t.Context(), s)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if !slices.Equal(d.calls, tt.calls) {
+				t.Errorf("calls %q, want %q", d.calls, tt.calls)
+			}
+			if out.Len() != 0 {
+				t.Errorf("output %q", out)
 			}
 		})
 	}
@@ -595,8 +704,8 @@ func parseArgs(t *testing.T, args ...string) (flags.Commander, []string,
 	return cmd, rest, err
 }
 
-// TestStandCommands_Parse parses the command lines of logs, exec and open
-// as stend does.
+// TestStandCommands_Parse parses the command lines of logs, exec,
+// restart, remigrate and open as stend does.
 func TestStandCommands_Parse(t *testing.T) {
 	t.Setenv("STEND_URL", "")
 	logs := &logsCommand{Follow: true, Tail: 5}
@@ -626,6 +735,12 @@ func TestStandCommands_Parse(t *testing.T) {
 			want: &logsCommand{}},
 		{name: "logs with two services", args: []string{"logs", "app", "db"},
 			want: logsApp, rest: []string{"db"}},
+		{name: "restart", args: []string{"restart"}, want: restartCmd("", "")},
+		{name: "restart of a service",
+			args: []string{"restart", "--name", "b", "postgres"},
+			want: restartCmd("b", "postgres")},
+		{name: "remigrate", args: []string{"remigrate", "--name", "b"},
+			want: &remigrateCommand{Name: "b"}},
 		{name: "open", args: []string{"open", "--name", "b", "report"},
 			want: openCmd("b", "report")},
 		{name: "open the UI", args: []string{"open"}, want: openCmd("", "")},

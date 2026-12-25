@@ -35,7 +35,7 @@ func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
 	if len(cmd) == 0 {
 		return -1, errors.New("exec: no command")
 	}
-	c, err := d.command(env)
+	c, err := d.address(env)
 	if err != nil {
 		return -1, err
 	}

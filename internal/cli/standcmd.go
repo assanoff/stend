@@ -1,11 +1,12 @@
 package cli
 
-// stend logs, exec and open: they work on a stand of the project of the
-// working directory that is up, through the driver, as compose would with
-// the project and the files of the stand. They, stend suite and stend run
-// find the services of a stand that is up through internal/stand.
+// stend logs, exec, restart and open: they work on a stand of the project of
+// the working directory that is up, through the driver, as compose would
+// with the project and the files of the stand. They, stend suite and stend
+// run find the services of a stand that is up through internal/stand.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -38,6 +39,14 @@ type execCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
+// restartCommand is `stend restart`.
+type restartCommand struct {
+	Name string `long:"name" value-name:"NAME" description:"in the copy of the stand named NAME"`
+	Args struct {
+		Service string `positional-arg-name:"SERVICE" description:"the service to restart; default: the application, app.service of the manifest"`
+	} `positional-args:"yes"`
+}
+
 // openCommand is `stend open`.
 type openCommand struct {
 	Name string `long:"name" value-name:"NAME" description:"of the copy of the stand named NAME"`
@@ -54,6 +63,13 @@ func (c *logsCommand) Execute(args []string) error {
 }
 
 func (c *execCommand) Execute(_ []string) error {
+	return runStands(c.run)
+}
+
+func (c *restartCommand) Execute(args []string) error {
+	if err := noMore("restart", args); err != nil {
+		return err
+	}
 	return runStands(c.run)
 }
 
@@ -117,6 +133,32 @@ func (c *execCommand) run(ctx context.Context, s *stands) error {
 	if code != 0 {
 		return exitCode(code)
 	}
+	return nil
+}
+
+// run restarts the container of the service, waits until it is ready and
+// prints the addresses of the stand: a published port may have changed.
+func (c *restartCommand) run(ctx context.Context, s *stands) error {
+	env, err := s.find(c.Name)
+	if err != nil {
+		return err
+	}
+	service := cmp.Or(c.Args.Service, env.Manifest.App.Service)
+	services, err := stand.LiveServices(ctx, s.driver, env)
+	if err != nil {
+		return err
+	}
+	if _, err := stand.RunningService(env, services, service); err != nil {
+		return err
+	}
+	if err := s.driver.RestartContainer(ctx, env, service); err != nil {
+		return err
+	}
+	if services, err = s.driver.Services(ctx, env); err != nil {
+		return err
+	}
+	printStand(s.stdout, env.ID()+": "+service+" is restarted", env.Manifest,
+		services)
 	return nil
 }
 

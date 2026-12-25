@@ -83,6 +83,11 @@ func (d *fakeDriver) Start(_ context.Context, env *environ.Env,
 	return d.record("Start", env, service)
 }
 
+func (d *fakeDriver) RestartContainer(_ context.Context, env *environ.Env,
+	service string) error {
+	return d.record("RestartContainer", env, service)
+}
+
 func (d *fakeDriver) Exec(_ context.Context, env *environ.Env, service string,
 	cmd []string, s environ.Stdio) (int, error) {
 	err := d.record("Exec", env, append([]string{service}, cmd...)...)

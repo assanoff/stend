@@ -281,13 +281,14 @@ func makeDirs(env *environ.Env) error {
 // unset, or the project directory has lost the compose files compose takes
 // by default, Destroy removes the stand by its project name alone, as
 // prune does: compose finds its containers, networks and volumes by their
-// label.
+// label. So it does, without trying the files, when they need sources that
+// are not known (see address).
 func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	volumes bool) error {
-	c, err := d.command(env)
+	c, err := d.address(env)
 	noFiles := errors.Is(err, errNoFiles)
 	if noFiles {
-		c = &Command{Project: env.ID(), Environ: env.Environ, Runner: d.Runner}
+		c = byName(env.ID(), env.Environ, d.Runner)
 	} else if err != nil {
 		return err
 	}
@@ -304,7 +305,7 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	}
 	err = c.Run(ctx, d.progress(), args...)
 	var e *Error
-	if !errors.As(err, &e) {
+	if !errors.As(err, &e) || len(c.Files) == 0 {
 		return err
 	}
 	why := "compose failed with the files of the stand " + c.Project +
@@ -322,7 +323,8 @@ func (d *Driver) downByName(ctx context.Context, c *Command, args []string,
 	if d.Progress != nil {
 		fmt.Fprintf(d.Progress, "[WARN] %s by its project name\n", why)
 	}
-	return c.runByName(ctx, d.progress(), args...)
+	bare := byName(c.Project, c.Environ, c.Runner)
+	return bare.Run(ctx, d.progress(), args...)
 }
 
 // Restart recreates service with vars added to its environment, by an
@@ -419,7 +421,7 @@ func (d *Driver) Stop(ctx context.Context, env *environ.Env,
 	if err := checkService(service); err != nil {
 		return err
 	}
-	c, err := d.command(env)
+	c, err := d.address(env)
 	if err != nil {
 		return err
 	}
@@ -432,11 +434,31 @@ func (d *Driver) Start(ctx context.Context, env *environ.Env,
 	if err := checkService(service); err != nil {
 		return err
 	}
-	c, err := d.command(env)
+	c, err := d.address(env)
 	if err != nil {
 		return err
 	}
 	if err := c.Run(ctx, d.progress(), "start", service); err != nil {
+		return err
+	}
+	return d.wait(ctx, c, env, service)
+}
+
+// RestartContainer stops and starts the container of service, by compose
+// restart, and waits until it is ready. Compose start would also run the
+// one-shot services again that service depends on; --no-deps leaves the
+// services that restart with it alone.
+func (d *Driver) RestartContainer(ctx context.Context, env *environ.Env,
+	service string) error {
+	if err := checkService(service); err != nil {
+		return err
+	}
+	c, err := d.address(env)
+	if err != nil {
+		return err
+	}
+	err = c.Run(ctx, d.progress(), "restart", "--no-deps", service)
+	if err != nil {
 		return err
 	}
 	return d.wait(ctx, c, env, service)
@@ -451,7 +473,7 @@ func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
 			return err
 		}
 	}
-	c, err := d.command(env)
+	c, err := d.address(env)
 	if err != nil {
 		return err
 	}
@@ -477,7 +499,7 @@ func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
 // name; by `docker compose ps`. It refuses a stand of another directory.
 func (d *Driver) Services(ctx context.Context,
 	env *environ.Env) ([]environ.Service, error) {
-	c, err := d.command(env)
+	c, err := d.address(env)
 	if err != nil {
 		return nil, err
 	}
@@ -592,6 +614,21 @@ func (d *Driver) command(env *environ.Env) (*Command, error) {
 	return c, nil
 }
 
+// address returns the docker compose command that addresses the containers
+// of the stand env, to look at, stop, start or remove them: command, or
+// byName when compose would refuse the files of the stand because its
+// sources are not known on this machine. A command that builds or creates
+// containers needs the files, and so the sources.
+func (d *Driver) address(env *environ.Env) (*Command, error) {
+	if err := environ.CheckName(env.Name); err != nil {
+		return nil, err
+	}
+	if lacksSource(env) {
+		return byName(env.ID(), env.Environ, d.Runner), nil
+	}
+	return d.command(env)
+}
+
 // progress returns the streams of the commands that change the stand.
 func (d *Driver) progress() environ.Stdio {
 	return progressStdio(d.Progress)
@@ -683,18 +720,6 @@ func gone(dir string) bool {
 	}
 	_, err := os.Stat(dir)
 	return errors.Is(err, fs.ErrNotExist)
-}
-
-// runByName runs the compose command args for the project of c by its name
-// alone, without its files: with the name and without --file compose reads
-// no compose file, not even one of the working directory, and Env drops
-// COMPOSE_FILE. compose finds the containers, networks and volumes of the
-// project by its label.
-func (c *Command) runByName(ctx context.Context, s environ.Stdio,
-	args ...string) error {
-	bare := &Command{Project: c.Project, Environ: c.Environ, Runner: c.Runner}
-	return bare.run(ctx, "docker compose "+args[0], append([]string{
-		"compose", "--project-name", c.Project}, args...), s)
 }
 
 // container is a container of the stand, as `docker compose ps` shows it.

@@ -455,6 +455,98 @@ func TestIntegration_GitSource(t *testing.T) {
 	p.checkNoState(t, "default")
 }
 
+// TestIntegration_NoSource works on a stand whose compose file requires
+// sources that this machine no longer knows: ps, logs, exec, restart,
+// remigrate and down do without them. The restart keeps the data and
+// remigrate drops it. Without a stand down has nothing to remove, and logs
+// says that the stand is not up.
+func TestIntegration_NoSource(t *testing.T) {
+	p := newProject(t)
+	src := filepath.Join(t.TempDir(), "orders-api")
+	standtest.CopyFixture(t, src)
+	standtest.WriteFile(t, filepath.Join(p.Dir, ".stend", "stend.yaml"),
+		manifest(t, "project: orders-api",
+			`source: { git: "https://git.example.invalid/orders-api.git" }`))
+	path := filepath.Join(p.Dir, "docker-compose.yml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const optional, required = "${STEND_SOURCE:-.}",
+		"${STEND_SOURCE:?the sources are missing}"
+	if !strings.Contains(string(data), optional) {
+		t.Fatalf("%s: want %s", path, optional)
+	}
+	standtest.WriteFile(t, path,
+		strings.ReplaceAll(string(data), optional, required))
+
+	down := func(want string) {
+		t.Helper()
+		if got := p.Must(t, "down", "-v").Stdout; got != want {
+			t.Errorf("stend down -v: %q, want %q", got, want)
+		}
+	}
+	id := p.ID("")
+	none := "no stand " + id + " here: nothing to remove\n"
+	down(none)
+	r := p.Run(t, "logs")
+	if r.Err == nil || !strings.Contains(r.Stderr, "the stand "+id+
+		" is not up") {
+		t.Errorf("stend logs without a stand: %s", r)
+	}
+
+	p.Up(t, "", "--source", src)
+	started := filepath.Join(p.Dir, ".stend", "state", "envs", "default",
+		"started.json")
+	if err := os.Remove(started); err != nil {
+		t.Fatal(err)
+	}
+	psql := func(query string) string {
+		t.Helper()
+		return strings.TrimSpace(p.Must(t, "exec", "postgres", "--", "psql",
+			"-U", "orders", "-d", "orders", "-qtAc", query).Stdout)
+	}
+	const count = "SELECT count(*) FROM orders"
+	psql("INSERT INTO orders (customer, amount, status) " +
+		"VALUES ('c', 1, 'new')")
+	const ready = "orders-api listens on :8080"
+	if logs := p.Must(t, "logs", "app").Stdout; strings.Count(logs,
+		ready) != 1 {
+		t.Errorf("stend logs app: want one %q in\n%s", ready, logs)
+	}
+
+	out := p.Must(t, "restart").Stdout
+	if !strings.HasPrefix(out, id+": app is restarted\n") {
+		t.Errorf("stend restart:\n%s", out)
+	}
+	_, app := p.addrs(t, id)
+	if !strings.Contains(out, app) {
+		t.Errorf("stend restart: no address %s in\n%s", app, out)
+	}
+	var orders []struct{}
+	getJSON(t, app+"/orders", &orders)
+	if len(orders) != 1 {
+		t.Errorf("%d orders after restart, want 1", len(orders))
+	}
+	if logs := p.Must(t, "logs", "app").Stdout; strings.Count(logs,
+		ready) != 2 {
+		t.Errorf("stend logs app after restart: want two %q in\n%s", ready,
+			logs)
+	}
+
+	out = p.Must(t, "remigrate").Stdout
+	if want := id + ": the database is remigrated\n"; out != want {
+		t.Errorf("stend remigrate: %q, want %q", out, want)
+	}
+	if got := psql(count); got != "0" {
+		t.Errorf("%s orders after remigrate, want 0", got)
+	}
+
+	down(id + " is down, its volumes and state removed\n")
+	standtest.CheckGone(t, id)
+	down(none)
+}
+
 // manifest returns .stend/stend.yaml of the fixture for a project of a
 // shared repository: its project and source lines replaced by project and
 // source.

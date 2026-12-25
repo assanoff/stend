@@ -262,6 +262,13 @@
 // restarts the application for coverage. stend ps prints the current ones, and
 // stend open looks them up when it is called.
 //
+// stend restart restarts the container of the application, or of the service
+// it names, waits until it is ready as up does, and prints the addresses. It
+// builds nothing and keeps the data and the environment of the container; the
+// services it depends on do not run again. stend remigrate does the remigrate
+// reset of suite.conf (see Suites) once, by hand: stend suite does it before
+// each suite that asks for it.
+//
 // When the compose files have no service stend.service, stend adds the sidecar.
 // It mounts tests/, mocks/ and scenarios/ of dir at /opt/stend, gets the config
 // files of its modules from the manifest, joins the networks of the application
@@ -298,6 +305,11 @@
 //	GOOS=linux CGO_ENABLED=0 go build -o build/stend ./cmd/stend
 //	docker build -f Dockerfile.local -t stend-dev .
 //
+// Only up and test, and a suite that recreates the application, need the
+// sources of the application. ps, logs, exec, restart, remigrate, open and down
+// also work when compose files that require STEND_SOURCE do not get it on this
+// machine.
+//
 // stend down removes the stand, and with it the copies stend test --parallel
 // added to it: default--2, default--3 and so on, or b--2 with --name b. It
 // knows them by their directories in .stend/state/envs/ of the project, not by
@@ -322,8 +334,8 @@
 //
 // stend up --name N starts a copy of the stand, which runs beside the others:
 // compose project stend-<project>_<N>, state and report in
-// .stend/state/envs/<N>/. down, logs, exec, open, suite, run, report and
-// coverage take --name too.
+// .stend/state/envs/<N>/. down, logs, exec, restart, remigrate, open, suite,
+// run, report and coverage take --name too.
 //
 // Bring copies of one checkout up one after the other: the build.run of each
 // writes into the same sources (stend test --parallel does so itself). Their suites can then run at the same time,
@@ -334,8 +346,8 @@
 // stend up --name warns about it; give the service a named volume.
 //
 // Two checkouts of one project share the default stand name. up, down, logs,
-// exec and open refuse a stand started from another directory and suggest
-// --name.
+// exec, restart, remigrate and open refuse a stand started from another
+// directory and suggest --name.
 //
 // # Init
 //
@@ -654,7 +666,8 @@
 //
 // The commands of a stand, but init and prune, need its project, found from
 // the working directory or -C DIR. init writes a project; prune looks at every
-// stand of this machine. down, logs, exec and open take --name N for a copy.
+// stand of this machine. down, logs, exec, restart, remigrate and open take
+// --name N for a copy.
 //
 //	init [--dir D] [--source DIR|URL] [--app SERVICE] [--workspace]
 //	                               write .stend/ of a project, see Init
@@ -669,6 +682,10 @@
 //	                               root, those of all its projects
 //	logs [-f] [-n N] [SERVICE]     the log of the stand or of one service
 //	exec SERVICE -- CMD [ARG...]   run a command in a service, exit with its code
+//	restart [SERVICE]              restart the application or one service, wait
+//	                               until it is ready, print the addresses
+//	remigrate                      recreate the database: the remigrate reset of
+//	                               suite.conf; without a manifest, make remigrate
 //	open [app|report|coverage]     open the UI, the application or a report
 //	prune [-y]                     remove the stands whose project directory is gone
 //

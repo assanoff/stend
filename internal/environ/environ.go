@@ -301,6 +301,11 @@ type Driver interface {
 	Stop(ctx context.Context, env *Env, service string) error
 	// Start starts a stopped service again.
 	Start(ctx context.Context, env *Env, service string) error
+	// RestartContainer stops and starts the container of a service and
+	// waits until it is ready. The container and its environment stay, and
+	// no other service is touched: a one-shot service it depends on, as one
+	// that seeds the database, does not run again, as Start may run it.
+	RestartContainer(ctx context.Context, env *Env, service string) error
 	// Exec runs cmd in a running service and returns its exit code; the
 	// error is for a command that could not run, ErrNotRunning for a
 	// service that is not running.

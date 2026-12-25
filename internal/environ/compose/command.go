@@ -94,7 +94,9 @@ type Command struct {
 	// Project is the compose project name, the ID of the stand.
 	Project string
 	// Dir is the project directory: relative paths in the compose files
-	// start there, also in a file under .stend/.
+	// start there, also in a file under .stend/. Empty, with no Files, it
+	// is left out: compose then finds the containers, networks and volumes
+	// of the project by its label (see byName).
 	Dir string
 	// Files are the compose files, absolute; later ones change earlier ones.
 	Files []string
@@ -210,6 +212,33 @@ func RequiresSource(m *manifest.Manifest) bool {
 	})
 }
 
+// lacksSource tells whether compose refuses the files of the stand env
+// because nothing gives them environ.SourceVar: no source is known, and
+// neither the environment nor the env files of the manifest set the
+// variable. compose.env wins over them all.
+func lacksSource(env *environ.Env) bool {
+	if _, ok := env.Manifest.Compose.Env[environ.SourceVar]; !ok {
+		if env.Source != "" {
+			return false
+		}
+		if env.Vars != nil {
+			if v, _ := env.Vars.Lookup(environ.SourceVar); v != "" {
+				return false
+			}
+		}
+	}
+	return RequiresSource(env.Manifest)
+}
+
+// byName returns the compose command of the project id by its name alone,
+// without its files: with the name and without --file compose reads no
+// compose file, not even one of the working directory, and Env drops
+// COMPOSE_FILE. compose finds the containers, networks and volumes of the
+// project by its label.
+func byName(id string, environ []string, run Runner) *Command {
+	return &Command{Project: id, Environ: environ, Runner: run}
+}
+
 // errNoFiles means that the manifest names no compose files, and the
 // project directory has none of those compose takes by default.
 var errNoFiles = errors.New("compose.files: not set")
@@ -243,9 +272,9 @@ func firstFile(dir string, names []string) (string, bool) {
 // Args returns the arguments of docker for the compose command args:
 // "compose", the project, the files and the env files, then args.
 func (c *Command) Args(args ...string) []string {
-	a := []string{"compose",
-		"--project-name", c.Project,
-		"--project-directory", c.Dir,
+	a := []string{"compose", "--project-name", c.Project}
+	if c.Dir != "" {
+		a = append(a, "--project-directory", c.Dir)
 	}
 	for _, f := range c.Files {
 		a = append(a, "--file", f)

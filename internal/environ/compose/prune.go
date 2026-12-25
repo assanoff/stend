@@ -142,7 +142,6 @@ func (p *Pruner) Remove(ctx context.Context, id string) error {
 		return fmt.Errorf("the stand %s was started in %q, which is not "+
 			"gone: left alone", id, s.Dirs)
 	}
-	c := &Command{Project: id, Environ: p.Environ, Runner: p.Runner}
-	return c.runByName(ctx, progressStdio(p.Progress), "down", "--volumes",
-		"--remove-orphans")
+	return byName(id, p.Environ, p.Runner).Run(ctx, progressStdio(p.Progress),
+		"down", "--volumes", "--remove-orphans")
 }

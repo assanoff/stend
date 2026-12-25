@@ -40,6 +40,7 @@ type Opts struct {
 	PS       psCommand       `command:"ps"       description:"list the stands of the project with their addresses; in a workspace root, of all its projects"`
 	Logs     logsCommand     `command:"logs"     description:"print the log of the stand of the project, of all its services or of one"`
 	Exec     execCommand     `command:"exec"     description:"run a command in a service of the stand of the project, stend exec SERVICE -- CMD [ARG...], and exit with its exit code"`
+	Restart  restartCommand  `command:"restart"  description:"restart the application of the stand of the project, or one of its services, wait until it is ready and print the addresses" long-description:"stend restart stops and starts the container of the service: nothing is built, and the data and the environment of the container stay. Published ports may change. stend up applies changes of the sources and of the compose files."`
 	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
 	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
 	Runs     runsCommand     `command:"runs"     description:"the runs of the history of this machine, which every stend suite records: list|show"`
@@ -48,6 +49,8 @@ type Opts struct {
 	Env      envCommand      `command:"env"      description:"the stands of the history, which the agent runs the queued runs on: hold"`
 	Project  projectCommand  `command:"project"  description:"the projects of the history, which the pages of stend server show: add|list|rm"`
 	Server   serverCommand   `command:"server"   subcommands-optional:"true" description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/, in the terminal or with -d in the background, and with --agent runs the queued runs; it listens on a loopback address only and has no authentication: stop|status|restart"`
+
+	Remigrate remigrateCommand `command:"remigrate" description:"recreate the database of the stand of the project, the remigrate reset of suite.conf" long-description:"stend remigrate runs the steps of reset.remigrate of .stend/stend.yaml in the services of the stand, which has to be up, as stend suite does before a suite whose reset is remigrate. Without .stend/stend.yaml (or with STEND_MANIFEST=0) it runs make remigrate in the working directory, as stend suite does."`
 }
 
 // startEnviron is the environment stend was started with, before it loaded
