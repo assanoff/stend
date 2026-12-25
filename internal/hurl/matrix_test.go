@@ -2,6 +2,7 @@ package hurl
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -97,6 +98,41 @@ func TestReadConf_AppEnv(t *testing.T) {
 	s := col.Suites[0]
 	if len(s.AppEnv) != 2 || s.AppEnv[0] != "FLAG_X" || s.AppEnv[1] != "LOCALE" {
 		t.Fatalf("AppEnv not parsed: %+v", s.AppEnv)
+	}
+}
+
+// TestReadConf_MatrixEmptyValue: "" is an empty value of a matrix variable,
+// alone or among others; a value left out is none, as before.
+func TestReadConf_MatrixEmptyValue(t *testing.T) {
+	tests := []struct {
+		line    string
+		vars    [][]string // of each variant
+		summary string
+	}{
+		{`KEY = ""`, [][]string{{"KEY="}}, `KEY ∈ {""}`},
+		{`KEY = "", abc`, [][]string{{"KEY="}, {"KEY=abc"}},
+			`KEY ∈ {"", abc}`},
+		{`KEY =`, nil, ""},
+		{`KEY = a,, b,`, [][]string{{"KEY=a"}, {"KEY=b"}}, "KEY ∈ {a, b}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "suite.conf"),
+				"[matrix]\n"+tt.line+"\n")
+			m := LoadMatrix(dir)
+			variants, _ := ExpandMatrix(m)
+			var got [][]string
+			for _, v := range variants {
+				got = append(got, v.Vars)
+			}
+			if !reflect.DeepEqual(got, tt.vars) {
+				t.Errorf("variants %q, want %q", got, tt.vars)
+			}
+			if got := MatrixSummary(m); got != tt.summary {
+				t.Errorf("summary %q, want %q", got, tt.summary)
+			}
+		})
 	}
 }
 

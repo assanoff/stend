@@ -1,6 +1,9 @@
 package hurl
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 // MaxMatrixVariants caps the number of matrix combinations to guard against
 // an explosion of runs: 3×3×3 = 27 is fine, 10×10 = 100 gets truncated. Extra
@@ -84,14 +87,19 @@ func FilterMatrix(matrix []MatrixVar, exclude []string) (hurlVars, appEnv []Matr
 }
 
 // MatrixSummary is a short text summary of the matrix for the UI/log, e.g.
-// "locale ∈ {en, de}; channel ∈ {push, sms}". Empty → "".
+// "locale ∈ {en, de}; channel ∈ {push, sms}", an empty value as "". Without
+// a matrix it is empty.
 func MatrixSummary(matrix []MatrixVar) string {
 	parts := make([]string, 0, len(matrix))
 	for _, mv := range matrix {
 		if mv.Name == "" || len(mv.Values) == 0 {
 			continue
 		}
-		parts = append(parts, mv.Name+" ∈ {"+strings.Join(mv.Values, ", ")+"}")
+		values := make([]string, len(mv.Values))
+		for i, v := range mv.Values {
+			values[i] = cmp.Or(v, emptyValue)
+		}
+		parts = append(parts, mv.Name+" ∈ {"+strings.Join(values, ", ")+"}")
 	}
 	return strings.Join(parts, "; ")
 }

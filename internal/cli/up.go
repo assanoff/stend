@@ -41,7 +41,7 @@ type upCommand struct {
 
 // downCommand is `stend down`.
 type downCommand struct {
-	Name    string `long:"name" value-name:"NAME" description:"remove the copy of the stand named NAME"`
+	Name    string `long:"name" value-name:"NAME" description:"remove the copy of the stand named NAME, with its own parallel copies"`
 	Volumes bool   `short:"v" long:"volumes" description:"also remove the volumes and the state of the stand"`
 }
 
@@ -97,7 +97,7 @@ func (c *upCommand) start(ctx context.Context,
 	env := s.Env(m, vars, c.Name)
 	env.FixedPorts = c.FixedPorts
 	env.Cover = env.Cover && !c.NoCover
-	if env.Source, err = s.Source(m, c.Source); err != nil {
+	if env.Source, err = s.Source(m, vars, c.Source); err != nil {
 		return nil, err
 	}
 	if env.Source != "" {
@@ -120,9 +120,8 @@ func (c *upCommand) start(ctx context.Context,
 	return env, nil
 }
 
-// run stops and removes the stand; with -v also its volumes and its state
-// directory. A stand that is not here is not an error. The hold of a stand
-// it removes ends (see stands.release).
+// run removes the stand, then the copies that stend test --parallel added
+// to it (see removeCopies), also when the stand itself is not here.
 func (c *downCommand) run(ctx context.Context, s *stands) error {
 	env, err := s.find(c.Name)
 	if err != nil {
@@ -132,10 +131,63 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	if !up {
+	if up {
+		err = c.remove(ctx, s, env)
+	} else {
 		fmt.Fprintf(s.stdout, "no stand %s here: nothing to remove\n", env.ID())
-		return nil
 	}
+	return errors.Join(err, c.removeCopies(ctx, s, env))
+}
+
+// removeCopies removes the parallel copies of the stand env, <name>--2 and
+// up. They are found by the state directories of the project alone, never
+// among the containers of Docker, and the driver refuses a stand of another
+// checkout: such a copy is left alone with a warning. Without -v a copy that
+// has no containers is down already and is passed over; its volumes and
+// state wait for -v. A copy that cannot be removed does not keep the others.
+func (c *downCommand) removeCopies(ctx context.Context, s *stands,
+	env *environ.Env) error {
+	names, err := environ.Names(env.Manifest)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, name := range names {
+		if !isCopyOf(name, env.Name) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+		sc := s.Env(env.Manifest, env.Vars, name)
+		// removing needs no sources: those that cannot be found are left out
+		if _, err := s.Started(sc); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", sc.ID(), err))
+			continue
+		}
+		if !c.Volumes {
+			// on an error Destroy decides: it also removes a stand whose
+			// compose files no longer work
+			services, err := s.driver.Services(ctx, sc)
+			if err == nil && len(services) == 0 {
+				continue
+			}
+		}
+		err := c.remove(ctx, s, sc)
+		switch {
+		case errors.Is(err, environ.ErrForeign):
+			fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", sc.ID(), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// remove stops and removes the stand env; with -v also its volumes and its
+// state directory. Its hold ends (see stands.release).
+func (c *downCommand) remove(ctx context.Context, s *stands,
+	env *environ.Env) error {
 	if err := s.driver.Destroy(ctx, env, c.Volumes); err != nil {
 		return err
 	}

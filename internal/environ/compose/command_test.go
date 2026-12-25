@@ -170,6 +170,46 @@ func TestNew_NoComposeFile(t *testing.T) {
 	}
 }
 
+func TestRequiresSource(t *testing.T) {
+	const file = "docker-compose.yml"
+	tests := []struct {
+		name, body string
+		env        map[string]string // compose.env
+		want       bool
+	}{
+		{name: "message", want: true,
+			body: "context: ${STEND_SOURCE:?STEND_SOURCE is missing}\n"},
+		{name: "in a string", want: true,
+			body: "a: 1\nbin: \"${STEND_SOURCE?}/bin\"  # the binary\n"},
+		{name: "default", body: "context: ${STEND_SOURCE:-.}\n"},
+		{name: "plain", body: "context: ${STEND_SOURCE}\n"},
+		{name: "other variable", body: "context: ${STEND_SOURCES:?x}\n"},
+		{name: "comment", body: "  # ${STEND_SOURCE:?x}\n"},
+		{name: "escaped", body: "command: $${STEND_SOURCE:?x}\n"},
+		{name: "compose.env", body: "context: ${STEND_SOURCE:?x}\n",
+			env: map[string]string{"STEND_SOURCE": "/src"}},
+		{name: "no file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tt.body != "" {
+				err := os.WriteFile(filepath.Join(root, file),
+					[]byte(tt.body), 0o644)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := &manifest.Manifest{Paths: manifest.Paths{Root: root},
+				Compose: manifest.Compose{Files: []string{file},
+					Env: tt.env}}
+			if got := RequiresSource(m); got != tt.want {
+				t.Errorf("RequiresSource = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestEnv(t *testing.T) {
 	base := []string{
 		"PATH=/usr/bin",

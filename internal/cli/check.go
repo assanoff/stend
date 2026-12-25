@@ -160,7 +160,7 @@ func (k *checker) sources() check {
 		r.skipped = needsManifest
 		return r
 	}
-	dir, err := k.s.Source(k.m, "")
+	dir, err := k.s.Source(k.m, k.vars, "")
 	switch {
 	case err != nil:
 		r.problems = problems(err)

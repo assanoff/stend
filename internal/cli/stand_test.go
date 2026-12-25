@@ -419,6 +419,22 @@ var suiteTable = []struct {
 		passed: 3,
 	},
 	{
+		name: "empty matrix values",
+		files: map[string]string{
+			"01.e/01.a.hurl": "",
+			"01.e/suite.conf": "before = none\nenv = FLAG\n[matrix]\n" +
+				"FLAG = \"\", on\nlocale = \"\"\n",
+		},
+		events: []string{
+			"app-env FLAG=",
+			"hurl tests/01.e/01.a.hurl locale=",
+			"app-env FLAG=on",
+			"hurl tests/01.e/01.a.hurl locale=",
+			"app-env reset",
+		},
+		passed: 2,
+	},
+	{
 		name: "failed files",
 		files: map[string]string{
 			"01.f/01.bad.hurl": "",

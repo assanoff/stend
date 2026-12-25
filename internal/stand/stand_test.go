@@ -327,30 +327,47 @@ func TestLoader_Source(t *testing.T) {
 
 	// nothing names them and nothing builds: none needed
 	l := Loader{Home: t.TempDir()}
-	if dir, err := l.Source(m, ""); dir != "" || err != nil {
+	if dir, err := l.Source(m, nil, ""); dir != "" || err != nil {
 		t.Errorf("Source = %q, %v; want none", dir, err)
 	}
 	// config.yaml of Home names them
 	l.Home = home
-	if dir, err := l.Source(m, ""); dir != src || err != nil {
+	if dir, err := l.Source(m, nil, ""); dir != src || err != nil {
 		t.Errorf("Source = %q, %v; want %s of config.yaml", dir, err, src)
 	}
 	// --source, relative to the working directory, wins
 	t.Chdir(root)
 	want := filepath.Join(root, "src")
-	if dir, err := l.Source(m, "src"); dir != want || err != nil {
+	if dir, err := l.Source(m, nil, "src"); dir != want || err != nil {
 		t.Errorf("Source = %q, %v; want %s of the flag", dir, err, want)
 	}
 	// the zero Home is that of STEND_HOME
 	t.Setenv("STEND_HOME", home)
 	l.Home = ""
-	if dir, err := l.Source(m, ""); dir != src || err != nil {
+	if dir, err := l.Source(m, nil, ""); dir != src || err != nil {
 		t.Errorf("Source = %q, %v; want %s of STEND_HOME", dir, err, src)
+	}
+	// compose files that require STEND_SOURCE need them, unless a variable
+	// of the environment gives it
+	writeFiles(t, root, map[string]string{
+		"docker-compose.yml": "x: ${STEND_SOURCE:?missing}\n"})
+	l = Loader{Home: t.TempDir()}
+	if dir, err := l.Source(m, nil, ""); err == nil {
+		t.Errorf("Source = %q; want that the compose files need them", dir)
+	}
+	l.Environ = []string{environ.SourceVar + "=" + src}
+	vars, err := m.Expand(l.Lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := l.Source(m, vars, ""); dir != "" || err != nil {
+		t.Errorf("Source = %q, %v; want none, the environment has it", dir,
+			err)
 	}
 	// a build needs them
 	m.Build.Run = []string{"make"}
 	l.Home = t.TempDir()
-	dir, err := l.Source(m, "")
+	dir, err := l.Source(m, nil, "")
 	if err == nil || !strings.Contains(err.Error(),
 		"source: not set: set sources.orders-api in ") {
 		t.Errorf("Source = %q, %v; want that the build needs them", dir, err)

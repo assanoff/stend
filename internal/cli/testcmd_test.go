@@ -172,6 +172,108 @@ func TestTest_Up(t *testing.T) {
 	}
 }
 
+// gitSource names sources that no directory of this machine is known for.
+const gitSource = "source: { git: " +
+	"https://git.example.org/shop/orders-api.git }\n"
+
+// TestTest_Source: --source gives the stand its sources from the first
+// command of compose, over those of the last stend up, which stay without
+// it. --no-build leaves a stand that runs with those it has, and says so.
+func TestTest_Source(t *testing.T) {
+	old, src := t.TempDir(), t.TempDir()
+	tests := []struct {
+		name    string
+		up      bool // the stand runs, started with the sources old
+		source  string
+		noBuild bool
+		want    string
+		errOut  string
+	}{
+		{name: "not up", source: src, want: src},
+		{name: "not up, no build", source: src, noBuild: true, want: src},
+		{name: "up", up: true, source: src, want: src},
+		{name: "up, without the flag", up: true, want: old},
+		{name: "up, no build", up: true, source: src, noBuild: true,
+			want: old, errOut: "[WARN] --source " + src + ": not used"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tc := newTestCase(t, standManifest+gitSource, "01.a.hurl", "",
+				tt.up)
+			// only --source and the record of stend up name a directory
+			if tt.up {
+				writeProject(t, tc.root, map[string]string{
+					".stend/state/envs/default/started.json": `{"source": "` +
+						old + `"}`})
+			}
+			_, errOut, err := tc.run(t, &testCommand{Source: tt.source,
+				NoBuild: tt.noBuild})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, call := range tc.d.calls {
+				if got := tc.d.envs[i].Source; got != tt.want {
+					t.Errorf("%s: Source %q, want %q", call, got, tt.want)
+				}
+			}
+			if !strings.Contains(errOut, tt.errOut) ||
+				tt.errOut == "" && strings.Contains(errOut, "not used") {
+				t.Errorf("stderr %q, want %q", errOut, tt.errOut)
+			}
+		})
+	}
+}
+
+// TestNoSources: stend up and stend test, of one stand and of copies, fail
+// without the sources the stand needs before compose runs, with the words of
+// stend check.
+func TestNoSources(t *testing.T) {
+	const required = "services: { app: { build: " +
+		"\"${STEND_SOURCE:?STEND_SOURCE is missing}\" } }\n"
+	tests := []struct {
+		name, yaml, started string
+	}{
+		{name: "git", yaml: gitSource},
+		{name: "compose files"},
+		{name: "record of a failed up", started: "{}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{
+				".stend/stend.yaml":  standManifest + tt.yaml,
+				"docker-compose.yml": required,
+				"tests/01.s/a.hurl":  "",
+				"tests/02.s/a.hurl":  "",
+			}
+			if tt.started != "" {
+				files[".stend/state/envs/default/started.json"] = tt.started
+			}
+			s, _, out := checkStands(t, files, &fakeDocker{})
+			if err := (&checkCommand{}).run(t.Context(), s); err == nil {
+				t.Fatalf("stend check found no problem:\n%s", out)
+			}
+			d := s.driver.(*fakeDriver)
+			for name, run := range map[string]func(context.Context,
+				*stands) error{
+				"up":              (&upCommand{}).run,
+				"test":            (&testCommand{}).run,
+				"test --parallel": parallelTest(2).run,
+			} {
+				err := run(t.Context(), s)
+				if err == nil ||
+					!strings.Contains(err.Error(), "--source DIR") ||
+					!strings.Contains(out.String(), "- "+err.Error()+"\n") {
+					t.Errorf("%s: err = %v, want that of stend check:\n%s",
+						name, err, out)
+				}
+			}
+			if len(d.calls) != 0 {
+				t.Errorf("calls %q, want none", d.calls)
+			}
+		})
+	}
+}
+
 // TestTest_Coverage: the application restarts for the coverage report, and
 // hurl writes its report, only with --report.
 func TestTest_Coverage(t *testing.T) {

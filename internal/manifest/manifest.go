@@ -30,6 +30,11 @@ const (
 // than eight a machine spends its time on starting them.
 const MaxParallel = 8
 
+// FormatVersion is the version of the format of the manifest that this stend
+// reads and stend init writes: the key version. It is not the version of
+// stend, and grows only with a change that an older stend would misread.
+const FormatVersion = 1
+
 // Manifest is the merged content of a project's files. Values are as
 // written: ${VAR} is not expanded yet, and paths are relative to the project
 // directory (see Path).
@@ -37,6 +42,9 @@ type Manifest struct {
 	// Paths are the files the manifest was read from.
 	Paths Paths `yaml:"-"`
 
+	// Version is the version of the format, from 1 to FormatVersion (see
+	// checkFormat); nil, when no file sets it, is 1.
+	Version  *int              `yaml:"version"`
 	Project  string            `yaml:"project"`
 	Dir      string            `yaml:"dir"`
 	Source   Source            `yaml:"source"`
@@ -202,6 +210,10 @@ func Load(p Paths) (*Manifest, error) {
 		if root == nil {
 			continue
 		}
+		if err := checkFormat(root); err != nil {
+			errs = append(errs, fmt.Errorf("%s:%w", p.Rel(file), err))
+			continue
+		}
 		c := checker{file: p.Rel(file)}
 		c.check(root, reflect.TypeFor[Manifest](), "")
 		errs = append(errs, c.errs...)
@@ -223,6 +235,37 @@ func Load(p Paths) (*Manifest, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// checkFormat checks the version of the format that a file with the top
+// mapping root names, if any. A newer format is the only problem of its
+// file that is worth telling: its keys may be unknown here or mean something
+// else. The error starts with the line. A version that is not a number is
+// left to the checker.
+func checkFormat(root *yaml.Node) error {
+	i := keyIndex(root, "version")
+	if i < 0 {
+		return nil
+	}
+	n := deref(root.Content[i+1])
+	var v int
+	if n.Tag != "!!int" {
+		return nil
+	}
+	if err := n.Decode(&v); err != nil {
+		return fmt.Errorf("%d: version: want a number, got %s", n.Line,
+			show(n))
+	}
+	switch {
+	case v < 1:
+		return fmt.Errorf("%d: version: %d: want the version of the "+
+			"manifest's format, from 1 to %d", n.Line, v, FormatVersion)
+	case v > FormatVersion:
+		return fmt.Errorf("%d: version: the manifest has the format version "+
+			"%d, and this stend knows versions up to %d: update stend",
+			n.Line, v, FormatVersion)
+	}
+	return nil
 }
 
 // readFile returns the top mapping of a file, nil for an empty file.

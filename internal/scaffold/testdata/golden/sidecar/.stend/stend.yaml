@@ -1,5 +1,6 @@
 # The stand of orders-api, written by stend init: stend up starts it,
 # stend suite runs the tests in it and stend down removes it.
+version: 1  # of the format of this file, not of stend
 project: orders-api
 dir: .  # holds tests/, mocks/ and scenarios/
 source: { git: git@git.example.org:shop/orders-api.git }  # its directory here: see ~/.stend/config.yaml

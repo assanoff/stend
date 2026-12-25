@@ -252,6 +252,8 @@ func (p *project) manifest() string {
 	t.line(0, "# The stand of "+p.name+", written by stend init: stend up "+
 		"starts it,")
 	t.line(0, "# stend suite runs the tests in it and stend down removes it.")
+	t.line(0, "version: "+strconv.Itoa(manifest.FormatVersion)+
+		"  # of the format of this file, not of stend")
 	t.todo(0, "project")
 	t.line(0, "project: "+quote(p.name))
 	t.line(0, "dir: "+quote(p.dir)+"  # holds tests/, mocks/ and scenarios/")

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,6 +176,38 @@ func composeFiles(m *manifest.Manifest) ([]string, error) {
 			strings.Join(defaultFiles, ", "))
 	}
 	return files, nil
+}
+
+// requiredSource matches ${STEND_SOURCE:?message} and ${STEND_SOURCE?message}
+// of a compose file: compose refuses the file while the variable is not set.
+// $${ is a literal ${.
+var requiredSource = regexp.MustCompile(
+	`(?:^|[^$])\$\{` + environ.SourceVar + `:?\?`)
+
+// RequiresSource tells whether a compose file of m does not work without
+// environ.SourceVar, which compose.env does not set either. Comments do not
+// count. A file that cannot be read requires nothing: compose reports it.
+func RequiresSource(m *manifest.Manifest) bool {
+	if m.Compose.Env[environ.SourceVar] != "" {
+		return false
+	}
+	files, err := composeFiles(m)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(files, func(file string) bool {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return false
+		}
+		for line := range strings.Lines(string(data)) {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") &&
+				requiredSource.MatchString(line) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // errNoFiles means that the manifest names no compose files, and the

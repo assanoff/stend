@@ -102,6 +102,7 @@ changes it, also to `.stend`.
 Works in every mode and replaces make-based harnesses. A sketch:
 
 ```yaml
+version: 1                          # of the format, not of stend; default 1
 project: orders-api
 dir: e2e                            # holds tests/, mocks/ and scenarios/; default "."
 source: .                           # the application: a path or { git: <url> }
@@ -144,7 +145,7 @@ sources:
   billing: ~/src/billing-service    # a directory with another name, by project
 ```
 
-Order: `stend up --source <path>`, `.stend/local.yaml`, `sources`, a path in `stend.yaml`,
+Order: `--source <path>` of `stend up` and `stend test`, `.stend/local.yaml`, `sources`, a path in `stend.yaml`,
 `sources_dir`. The server checks out the git URL instead.
 
 ## State and history

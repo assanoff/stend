@@ -17,6 +17,7 @@ package compose_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/standtest"
 )
 
@@ -351,7 +353,7 @@ func TestIntegration_Copies(t *testing.T) {
 
 // TestIntegration_Parallel runs the two suites of the project on two copies
 // of the stand, twice: from nothing, then with both copies up and left as
-// they run.
+// they run. One stend down then removes both.
 func TestIntegration_Parallel(t *testing.T) {
 	p := newProject(t)
 	names := []string{"", "default--2"}
@@ -376,6 +378,12 @@ func TestIntegration_Parallel(t *testing.T) {
 	}
 	for _, name := range names {
 		checkReplaced(t, p.ID(name))
+	}
+	// down of the stand takes its copies along
+	p.Must(t, "down", "-v")
+	for _, name := range names {
+		standtest.CheckGone(t, p.ID(name))
+		p.checkNoState(t, cmp.Or(name, environ.DefaultName))
 	}
 }
 

@@ -407,7 +407,7 @@ func LoadMatrix(suiteDir string) []MatrixVar {
 }
 
 // parseConf parses suite.conf: before/between and `env =` (outside sections)
-// plus the [matrix] section (lines `name = v1, v2, …`).
+// plus the [matrix] section (lines `name = v1, v2, …`, see matrixValues).
 func parseConf(path string) suiteConf {
 	c := suiteConf{Before: "remigrate", Between: "none"}
 	f, err := os.Open(path)
@@ -433,7 +433,7 @@ func parseConf(path string) suiteConf {
 		key = strings.TrimSpace(key)
 
 		if section == "matrix" {
-			if values := splitTrim(val, ","); key != "" && len(values) > 0 {
+			if values := matrixValues(val); key != "" && len(values) > 0 {
 				c.Matrix = append(c.Matrix, MatrixVar{Name: key, Values: values})
 			}
 			continue
@@ -456,6 +456,22 @@ func parseConf(path string) suiteConf {
 		}
 	}
 	return c
+}
+
+// emptyValue is the empty string as a value of the [matrix] section.
+const emptyValue = `""`
+
+// matrixValues returns the values of a line of the [matrix] section, which
+// commas separate. "" is the empty value; one that is left out, as after a
+// trailing comma, is none.
+func matrixValues(s string) []string {
+	values := splitTrim(s, ",")
+	for i, v := range values {
+		if v == emptyValue {
+			values[i] = ""
+		}
+	}
+	return values
 }
 
 // splitTrim splits s by sep, trims spaces and drops empty parts.

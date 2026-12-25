@@ -333,7 +333,8 @@ func TestCheck_Problems(t *testing.T) {
 				"https://git.example.org/shop/orders-api.git has no " +
 				"directory on this machine: set sources_dir or " +
 				"sources.orders-api in HOME/config.yaml, or source in " +
-				".stend/local.yaml\n" + servicesOK,
+				".stend/local.yaml, or give --source DIR to stend up or " +
+				"stend test\n" + servicesOK,
 			calls: healthy,
 		},
 		{

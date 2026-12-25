@@ -719,6 +719,136 @@ func TestDown_MissingManifest(t *testing.T) {
 	}
 }
 
+// TestDown_Copies: stend down removes the parallel copies of the stand too,
+// those with a state directory in the project and no other stand.
+func TestDown_Copies(t *testing.T) {
+	const id = "stend-orders-api"
+	foreign := &compose.ForeignError{ID: id + "_default--2",
+		Dir: "/elsewhere"}
+	running := []environ.Service{{Name: "app", State: "running"}}
+	tests := []struct {
+		name  string
+		cmd   downCommand
+		state []string // the stands with a state directory
+		down  []string // the IDs of those without containers
+		errs  map[string]error
+		calls []string // Destroy
+		out   string
+		warn  string
+		err   string
+	}{
+		{
+			name:  "default",
+			state: []string{"default", "default--2", "default--3", "b", "b--2"},
+			calls: []string{id, id + "_default--2", id + "_default--3"},
+			out: id + " is down\n" + id + "_default--2 is down\n" +
+				id + "_default--3 is down\n",
+		},
+		{
+			name: "named", cmd: downCommand{Name: "b"},
+			state: []string{"default", "default--2", "b", "b--2", "b--x"},
+			calls: []string{id + "_b", id + "_b--2"},
+			out:   id + "_b is down\n" + id + "_b--2 is down\n",
+		},
+		{
+			name: "one copy", cmd: downCommand{Name: "default--2"},
+			state: []string{"default", "default--2", "default--3"},
+			calls: []string{id + "_default--2"},
+			out:   id + "_default--2 is down\n",
+		},
+		{
+			name:  "a copy that is down",
+			state: []string{"default", "default--2", "default--3"},
+			down:  []string{id + "_default--2"},
+			calls: []string{id, id + "_default--3"},
+			out:   id + " is down\n" + id + "_default--3 is down\n",
+		},
+		{
+			name: "a copy that is down, -v", cmd: downCommand{Volumes: true},
+			state: []string{"default", "default--2"},
+			down:  []string{id + "_default--2"},
+			calls: []string{id + " volumes", id + "_default--2 volumes"},
+			out: id + " is down, its volumes and state removed\n" +
+				id + "_default--2 is down, its volumes and state removed\n",
+		},
+		{
+			name:  "only copies",
+			state: []string{"default--2"},
+			down:  []string{id},
+			calls: []string{id + "_default--2"},
+			out: "no stand " + id + " here: nothing to remove\n" +
+				id + "_default--2 is down\n",
+		},
+		{
+			name:  "a copy of another checkout",
+			state: []string{"default", "default--2", "default--3"},
+			errs: map[string]error{"Services " + foreign.ID: foreign,
+				"Destroy " + foreign.ID: foreign},
+			calls: []string{id, foreign.ID, id + "_default--3"},
+			out:   id + " is down\n" + id + "_default--3 is down\n",
+			warn:  "[WARN] the stand " + foreign.ID + " belongs to /elsewhere",
+		},
+		{
+			name:  "a failure keeps no other copy",
+			state: []string{"default", "default--2", "default--3"},
+			errs: map[string]error{
+				"Destroy " + id + "_default--2": errors.New("boom")},
+			calls: []string{id, id + "_default--2", id + "_default--3"},
+			out:   id + " is down\n" + id + "_default--3 is down\n",
+			err:   id + "_default--2: boom",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{".stend/stend.yaml": minimal}
+			d := &fakeDriver{errs: tt.errs,
+				services: map[string][]environ.Service{
+					// a stand without a state directory here is not ours
+					id + "_default--8": running}}
+			for _, name := range tt.state {
+				files[".stend/state/envs/"+name+"/override.yml"] = ""
+				sid := id
+				if name != "default" {
+					sid += "_" + name
+				}
+				if !slices.Contains(tt.down, sid) {
+					d.services[sid] = running
+				}
+			}
+			writeProject(t, root, files)
+			s, out, errOut := testStands(t, root, d)
+			err := tt.cmd.run(t.Context(), s)
+			if got := fmt.Sprint(err); err == nil && tt.err != "" ||
+				err != nil && got != tt.err {
+				t.Errorf("err = %v, want %q", err, tt.err)
+			}
+			var calls []string
+			for _, c := range d.calls {
+				if c, ok := strings.CutPrefix(c, "Destroy "); ok {
+					calls = append(calls, c)
+				}
+			}
+			if !slices.Equal(calls, tt.calls) {
+				t.Errorf("removed %q, want %q", calls, tt.calls)
+			}
+			if out.String() != tt.out {
+				t.Errorf("output %q, want %q", out, tt.out)
+			}
+			if !strings.Contains(errOut.String(), tt.warn) {
+				t.Errorf("stderr %q, want %q", errOut, tt.warn)
+			}
+			if tt.cmd.Volumes {
+				names, err := os.ReadDir(filepath.Join(root, ".stend",
+					"state", "envs"))
+				if err != nil || len(names) != 0 {
+					t.Errorf("state of %v stays, %v", names, err)
+				}
+			}
+		})
+	}
+}
+
 // TestDown_StateNotRemoved: files the containers wrote as another user
 // cannot be removed; the error says what to do.
 func TestDown_StateNotRemoved(t *testing.T) {

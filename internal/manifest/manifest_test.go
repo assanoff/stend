@@ -537,6 +537,61 @@ func TestLoad_Errors(t *testing.T) {
 	}
 }
 
+// TestLoad_Version: the version of the format is optional and 1; a file of a
+// newer format gives that problem alone, not those of its unknown keys.
+func TestLoad_Version(t *testing.T) {
+	const rest = "project: orders-api\napp: { service: app, port: 8080 }\n"
+	const newer = "version: the manifest has the format version 2, and " +
+		"this stend knows versions up to 1: update stend"
+	const small = ": want the version of the manifest's format, from 1 to 1"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  string // the whole error; "" for none
+	}{
+		{"none", map[string]string{".stend/stend.yaml": rest}, ""},
+		{"1", map[string]string{".stend/stend.yaml": "version: 1\n" + rest},
+			""},
+		{"newer", map[string]string{
+			".stend/stend.yaml": "version: 2\nshards: 3\n" + rest},
+			".stend/stend.yaml:1: " + newer},
+		{"newer, 1 in local.yaml", map[string]string{
+			".stend/stend.yaml": "version: 2\n" + rest,
+			".stend/local.yaml": "version: 1\n"},
+			".stend/stend.yaml:1: " + newer},
+		{"0", map[string]string{".stend/stend.yaml": "version: 0\n" + rest},
+			".stend/stend.yaml:1: version: 0" + small},
+		{"negative", map[string]string{
+			".stend/stend.yaml": "version: -1\n" + rest},
+			".stend/stend.yaml:1: version: -1" + small},
+		{"text", map[string]string{
+			".stend/stend.yaml": "version: \"1\"\n" + rest},
+			`.stend/stend.yaml:1: version: want a number, got "1"`},
+		{"fraction", map[string]string{
+			".stend/stend.yaml": "version: 1.5\n" + rest},
+			`.stend/stend.yaml:1: version: want a number, got "1.5"`},
+		{"list", map[string]string{
+			".stend/stend.yaml": "version: [1]\n" + rest},
+			".stend/stend.yaml:1: version: want a number, got a list"},
+		{"too large", map[string]string{
+			".stend/stend.yaml": "version: 18446744073709551615\n" + rest},
+			".stend/stend.yaml:1: version: want a number, got " +
+				`"18446744073709551615"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(newProject(t, tt.files))
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tt.want {
+				t.Errorf("error %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoad_MissingManifest(t *testing.T) {
 	_, err := Load(Paths{Root: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), ".stend/stend.yaml") {

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/manifest"
 )
 
@@ -175,15 +176,18 @@ func (l Loader) Started(env *environ.Env) (srcErr, err error) {
 	if err != nil || ok {
 		return nil, err
 	}
-	env.Source, srcErr = l.Source(env.Manifest, "")
+	env.Source, srcErr = l.Source(env.Manifest, env.Vars, "")
 	return srcErr, nil
 }
 
 // Source returns the directory of the application's sources (see
 // manifest.SourceDir); flag is --source, relative to the working
-// directory. Only build.run needs them: a project that names them nowhere
-// and has no build.run gets "".
-func (l Loader) Source(m *manifest.Manifest, flag string) (string, error) {
+// directory. Only build.run and compose files that require STEND_SOURCE
+// (compose.RequiresSource) need them: a project with neither that names them
+// nowhere gets "". So does one whose variables vars, or the environment, give
+// the compose files a STEND_SOURCE.
+func (l Loader) Source(m *manifest.Manifest, vars *manifest.Env,
+	flag string) (string, error) {
 	home, err := l.home()
 	if err != nil {
 		return "", err
@@ -195,7 +199,13 @@ func (l Loader) Source(m *manifest.Manifest, flag string) (string, error) {
 	named := flag != "" || m.Source != (manifest.Source{}) ||
 		cfg.Sources[m.Project] != ""
 	if !named && len(m.Build.Run) == 0 {
-		return "", nil
+		set := ""
+		if vars != nil {
+			set, _ = vars.Lookup(environ.SourceVar)
+		}
+		if set != "" || !compose.RequiresSource(m) {
+			return "", nil
+		}
 	}
 	return m.SourceDir(flag, cfg)
 }

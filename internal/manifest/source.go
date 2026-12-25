@@ -112,11 +112,15 @@ func absPath(p, dir string) (string, error) {
 	return filepath.Abs(p)
 }
 
+// sourceFlagHint ends the errors of sources that nothing on this machine
+// names: stend check shows them too, and has no --source itself.
+const sourceFlagHint = "or give --source DIR to stend up or stend test"
+
 // SourceDir returns the directory of the application's sources, where the
 // build commands run. The first that is set wins:
 //
-//  1. flag, the value of stend up --source, relative to the working
-//     directory;
+//  1. flag, the value of --source of stend up and stend test, relative to
+//     the working directory;
 //  2. a path in .stend/local.yaml;
 //  3. sources.<project> in the config;
 //  4. a path in .stend/stend.yaml or .stend/workspace.yaml;
@@ -164,12 +168,13 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 	case m.Source.Git != "":
 		return "", m.Problem("source.git",
 			"%s has no directory on this machine: set sources_dir or "+
-				"sources.%s in %s, or source in %s", m.Source.Git, m.Project,
-			cfg.name(), m.Paths.Rel(m.Paths.Local()))
+				"sources.%s in %s, or source in %s, %s", m.Source.Git,
+			m.Project, cfg.name(), m.Paths.Rel(m.Paths.Local()),
+			sourceFlagHint)
 	default:
 		return "", m.Problem("source", "not set: set sources.%s in %s, "+
-			"or source in %s", m.Project, cfg.name(),
-			m.Paths.Rel(m.Paths.Local()))
+			"or source in %s, %s", m.Project, cfg.name(),
+			m.Paths.Rel(m.Paths.Local()), sourceFlagHint)
 	}
 	if err != nil {
 		return "", fail("%v", err)

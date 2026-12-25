@@ -1,5 +1,6 @@
 # The stand of orders-api, written by stend init: stend up starts it,
 # stend suite runs the tests in it and stend down removes it.
+version: 1  # of the format of this file, not of stend
 project: orders-api
 dir: e2e  # holds tests/, mocks/ and scenarios/
 source: .  # the sources of the application

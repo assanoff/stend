@@ -187,6 +187,9 @@ func TestParallel(t *testing.T) {
 		!strings.HasPrefix(out, "SUITE: passed=12 failed=1 (files=13)\n") {
 		t.Errorf("stdout:\n%s", out)
 	}
+	if !strings.HasSuffix(out, "\nRemove all of them with: stend down\n") {
+		t.Errorf("stdout does not end with the command for all:\n%s", out)
+	}
 	for _, down := range []string{"stend down\n",
 		"stend down --name default--2\n", "stend down --name default--3\n"} {
 		if !strings.Contains(out, "Remove it with: "+down) {
@@ -530,6 +533,60 @@ func TestParallel_NoBuild(t *testing.T) {
 	}
 }
 
+// TestParallel_Source: --source gives every copy the sources, which are
+// built once, when nothing else on this machine names them.
+func TestParallel_Source(t *testing.T) {
+	tc := newParallelCase(t, standManifest+gitSource,
+		noReset("01.s", "02.s", "03.s"))
+	src := t.TempDir()
+	c := parallelTest(3)
+	c.Source = src
+	if _, _, err := tc.run(t, c); err != nil {
+		t.Fatal(err)
+	}
+	if got := tc.calls("build"); !slices.Equal(got,
+		[]string{"build " + firstID}) {
+		t.Errorf("builds %q, want one, of the first stand", got)
+	}
+	if got := tc.calls("Provision"); len(got) != 3 {
+		t.Errorf("ups %q, want three", got)
+	}
+	// compose may need the sources for any command
+	for i, call := range tc.d.calls {
+		if got := tc.d.envs[i].Source; got != src {
+			t.Errorf("%s: Source %q, want %q", call, got, src)
+		}
+	}
+}
+
+func TestIsCopyOf(t *testing.T) {
+	tests := []struct {
+		name, base string
+		want       bool
+	}{
+		{"default--2", "", true},
+		{"default--12", "", true},
+		{"b--2", "b", true},
+		{"b--2--3", "b--2", true},
+		{"", "", false},
+		{"b", "b", false},
+		{"b--2", "", false},
+		{"default--2", "b", false},
+		{"ab--2", "b", false},
+		{"b--2--3", "b", false},
+		{"b--1", "b", false},
+		{"b--02", "b", false},
+		{"b--x", "b", false},
+		{"b--", "b", false},
+	}
+	for _, tt := range tests {
+		if got := isCopyOf(tt.name, tt.base); got != tt.want {
+			t.Errorf("isCopyOf(%q, %q) = %v, want %v", tt.name, tt.base, got,
+				tt.want)
+		}
+	}
+}
+
 // TestParallel_ResetFails: a reset that fails on one copy stops the hurl
 // that runs on the other, and no suite starts after it.
 func TestParallel_ResetFails(t *testing.T) {
@@ -609,7 +666,8 @@ func TestParallel_UpFails(t *testing.T) {
 	}
 	if !strings.Contains(out, firstID+" stays up\n") ||
 		!strings.HasSuffix(out, secondID+" did not come up\n"+
-			"Remove it with: stend down --name default--2\n") {
+			"Remove it with: stend down --name default--2\n"+
+			"Remove all of them with: stend down\n") {
 		t.Errorf("stdout:\n%s", out)
 	}
 	if run := onlyRun(t, tc.tb.s.Home); run.Status != history.Aborted {

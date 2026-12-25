@@ -15,6 +15,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -49,6 +50,15 @@ func (c *testCommand) copies(m *manifest.Manifest) (int, error) {
 // copy b.
 func copyName(name string, i int) string {
 	return cmp.Or(name, environ.DefaultName) + "--" + strconv.Itoa(i)
+}
+
+// isCopyOf tells whether name is one that copyName gives a copy of the stand
+// base, as default--2 of "" and b--3 of b.
+func isCopyOf(name, base string) bool {
+	num, ok := strings.CutPrefix(name,
+		cmp.Or(base, environ.DefaultName)+"--")
+	i, err := strconv.Atoi(num)
+	return ok && err == nil && i >= 2 && name == copyName(base, i)
 }
 
 // standCopy is one of the stands of a parallel run.
@@ -86,7 +96,11 @@ func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
 		sc.err.flush()
 	}
 	rec.finish(err, "", "")
+	shown := 0
 	for _, sc := range copies {
+		if sc.up || sc.tried {
+			shown++
+		}
 		switch env := sc.t.env; {
 		case sc.up:
 			c.where(ctx, s, env)
@@ -94,6 +108,10 @@ func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
 			fmt.Fprintf(s.stdout, "%s did not come up\nRemove it with: %s\n",
 				env.ID(), downHint(env))
 		}
+	}
+	if shown > 1 {
+		fmt.Fprintf(s.stdout, "Remove all of them with: %s\n",
+			downHint(t.env))
 	}
 	return err
 }
@@ -110,6 +128,10 @@ func newStandCopy(s *stands, t *target, i int,
 			return nil, err
 		}
 		env = beside.env
+		if env.Source == "" {
+			// the compose files may need the sources to look at the copy
+			env.Source = t.env.Source
+		}
 	}
 	prefix := "[" + cmp.Or(env.Name, environ.DefaultName) + "] "
 	out := &lineWriter{mu: mu, w: s.stdout, prefix: prefix}

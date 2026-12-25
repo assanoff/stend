@@ -5,6 +5,7 @@ package cli
 // its own to do either.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,8 +20,9 @@ import (
 // testCommand is `stend test`.
 type testCommand struct {
 	suiteOpts
-	NoBuild  bool `long:"no-build" description:"test a stand that is up as it runs, without building it again"`
-	Parallel *int `long:"parallel" value-name:"N" description:"run the suites on N copies of the stand side by side, 1 to 8; default: parallel of the manifest, else 1"`
+	Source   string `long:"source" value-name:"DIR" description:"directory of the application's sources, over the manifest and ~/.stend/config.yaml"`
+	NoBuild  bool   `long:"no-build" description:"test a stand that is up as it runs, without building it again"`
+	Parallel *int   `long:"parallel" value-name:"N" description:"run the suites on N copies of the stand side by side, 1 to 8; default: parallel of the manifest, else 1"`
 	Args     struct {
 		Dir string `positional-arg-name:"DIR" description:"the project, or a directory below it: the same as -C DIR, and relative to -C; default: here"`
 	} `positional-args:"yes"`
@@ -45,6 +47,9 @@ func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
 	}
 	n, err := c.copies(t.env.Manifest)
 	if err != nil {
+		return err
+	}
+	if err := c.findSource(s, t); err != nil {
 		return err
 	}
 	if n > 1 {
@@ -104,10 +109,32 @@ func (c *testCommand) target(s *stands) (*target, error) {
 	return s.target(m, vars, c.Name)
 }
 
+// findSource checks the sources of the stand of t before compose sees its
+// files, which may need STEND_SOURCE even to look at the stand: --source, else
+// those stend up last gave the stand, else those the manifest names. The error
+// is that of stend check. The stand gets the sources of --source, unless
+// --no-build may leave it with those it was built from.
+func (c *testCommand) findSource(s *stands, t *target) error {
+	if c.Source == "" &&
+		(t.srcErr != nil || t.env.Source != "" || c.NoBuild) {
+		return t.srcErr
+	}
+	// also without --source: a stend up that failed may have left a record
+	// without sources
+	src, err := s.Source(t.env.Manifest, t.env.Vars, c.Source)
+	if err != nil {
+		return err
+	}
+	if !c.NoBuild || t.env.Source == "" {
+		t.env.Source, t.srcErr = src, nil
+	}
+	return nil
+}
+
 // bringUp returns the stand env up and built from the sources as they are
 // now. A stand that is not up starts as stend up starts it; one that is up
-// is built again with what stend up last gave it, env, and compose
-// recreates only what changed. With --no-build a stand whose application
+// is built again with what stend up last gave it, env, but for --source, and
+// compose recreates only what changed. With --no-build a stand whose application
 // and sidecar run is left as it is, and built is false.
 func (c *testCommand) bringUp(ctx context.Context, s *stands,
 	env *environ.Env) (up *environ.Env, built bool, err error) {
@@ -118,10 +145,11 @@ func (c *testCommand) bringUp(ctx context.Context, s *stands,
 	if c.asItRuns(s, env, services) {
 		return env, false, nil
 	}
-	cmd := &upCommand{Name: c.Name}
+	cmd := &upCommand{Name: c.Name, Source: c.Source}
 	if len(services) > 0 {
 		// a plain stend up would drop the flags the stand was started with
-		cmd.Source, cmd.FixedPorts = env.Source, env.FixedPorts
+		cmd.Source = cmp.Or(c.Source, env.Source)
+		cmd.FixedPorts = env.FixedPorts
 		cmd.NoCover = !env.Cover
 		fmt.Fprintf(s.stderr, "[INFO] %s is up: building it again, compose "+
 			"recreates what changed\n", env.ID())
@@ -139,6 +167,10 @@ func (c *testCommand) asItRuns(s *stands, env *environ.Env,
 	}
 	fmt.Fprintf(s.stderr, "[INFO] --no-build: testing %s as it runs, "+
 		"without building the sources again\n", env.ID())
+	if c.Source != "" {
+		fmt.Fprintf(s.stderr, "[WARN] --source %s: not used, --no-build "+
+			"leaves %s with the build it has\n", c.Source, env.ID())
+	}
 	return true
 }
 

@@ -101,6 +101,7 @@
 //
 // # Manifest
 //
+//	version: 1                       # of this format, not of stend; default 1
 //	project: orders-api              # [a-z0-9][a-z0-9-]*; see Stands
 //	dir: e2e                         # holds tests/, mocks/, scenarios/; default .
 //	source: .                        # the sources: a path or { git: <url> }
@@ -136,6 +137,11 @@
 //	coverage: { packages: ./..., dir: /covdata }   # optional, see Coverage
 //	report: .stend/state/report      # the latest report, a directory of its own; the default
 //	parallel: 4                      # copies of the stand stend test uses, 1 to 8; default 1
+//
+// version is the version of the format of the manifest: it changes only when an
+// older stend would misread a manifest, not with every release. This stend knows
+// version 1, which a manifest without the key has. A manifest of a newer version
+// is an error that says to update stend.
 //
 // project, app.service and app.port are required. stend check lists every
 // problem of the manifest. stend config prints every value with the file and
@@ -180,7 +186,7 @@
 // The sources are the directory of the application: build.run runs there, and
 // the compose files get it as STEND_SOURCE. The first that applies:
 //
-//  1. stend up --source DIR;
+//  1. --source DIR of stend up and stend test;
 //  2. source in .stend/local.yaml;
 //  3. sources.<project> in ~/.stend/config.yaml;
 //  4. a path in stend.yaml or workspace.yaml;
@@ -192,6 +198,11 @@
 //	sources_dir: ~/src                 # { git: .../orders-api.git } is ~/src/orders-api
 //	sources:
 //	  billing: ~/src/billing-service
+//
+// Without a directory for the sources, stend up and stend test stop before
+// compose runs, with the problem that stend check shows, when source is a git
+// URL, when there is a build.run, or when a compose file requires them with
+// ${STEND_SOURCE:?message}.
 //
 // stend does not clone: clone the repository into sources_dir yourself. A
 // compose file outside the sources, as in a repository of tests, builds the
@@ -287,7 +298,14 @@
 //	GOOS=linux CGO_ENABLED=0 go build -o build/stend ./cmd/stend
 //	docker build -f Dockerfile.local -t stend-dev .
 //
-// stend down -v removes the volumes and the state of a stand. The latest report
+// stend down removes the stand, and with it the copies stend test --parallel
+// added to it: default--2, default--3 and so on, or b--2 with --name b. It
+// knows them by their directories in .stend/state/envs/ of the project, not by
+// the names Docker has, and leaves a copy that another checkout started alone,
+// with a warning. --name default--2 removes that copy alone. Other copies, as
+// those of stend up --name, need a stend down --name of their own.
+//
+// stend down -v removes the volumes and the state of a stand too. The latest report
 // of the default stand stays. stend prune removes the stands of this machine
 // whose project directory is gone, after a yes. It touches only compose
 // projects all of whose containers carry stend.io/managed, and leaves a held
@@ -445,7 +463,8 @@
 //
 // # Test
 //
-//	stend test [DIR] [--name N] [--report] [-v] [--no-build] [--parallel N]
+//	stend test [DIR] [--name N] [--source DIR] [--report] [-v] [--no-build]
+//	           [--parallel N]
 //
 // stend test is the local loop of a project: stend up, then stend suite, with
 // the same output, run of the history and exit code as stend suite. DIR means
@@ -459,7 +478,8 @@
 // again, so that a change of the code is never left untested: build.run and
 // compose build reuse their caches, and compose recreates only what changed,
 // so the database and the broker stay warm. It keeps the --source,
-// --fixed-ports and --no-cover of the last stend up. --no-build tests a stand
+// --fixed-ports and --no-cover of the last stend up; --source of stend test,
+// the same flag as that of stend up, replaces the first. --no-build tests a stand
 // whose application and sidecar run as it is, which is faster, and tests the
 // build it has: stend up, or stend test without it, rebuilds after a change.
 // The run is recorded before the stand is touched, so a stand on which another
@@ -492,7 +512,8 @@
 // starts with its name, [default--2]. The Hurl page of a copy shows the files
 // that copy ran. An error that is not a failed file, as of a reset or of a
 // copy that does not come up, and Ctrl-C stop all copies. The copies stay up
-// and warm for the next run; stend test prints the stend down of each. The
+// and warm for the next run; stend test prints the stend down of each, and the
+// one of the first stand, which removes them all (see Stands). The
 // reports are not built for a parallel run: --report with more than one copy
 // is an error, and --parallel 1 overrides the manifest.
 //
@@ -548,6 +569,10 @@
 // Without suite.conf a suite uses before = remigrate; an unknown reset falls
 // back to remigrate with a warning. With a manifest, a suite that needs
 // remigrate without reset.remigrate is an error before anything runs.
+//
+// "" is the empty value: FEATURE_X = "", on runs once with FEATURE_X set to the
+// empty string. A value left out, as in FEATURE_X = or after a trailing comma,
+// is none, and a key without values is not in the matrix.
 //
 // Matrix: every combination, 64 at most, runs the suite once. Before a
 // combination of keys listed in env, stend suite recreates the application with
@@ -638,7 +663,8 @@
 //	config                         the values of the manifest with their files
 //	up [--name N] [--source DIR] [--fixed-ports] [--no-cover]
 //	                               build and start the stand, print its addresses
-//	down [-v]                      stop and remove it; -v also its volumes and state
+//	down [-v]                      stop and remove it with its parallel copies;
+//	                               -v also their volumes and state
 //	ps                             the stands with their addresses; in a workspace
 //	                               root, those of all its projects
 //	logs [-f] [-n N] [SERVICE]     the log of the stand or of one service
@@ -648,7 +674,8 @@
 //
 // The local loop of a project, see Test:
 //
-//	test [DIR] [--name N] [--report] [-v] [--no-build]
+//	test [DIR] [--name N] [--source DIR] [--report] [-v] [--no-build]
+//	     [--parallel N]
 //	                               up, or rebuild what changed, then suite
 //
 // The commands of runs and reports work with a stand or without one:
