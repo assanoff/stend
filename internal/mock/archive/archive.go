@@ -37,6 +37,10 @@ func Load(dir string) ([]*mock.Session, error) {
 	if err := readYAML(filepath.Join(dir, indexFile), &sessions); err != nil {
 		return nil, err
 	}
+	// A null entry of the index names no session and no directory.
+	sessions = slices.DeleteFunc(sessions, func(s *mock.Session) bool {
+		return s == nil
+	})
 	for _, sess := range sessions {
 		folder := filepath.Join(dir, sess.ID)
 		if err := readYAML(filepath.Join(folder, historyFile), &sess.History); err != nil {

@@ -51,12 +51,30 @@ type Store struct {
 
 // NewStore returns a store holding sessions (which may be empty). A
 // positive retention caps the history of a session: each new record then
-// pushes out the oldest one. A nil sink discards changes.
+// pushes out the oldest one. A nil sink discards changes. Null entries of
+// the restored lists are dropped.
 func NewStore(sessions []*Session, retention int, sink Sink) *Store {
 	if sink == nil {
 		sink = discard{}
 	}
-	return &Store{sessions: sessions, retention: retention, sink: sink}
+	return &Store{sessions: dropNullEntries(sessions),
+		retention: retention, sink: sink}
+}
+
+// dropNullEntries removes the null sessions, records and stubs that a
+// restored or imported list may hold; the store holds no nil pointer.
+func dropNullEntries(sessions []*Session) []*Session {
+	sessions = dropNil(sessions)
+	for _, sess := range sessions {
+		sess.History = dropNil(sess.History)
+		sess.Mocks = dropNil(sess.Mocks)
+	}
+	return sessions
+}
+
+// dropNil removes the nil pointers of list, in place.
+func dropNil[T any](list []*T) []*T {
+	return slices.DeleteFunc(list, func(v *T) bool { return v == nil })
 }
 
 // newID returns a short random identifier.
@@ -426,11 +444,11 @@ func (s *Store) Rename(id, name string) (*Session, error) {
 	return sess.clone(), nil
 }
 
-// Import replaces all sessions.
+// Import replaces all sessions. Null entries are dropped.
 func (s *Store) Import(sessions []*Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions = sessions
+	s.sessions = dropNullEntries(sessions)
 	s.saveAll()
 }
 

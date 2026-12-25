@@ -93,6 +93,19 @@ func TestLoadFailures(t *testing.T) {
 	}
 }
 
+// TestLoadNullSession: a null entry of the index is skipped.
+func TestLoadNullSession(t *testing.T) {
+	dir := t.TempDir()
+	index := []byte("- null\n")
+	if err := os.WriteFile(filepath.Join(dir, indexFile), index, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := Load(dir)
+	if len(sessions) != 0 || err != nil {
+		t.Fatalf("got %+v %v, want no session and no error", sessions, err)
+	}
+}
+
 func TestClosedArchiveDropsUpdates(t *testing.T) {
 	a := New(t.TempDir())
 	if err := a.Close(); err != nil {
