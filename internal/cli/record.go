@@ -47,6 +47,8 @@ var heartbeatEvery = history.HeartbeatEvery
 type recorder struct {
 	store *history.Store
 	id    string
+	// project is the ID of the run's project; 0 for a run attached to.
+	project int64
 	// ctx is the context of the writes: it outlives a Ctrl-C, so that the
 	// run still ends aborted.
 	ctx  context.Context
@@ -110,6 +112,7 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 	if err != nil {
 		return err
 	}
+	r.project = p.ID
 	standID, copyName := "", ""
 	if t.env != nil {
 		standID, copyName = t.env.ID(), t.env.Name
@@ -361,6 +364,21 @@ func (r *recorder) done(file, variant string, o hurl.Outcome) {
 		})
 		return err
 	})
+}
+
+// lastComplete returns the newest run of the project that ran its suites to
+// the end, with its results, and false when there is none. A nil recorder
+// has no history to read. An error leaves the recorder on.
+func (r *recorder) lastComplete(ctx context.Context) (history.Run, bool,
+	error) {
+	if r == nil {
+		return history.Run{}, false, nil
+	}
+	run, err := r.store.LastComplete(ctx, r.project)
+	if errors.Is(err, history.ErrNotFound) {
+		return history.Run{}, false, nil
+	}
+	return run, err == nil, err
 }
 
 // finish ends the run after the suites ended with err: passed for nil,

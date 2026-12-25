@@ -845,6 +845,25 @@ WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER (
 	return latest, nil
 }
 
+// LastComplete returns the newest run of the project that ran its suites to
+// the end, passed or failed, with its results; ErrNotFound when there is
+// none.
+func (s *Store) LastComplete(ctx context.Context,
+	projectID int64) (Run, error) {
+	id, err := dbx.NamedQueryOne[string](ctx, s.db, `SELECT id FROM runs
+WHERE project_id = :project AND status IN ('passed', 'failed')
+ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+		map[string]any{"project": projectID})
+	if errors.Is(err, dbx.ErrDBNotFound) {
+		return Run{}, errorf(ErrNotFound, "no complete run of the project "+
+			"with id %d", projectID)
+	}
+	if err != nil {
+		return Run{}, err
+	}
+	return s.Run(ctx, id)
+}
+
 // Latest returns the Cursor of the latest writes of runs and of
 // environments, read at once: Changed from it returns what is written from
 // then on, and the rows of its milliseconds again.

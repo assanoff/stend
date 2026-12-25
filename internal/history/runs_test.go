@@ -919,6 +919,52 @@ func TestLatestRuns(t *testing.T) {
 	}
 }
 
+// TestLastComplete: the newest run of the project that passed or failed,
+// with its results; runs that did not reach their end, and those of other
+// projects, do not count.
+func TestLastComplete(t *testing.T) {
+	f := newRunFixture(t)
+	ctx := t.Context()
+	users, err := f.s.EnsureProject(ctx, "users", "/src/users", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := func() string {
+		t.Helper()
+		r, err := f.s.LastComplete(ctx, f.orders.ID)
+		if errors.Is(err, ErrNotFound) {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	addRun(t, f.s, users.ID, Passed)
+	addRun(t, f.s, f.orders.ID, Aborted)
+	if got := last(); got != "" {
+		t.Errorf("LastComplete = %s, want none", got)
+	}
+	addRun(t, f.s, f.orders.ID, Passed)
+	run := f.cli(standA, cliPID) // the same millisecond, later
+	if _, err := f.s.AddResult(ctx, run.ID, Result{
+		File: "tests/01.s/01.a.hurl", TimeMS: 7}); err != nil {
+		t.Fatal(err)
+	}
+	f.finish(run.ID, Failed, "")
+	f.clock.move(time.Second)
+	for _, st := range []Status{Aborted, Canceled, Interrupted, Running} {
+		addRun(t, f.s, f.orders.ID, st)
+	}
+	if got := last(); got != run.ID {
+		t.Errorf("LastComplete = %s, want the failed run %s", got, run.ID)
+	}
+	r, err := f.s.LastComplete(ctx, f.orders.ID)
+	if err != nil || len(r.Results) != 1 || r.Results[0].TimeMS != 7 {
+		t.Errorf("LastComplete = %+v, %v, want its result", r, err)
+	}
+}
+
 // TestChanged: Changed returns what was written since its cursor, runs and
 // environments apart, and the rows of the cursor's millisecond again; a
 // heartbeat is no change.

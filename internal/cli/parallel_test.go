@@ -3,11 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -107,6 +110,24 @@ func (tc *testCase) ran() map[string][]string {
 	return out
 }
 
+// started returns the suites of the files hurl ran, in the order they
+// started on all stands.
+func (tc *testCase) started() []string {
+	var out []string
+	for _, call := range tc.d.calls {
+		if !strings.HasPrefix(call, "Exec ") ||
+			!strings.Contains(call, " --test ") {
+			continue
+		}
+		for a := range strings.FieldsSeq(call) {
+			if strings.HasSuffix(a, ".hurl") {
+				out = append(out, path.Dir(strings.TrimPrefix(a, "tests/")))
+			}
+		}
+	}
+	return out
+}
+
 // parallelTest is stend test --parallel n.
 func parallelTest(n int) *testCommand {
 	return &testCommand{Parallel: &n}
@@ -184,6 +205,205 @@ func TestParallel(t *testing.T) {
 	if run.Status != history.Failed || run.Stand != firstID ||
 		run.Total != 13 || run.Passed != 12 || run.Failed != 1 {
 		t.Errorf("run %+v", run)
+	}
+}
+
+// fileTime is the time of a file, <suite>/<file>, in one matrix variant of
+// an earlier run.
+type fileTime struct {
+	file, variant string
+	ms            int
+}
+
+// earlier records a run of the project of tc that ended with status, and
+// returns its id.
+func (tc *testCase) earlier(t *testing.T, status history.Status,
+	times ...fileTime) string {
+	t.Helper()
+	ctx := t.Context()
+	s := openHistory(t, tc.tb.s.Home)
+	p, err := s.EnsureProject(ctx, "orders-api", tc.root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.CreateRun(ctx, history.NewRun{ProjectID: p.ID, Dir: tc.root,
+		Stand: firstID, Trigger: history.TriggerCLI, PID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range times {
+		if _, err := s.AddResult(ctx, r.ID, history.Result{
+			File: "tests/" + f.file, Variant: f.variant, OK: true,
+			TimeMS: f.ms}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := s.FinishRun(ctx, r.ID, status, ""); err != nil || !ok {
+		t.Fatalf("FinishRun: %t, %v", ok, err)
+	}
+	return r.ID
+}
+
+// breakResults makes the results of the history of tc unreadable; it still
+// takes runs and results.
+func (tc *testCase) breakResults(t *testing.T) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(tc.tb.s.Home, "stend.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(),
+		"UPDATE results SET time_ms = 'broken'"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// inTurn makes the first run of hurl wait until n have started. With suites
+// of one file and two copies, one copy then runs all suites but one, so they
+// start in the order of the queue, the first two aside.
+func inTurn(d *fakeDriver, n int) {
+	var mu sync.Mutex
+	started := 0
+	all := make(chan struct{})
+	d.exec = func(_ string, cmd []string, _ environ.Stdio) int {
+		if !isHurl(cmd) {
+			return 0
+		}
+		mu.Lock()
+		started++
+		first := started == 1
+		if started == n {
+			close(all)
+		}
+		mu.Unlock()
+		if first {
+			<-all
+		}
+		return 0
+	}
+}
+
+// TestParallel_Order: the suites are handed out by their durations in the
+// last complete run, longest first, after those it does not know; without
+// durations, and on one copy, in discovery order.
+func TestParallel_Order(t *testing.T) {
+	discovery := []string{"01.s", "02.s", "03.s", "04.s", "05.s"}
+	// 04.s is the longest by its variants; 02.s and 05.s are equal
+	times := []fileTime{{"01.s/a.hurl", "", 10}, {"02.s/a.hurl", "", 30},
+		{"03.s/a.hurl", "", 40}, {"04.s/a.hurl", "x=1", 35},
+		{"04.s/a.hurl", "x=2", 35}, {"05.s/a.hurl", "", 30}}
+	const (
+		info = "[INFO] Longest suites first, by their durations in run "
+		warn = "[WARN] history: read the durations of the suites: "
+	)
+	tests := []struct {
+		name   string
+		copies int
+		setup  func(t *testing.T, tc *testCase) string // the run used
+		want   []string
+		warn   bool
+	}{
+		{name: "history", copies: 2,
+			setup: func(t *testing.T, tc *testCase) string {
+				id := tc.earlier(t, history.Failed, times...)
+				tc.earlier(t, history.Aborted, fileTime{"01.s/a.hurl", "", 99})
+				return id
+			},
+			want: []string{"04.s", "03.s", "02.s", "05.s", "01.s"}},
+		{name: "unknown suites", copies: 2,
+			setup: func(t *testing.T, tc *testCase) string {
+				return tc.earlier(t, history.Passed, times[0], times[2],
+					times[5], fileTime{"04.s/gone.hurl", "", 99})
+			},
+			want: []string{"02.s", "04.s", "03.s", "05.s", "01.s"}},
+		{name: "no history", copies: 2, want: discovery},
+		{name: "no complete run", copies: 2,
+			setup: func(t *testing.T, tc *testCase) string {
+				tc.earlier(t, history.Aborted, times...)
+				return ""
+			},
+			want: discovery},
+		{name: "no suite known", copies: 2,
+			setup: func(t *testing.T, tc *testCase) string {
+				tc.earlier(t, history.Passed, fileTime{"old/a.hurl", "", 9})
+				return ""
+			},
+			want: discovery},
+		{name: "unreadable results", copies: 2, warn: true,
+			setup: func(t *testing.T, tc *testCase) string {
+				tc.earlier(t, history.Passed, times...)
+				tc.breakResults(t)
+				return ""
+			},
+			want: discovery},
+		{name: "one copy does not read", copies: 1,
+			setup: func(t *testing.T, tc *testCase) string {
+				tc.earlier(t, history.Passed, times...)
+				tc.breakResults(t)
+				return ""
+			},
+			want: discovery},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{}
+			for _, s := range discovery {
+				files[s+"/a.hurl"] = ""
+				files[s+"/suite.conf"] = "before = none\n"
+			}
+			tc := newParallelCase(t, standManifest, files)
+			id := ""
+			if tt.setup != nil {
+				id = tt.setup(t, tc)
+			}
+			if tt.copies > 1 {
+				inTurn(tc.d, len(discovery))
+			}
+			_, errOut, err := tc.run(t, parallelTest(tt.copies))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := tc.started()
+			want := slices.Clone(tt.want)
+			if tt.copies > 1 { // the first two start at the same time
+				slices.Sort(got[:min(2, len(got))])
+				slices.Sort(want[:2])
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("order %q, want %q", got, want)
+			}
+			if n := strings.Count(errOut, info); n != min(1, len(id)) ||
+				!strings.Contains(errOut, info+id) && id != "" {
+				t.Errorf("stderr names the run %d times, want run %q:\n%s",
+					n, id, errOut)
+			}
+			if got := strings.Contains(errOut, warn); got != tt.warn ||
+				strings.Count(errOut, "[WARN] history") > 1 {
+				t.Errorf("warned %v, want %v:\n%s", got, tt.warn, errOut)
+			}
+		})
+	}
+}
+
+// TestParallel_NoHistory: a history that cannot be opened is one warning,
+// and the suites run in discovery order.
+func TestParallel_NoHistory(t *testing.T) {
+	tc := newParallelCase(t, standManifest, noReset("01.s", "02.s"))
+	db := filepath.Join(tc.tb.s.Home, "stend.db")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, err := tc.run(t, parallelTest(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(errOut, "[WARN] history: ") != 1 ||
+		strings.Contains(errOut, "Longest suites first") {
+		t.Errorf("stderr:\n%s", errOut)
+	}
+	if n := len(tc.started()); n != 4 {
+		t.Errorf("%d files ran, want 4", n)
 	}
 }
 

@@ -51,21 +51,22 @@ func newReporter(base, root string, rec *recorder,
 func (r *reporter) start(files []string, total int) {
 	rel := make([]string, len(files))
 	for i, f := range files {
-		rel[i] = r.rel(f)
+		rel[i] = relFile(r.root, f)
 	}
 	r.send(hurl.Progress{Type: hurl.ProgressStart, Files: rel, Total: total})
 }
 
 // running reports that file runs.
 func (r *reporter) running(file string) {
-	r.send(hurl.Progress{Type: hurl.ProgressRunning, File: r.rel(file)})
+	r.send(hurl.Progress{Type: hurl.ProgressRunning, File: relFile(r.root, file)})
 }
 
 // done reports how file went in the matrix variant, "" without a matrix.
 // The stend gets no variant: its page shows the file's latest run.
 func (r *reporter) done(file, variant string, o hurl.Outcome) {
-	r.rec.done(r.rel(file), variant, o)
-	r.send(hurl.Progress{Type: hurl.ProgressDone, File: r.rel(file), Result: &o})
+	rel := relFile(r.root, file)
+	r.rec.done(rel, variant, o)
+	r.send(hurl.Progress{Type: hurl.ProgressDone, File: rel, Result: &o})
 }
 
 // end reports the end of the run; aborted: before its last file.
@@ -73,9 +74,10 @@ func (r *reporter) end(aborted bool) {
 	r.send(hurl.Progress{Type: hurl.ProgressEnd, Aborted: aborted})
 }
 
-// rel is file relative to the project, with slashes, as the stend takes it.
-func (r *reporter) rel(file string) string {
-	rel, err := filepath.Rel(r.root, file)
+// relFile is file relative to the project at root, with slashes, as the stend
+// takes it and the history keeps it.
+func relFile(root, file string) string {
+	rel, err := filepath.Rel(root, file)
 	if err != nil {
 		return filepath.ToSlash(file)
 	}

@@ -474,9 +474,12 @@
 // memory of a stand. Without either there is one stand and no copies. The
 // stand of the run is the first copy; the others are the named copies
 // default--2, default--3 and so on, or b--2 with --name b (see Copies). A free
-// copy takes the next suite in the order of stend suite, and runs it whole,
-// with its resets and matrix; there are never more copies than suites. A
-// suite that needs what another suite left behind does not fit such a run.
+// copy takes the next suite and runs it whole, with its resets and matrix;
+// there are never more copies than suites. The suites that took longest in the
+// last run of the project in the history that passed or failed go first, after
+// those that run does not know; without such a run the order is that of stend
+// suite. A suite that needs what another suite left behind does not fit such a
+// run.
 //
 // build.run runs once: the first copy starts as above, then the others start
 // together, with its sources and coverage and with ephemeral ports. compose
