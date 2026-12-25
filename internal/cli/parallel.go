@@ -268,7 +268,7 @@ func (c *testCommand) bringUpCopies(ctx context.Context, s *stands,
 			return err
 		}
 		switch {
-		case c.asItRuns(s, sc.t.env, services):
+		case c.asItRuns(ctx, s, sc.t.env, services):
 			sc.up = true
 		case !built:
 			if err := start(ctx, s, sc); err != nil {

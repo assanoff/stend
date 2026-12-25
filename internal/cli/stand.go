@@ -206,8 +206,8 @@ func remigrates(spec string) bool {
 }
 
 // openStand returns the stand of the manifest, checked that it is up: its
-// sidecar and application run, and the sidecar's API has an address on
-// this machine. It is nil without a manifest.
+// sidecar and application run, as do those of the stands it needs, and the
+// sidecar's API has an address on this machine. It is nil without a manifest.
 func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 	if t.env == nil {
 		return nil, nil
@@ -221,6 +221,9 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 		if _, err := stand.RunningService(env, services, name); err != nil {
 			return nil, err
 		}
+	}
+	if err := t.s.needsRun(ctx, env); err != nil {
+		return nil, err
 	}
 	base, err := stand.ServiceURL(env, services, m.Stend.Service,
 		m.Stend.Port)

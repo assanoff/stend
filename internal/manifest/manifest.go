@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -60,6 +61,10 @@ type Manifest struct {
 	// Parallel is the number of copies of the stand stend test runs the
 	// suites on; nil, when no file sets it, is one.
 	Parallel *int `yaml:"parallel"`
+	// Needs are the projects whose stands this one needs: the name each has
+	// in this stand, and its directory. stend up starts a copy of each
+	// first.
+	Needs map[string]string `yaml:"needs"`
 
 	origins map[string]Origin
 }
@@ -506,6 +511,8 @@ func (m *Manifest) setDefaults() {
 	if m.Coverage != nil && m.Coverage.Dir == "" {
 		m.Coverage.Dir = DefaultCoverDir
 	}
+	// null in local.yaml takes a need away
+	maps.DeleteFunc(m.Needs, func(_, dir string) bool { return dir == "" })
 }
 
 var projectName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -548,6 +555,12 @@ func (m *Manifest) validate() error {
 		errs = append(errs, m.Problem("stend.service",
 			"%q is also app.service: the sidecar needs a service of its own",
 			m.Stend.Service))
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Needs)) {
+		// a part of a host name: <service>.<name>
+		if err := CheckProjectName(name); err != nil {
+			errs = append(errs, m.Problem("needs."+name, "%v", err))
+		}
 	}
 	for i, s := range m.Reset.Remigrate {
 		key := fmt.Sprintf("reset.remigrate[%d]", i)

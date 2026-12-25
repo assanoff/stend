@@ -47,6 +47,7 @@ const (
 // Labels compose puts on the containers of a project.
 const (
 	projectLabel    = "com.docker.compose.project"
+	serviceLabel    = "com.docker.compose.service"
 	workingDirLabel = "com.docker.compose.project.working_dir"
 )
 
@@ -127,9 +128,11 @@ func (e *ForeignError) Is(target error) bool {
 // directory, resolves the compose files with `config`, writes the override
 // file and, when the files do not describe the sidecar, the sidecar's files
 // into the state directory, and runs `build` and `up -d` with them. On a
-// running stand compose recreates only what changed. The environment of
-// Restart is dropped: up gives the stand of the files. With env.Cover the
-// counters of an earlier binary go (see freshCounters).
+// running stand compose recreates only what changed. A stand that needs
+// others, or that another needs, joins their network before its containers
+// start (see link). The environment of Restart is dropped: up gives the stand
+// of the files. With env.Cover the counters of an earlier binary go (see
+// freshCounters).
 func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 	c, err := New(env, d.Runner)
 	if err != nil {
@@ -174,6 +177,9 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 		return err
 	}
 	if err := c.Run(ctx, d.progress(), "build"); err != nil {
+		return err
+	}
+	if err := d.link(ctx, c, env); err != nil {
 		return err
 	}
 	if err := c.Run(ctx, d.progress(), "up", "-d"); err != nil {
@@ -282,8 +288,24 @@ func makeDirs(env *environ.Env) error {
 // by default, Destroy removes the stand by its project name alone, as
 // prune does: compose finds its containers, networks and volumes by their
 // label. So it does, without trying the files, when they need sources that
-// are not known (see address).
+// are not known (see address). A network of needed stands goes with the last
+// stand on it.
 func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
+	volumes bool) error {
+	if err := d.destroy(ctx, env, volumes); err != nil {
+		return err
+	}
+	docker := &Command{Environ: env.Environ, Runner: d.Runner}
+	for _, l := range links(env) {
+		if err := docker.removeUnused(ctx, l.network); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// destroy is Destroy without the networks of needed stands.
+func (d *Driver) destroy(ctx context.Context, env *environ.Env,
 	volumes bool) error {
 	c, err := d.address(env)
 	noFiles := errors.Is(err, errNoFiles)
@@ -349,8 +371,14 @@ func (d *Driver) Restart(ctx context.Context, env *environ.Env,
 	if c, err = d.command(env); err != nil {
 		return err
 	}
-	err = c.Run(ctx, d.progress(), "up", "-d", "--no-deps", "--force-recreate",
-		service)
+	args := []string{"--no-deps", "--force-recreate", service}
+	if len(links(env)) > 0 {
+		if err := d.link(ctx, c, env, args...); err != nil {
+			return err
+		}
+		args = []string{"--no-deps", service} // link has recreated it
+	}
+	err = c.Run(ctx, d.progress(), append([]string{"up", "-d"}, args...)...)
 	if err != nil {
 		return err
 	}

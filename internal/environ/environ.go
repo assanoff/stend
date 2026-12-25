@@ -60,12 +60,30 @@ type Env struct {
 	FixedPorts bool
 	// Cover builds and runs the application with coverage.
 	Cover bool
+	// NeededBy is the stand this one was started for (needs of its
+	// manifest); nil for a stand of its own.
+	NeededBy *NeededBy
 	// Environ is the environment of the commands stend runs for the stand,
 	// docker and the build: the environment stend was started with, before
 	// it loaded ./.env. A variable from there would win over the env files
 	// of the manifest, as every variable of the environment does. Nil is the
 	// environment of this process.
 	Environ []string
+}
+
+// NeededBy is the place of a stand in the stand that needs it.
+type NeededBy struct {
+	// Stand is the ID of the stand that needs it.
+	Stand string `json:"stand"`
+	// As is the name it has there, a key of needs: its services are
+	// <service>.<As>.
+	As string `json:"as"`
+}
+
+// NeedsNetwork returns the network that the stand id shares with the stands
+// it needs.
+func NeedsNetwork(id string) string {
+	return id + "_needs"
 }
 
 // IDPrefix starts the ID of every stand.
@@ -168,17 +186,18 @@ const startedFile = "started.json"
 
 // started is how stend up started a stand.
 type started struct {
-	Source     string `json:"source,omitempty"`
-	FixedPorts bool   `json:"fixed_ports,omitempty"`
-	Cover      bool   `json:"cover,omitempty"`
+	Source     string    `json:"source,omitempty"`
+	FixedPorts bool      `json:"fixed_ports,omitempty"`
+	Cover      bool      `json:"cover,omitempty"`
+	NeededBy   *NeededBy `json:"needed_by,omitempty"`
 }
 
-// SaveStarted writes Source, FixedPorts and Cover of e into its state
-// directory: stend up starts the stand with them, which may come from its
-// flags, and the commands after it read them back with LoadStarted.
+// SaveStarted writes Source, FixedPorts, Cover and NeededBy of e into its
+// state directory: stend up starts the stand with them, which may come from
+// its flags, and the commands after it read them back with LoadStarted.
 func (e *Env) SaveStarted() error {
 	data, err := json.Marshal(started{Source: e.Source,
-		FixedPorts: e.FixedPorts, Cover: e.Cover})
+		FixedPorts: e.FixedPorts, Cover: e.Cover, NeededBy: e.NeededBy})
 	if err != nil {
 		return err
 	}
@@ -189,8 +208,9 @@ func (e *Env) SaveStarted() error {
 		append(data, '\n'), 0o644)
 }
 
-// LoadStarted sets Source, FixedPorts and Cover of e as the last stend up
-// of the stand saved them; ok is false when none did, and e is as it was.
+// LoadStarted sets Source, FixedPorts, Cover and NeededBy of e as the last
+// stend up of the stand saved them; ok is false when none did, and e is as it
+// was.
 func (e *Env) LoadStarted() (ok bool, err error) {
 	path := filepath.Join(e.StateDir(), startedFile)
 	data, err := os.ReadFile(path)
@@ -205,6 +225,7 @@ func (e *Env) LoadStarted() (ok bool, err error) {
 		return false, fmt.Errorf("%s: %w", path, err)
 	}
 	e.Source, e.FixedPorts, e.Cover = st.Source, st.FixedPorts, st.Cover
+	e.NeededBy = st.NeededBy
 	return true, nil
 }
 

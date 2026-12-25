@@ -130,6 +130,7 @@
 //	    CENTRIFUGO_TOKEN_SECRET: ${CENTRIFUGO_SECRET}
 //	    CENTRIFUGO_SUBSCRIPTION_SECRET: ${CENTRIFUGO_SECRET}
 //	  consumers: [{ name: orders, exchange: orders, queue: stend.orders }]
+//	needs: { billing: ../billing }   # other projects whose stands it uses, see Needs
 //	vars: { host: "app:8080", stend_host: "localhost:8081" }   # hurl variables
 //	reset:
 //	  remigrate:                     # the remigrate reset of suite.conf
@@ -315,7 +316,8 @@
 // knows them by their directories in .stend/state/envs/ of the project, not by
 // the names Docker has, and leaves a copy that another checkout started alone,
 // with a warning. --name default--2 removes that copy alone. Other copies, as
-// those of stend up --name, need a stend down --name of their own.
+// those of stend up --name, need a stend down --name of their own. The stands a
+// removed one needs go with it (see Needs).
 //
 // stend down -v removes the volumes and the state of a stand too. The latest report
 // of the default stand stays. stend prune removes the stands of this machine
@@ -329,6 +331,48 @@
 //	docker image ls --filter label=com.docker.compose.project=stend-<project>
 //
 // and those of a copy N by stend-<project>_<N>.
+//
+// # Needs
+//
+// An application whose neighbours are services with stands of their own can use
+// those stands instead of stubs. needs names their project directories, each
+// with a .stend/stend.yaml:
+//
+//	needs:
+//	  billing: ../billing
+//	  mail: ../mail
+//
+// stend up and stend test then bring up a copy of each needed stand first,
+// named after the stand that needs it, stend-billing_orders-api, beside
+// the stand of the project itself and with data of its own. In the stand and in
+// its compose files every service of a needed stand is <service>.<name>, on
+// the port it has there: http://app.billing:8080, and the sidecar as
+// stend.billing:8081. Name them in environment of the application, in the
+// mocks and in vars. A needed stand does not see the names of the stand that
+// needs it, and app or postgres is always the service of the own stand.
+//
+// A needed stand is that of its project: its manifest, local.yaml, compose
+// files and env_files apply, and its sources come from there or from
+// config.yaml. --source, --fixed-ports, --no-cover and coverage are about the
+// stand of the project alone. A project it needs in turn comes up too; a circle
+// is an error, as is the same directory twice.
+//
+// stend ps, up and test print the addresses of the needed stands, stend down
+// removes them, with -v their volumes too. stend suite, stend run and stend
+// test --no-build stop when one does not run: stend up starts it. The other
+// commands take a needed stand by its project and name:
+//
+//	stend -C ../billing logs --name orders-api app
+//
+// The resets of suite.conf touch the stand of the project alone; what the tests
+// need in a neighbour they create through its API, or the application does at
+// its start. stend test --parallel gives each copy needed stands of its own, so
+// all of them count towards the limit of eight stands: a project with one need
+// runs on four copies at most.
+//
+// The stands meet on a Docker network, stend-<project>_needs, that holds the
+// services of all of them under these names. It goes with the last stand on
+// it. A service with network_mode is not on it.
 //
 // # Copies
 //

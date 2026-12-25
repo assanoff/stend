@@ -33,9 +33,9 @@ type upCommand struct {
 	FixedPorts bool   `long:"fixed-ports" description:"publish the ports as the compose files write them, not on ephemeral ports of 127.0.0.1"`
 	NoCover    bool   `long:"no-cover" description:"build and run the application without coverage"`
 
-	// built skips build.run: the run has just built the sources for another
-	// copy of the stand. compose build still gives this copy its images,
-	// out of the build cache.
+	// built skips build.run: the run has just built the sources, also those of
+	// the stands it needs, for another copy of the stand. compose build still
+	// gives this copy its images, out of the build cache.
 	built bool
 }
 
@@ -81,10 +81,11 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 		return err
 	}
 	printStand(s.stdout, env.ID()+" is up", env.Manifest, services)
-	return nil
+	return s.printNeeds(ctx, env)
 }
 
-// start builds and starts the stand, waits for its health and returns it.
+// start builds and starts the stand, after those it needs, waits for its
+// health and returns it.
 func (c *upCommand) start(ctx context.Context,
 	s *stands) (*environ.Env, error) {
 	if err := environ.CheckName(c.Name); err != nil {
@@ -103,21 +104,48 @@ func (c *upCommand) start(ctx context.Context,
 	if env.Source != "" {
 		fmt.Fprintf(s.stderr, "[INFO] sources: %s\n", env.Source)
 	}
-	if err := writeStateIgnore(m); err != nil {
+	// a stand that another needs stays that one's when it is started by hand
+	last := *env
+	if ok, err := last.LoadStarted(); ok && err == nil {
+		env.NeededBy = last.NeededBy
+	}
+	needed, err := s.needsToStart(env)
+	if err != nil {
 		return nil, err
 	}
-	if !c.built {
-		if err := s.build(ctx, env); err != nil {
-			return nil, err
+	// before the stands it needs: stend down finds them by this one
+	if err := c.prepare(ctx, s, env); err != nil {
+		return nil, err
+	}
+	for _, n := range needed {
+		fmt.Fprintf(s.stderr, "[INFO] %s needs %s: starting %s\n",
+			n.NeededBy.Stand, n.NeededBy.As, n.ID())
+		if err := c.prepare(ctx, s, n); err != nil {
+			return nil, fmt.Errorf("%s: %w", n.ID(), err)
 		}
-	}
-	if err := env.SaveStarted(); err != nil {
-		return nil, err
+		if err := s.driver.Provision(ctx, n); err != nil {
+			return nil, fmt.Errorf("%s: %w", n.ID(), err)
+		}
 	}
 	if err := s.driver.Provision(ctx, env); err != nil {
 		return nil, err
 	}
 	return env, nil
+}
+
+// prepare builds the sources of the stand env, unless they are built, and
+// records how it is started.
+func (c *upCommand) prepare(ctx context.Context, s *stands,
+	env *environ.Env) error {
+	if err := writeStateIgnore(env.Manifest); err != nil {
+		return err
+	}
+	if !c.built {
+		if err := s.build(ctx, env); err != nil {
+			return err
+		}
+	}
+	return env.SaveStarted()
 }
 
 // run removes the stand, then the copies that stend test --parallel added
@@ -170,6 +198,10 @@ func (c *downCommand) removeCopies(ctx context.Context, s *stands,
 			// compose files no longer work
 			services, err := s.driver.Services(ctx, sc)
 			if err == nil && len(services) == 0 {
+				// those it needs may be up: a copy that did not start
+				if err := c.removeNeeds(ctx, s, sc); err != nil {
+					errs = append(errs, err)
+				}
 				continue
 			}
 		}
@@ -184,9 +216,18 @@ func (c *downCommand) removeCopies(ctx context.Context, s *stands,
 	return errors.Join(errs...)
 }
 
-// remove stops and removes the stand env; with -v also its volumes and its
-// state directory. Its hold ends (see stands.release).
+// remove removes the stand env and then the stands it needs.
 func (c *downCommand) remove(ctx context.Context, s *stands,
+	env *environ.Env) error {
+	if err := c.removeOne(ctx, s, env); err != nil {
+		return err
+	}
+	return c.removeNeeds(ctx, s, env)
+}
+
+// removeOne stops and removes the stand env; with -v also its volumes and its
+// state directory. Its hold ends (see stands.release).
+func (c *downCommand) removeOne(ctx context.Context, s *stands,
 	env *environ.Env) error {
 	if err := s.driver.Destroy(ctx, env, c.Volumes); err != nil {
 		return err
@@ -307,6 +348,12 @@ func (s *stands) ps(ctx context.Context, m *manifest.Manifest,
 		}
 		printStand(s.stdout, head, m, services)
 		n++
+		// in a workspace each is listed with its own project
+		if dir == "" {
+			if err := s.printNeeds(ctx, env); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	return n, errors.Join(errs...)
 }

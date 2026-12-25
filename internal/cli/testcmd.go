@@ -49,6 +49,9 @@ func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := s.checkStands(t.env, n); err != nil {
+		return err
+	}
 	if err := c.findSource(s, t); err != nil {
 		return err
 	}
@@ -142,7 +145,7 @@ func (c *testCommand) bringUp(ctx context.Context, s *stands,
 	if err != nil {
 		return nil, false, err
 	}
-	if c.asItRuns(s, env, services) {
+	if c.asItRuns(ctx, s, env, services) {
 		return env, false, nil
 	}
 	cmd := &upCommand{Name: c.Name, Source: c.Source}
@@ -159,10 +162,10 @@ func (c *testCommand) bringUp(ctx context.Context, s *stands,
 }
 
 // asItRuns tells whether --no-build leaves the stand env, which has
-// services, as it is, and says so.
-func (c *testCommand) asItRuns(s *stands, env *environ.Env,
-	services []environ.Service) bool {
-	if !c.NoBuild || !running(env, services) {
+// services, and those it needs as they are, and says so.
+func (c *testCommand) asItRuns(ctx context.Context, s *stands,
+	env *environ.Env, services []environ.Service) bool {
+	if !c.NoBuild || !running(env, services) || s.needsRun(ctx, env) != nil {
 		return false
 	}
 	fmt.Fprintf(s.stderr, "[INFO] --no-build: testing %s as it runs, "+
@@ -199,6 +202,9 @@ func (c *testCommand) where(ctx context.Context, s *stands,
 		fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
 	} else {
 		printStand(s.stdout, env.ID()+" stays up", env.Manifest, services)
+		if err := s.printNeeds(ctx, env); err != nil {
+			fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
+		}
 	}
 	fmt.Fprintf(s.stdout, "Remove it with: %s\n", downHint(env))
 }
