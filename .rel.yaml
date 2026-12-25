@@ -1,0 +1,16 @@
+# What rel (github.com/assanoff/cmd/rel) does before it tags a release of
+# stend: the checks of .github/workflows/ci.yml. make generate-templ comes
+# first: a tree that is clean before it must be clean after, so templ code
+# that is out of date stops the release.
+verify:
+  - make generate-templ
+  - go vet ./...
+  - go test -race ./...
+  - make lint
+# stend has no public packages: the commits name the step.
+suggest: [commits]
+message: "stend {version}"
+released:
+  - the release workflow publishes ghcr.io/assanoff/stend:{number}
+  - https://github.com/assanoff/stend/actions/workflows/release.yml
+  - go install github.com/assanoff/stend/cmd/stend@{version}

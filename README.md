@@ -119,7 +119,8 @@ go test ./internal/core ./internal/cli ./internal/ui/shell \
 `docker-compose.yml` starts PostgreSQL, RabbitMQ and Centrifugo for a `stend serve` of its own;
 copy each `*.env.example` to its `.env` name next to it.
 
-Releases are tags; see `scripts/release.sh` and `make release-auto`.
+Releases are tags, cut by [rel](https://github.com/assanoff/cmd/tree/master/rel): `rel suggest`, `rel auto`
+(`.rel.yaml` holds what it verifies first).
 
 ## License
 
