@@ -439,6 +439,41 @@ func TestCheck_Problems(t *testing.T) {
 	}
 }
 
+// TestCheck_Source: --source names the sources of a project whose manifest
+// has only a git URL and no directory on this machine, relative to the
+// working directory, and the compose files get them.
+func TestCheck_Source(t *testing.T) {
+	files := checkFiles(map[string]string{
+		".stend/stend.yaml": strings.Replace(checkYAML, "source: src",
+			"source: { git: https://git.example.org/shop/orders-api.git }", 1),
+	})
+	s, _, out := checkStands(t, files, &fakeDocker{})
+	if err := (&checkCommand{}).run(t.Context(), s); err == nil {
+		t.Fatalf("without --source: no error in\n%s", out)
+	}
+
+	f := &fakeDocker{}
+	s, root, out := checkStands(t, files, f)
+	t.Chdir(root)
+	if err := (&checkCommand{Source: "src"}).run(t.Context(), s); err != nil {
+		t.Fatalf("err = %v in\n%s", err, out)
+	}
+	src := filepath.Join(root, "src")
+	if want := "sources   ok    " + src + "\n"; !strings.Contains(
+		out.String(), want) {
+		t.Errorf("output:\n%s\nwant a line %s", out, want)
+	}
+	config := f.cmds[slices.Index(f.calls, "compose config")]
+	if want := "STEND_SOURCE=" + src; !slices.Contains(config.Env, want) {
+		t.Errorf("compose config runs without %s", want)
+	}
+
+	s, _, _ = checkStands(t, files, &fakeDocker{})
+	if err := (&checkCommand{Source: "gone"}).run(t.Context(), s); err == nil {
+		t.Error("--source of a directory that is not there: no error")
+	}
+}
+
 func TestCheck_NoManifest(t *testing.T) {
 	for _, files := range []map[string]string{
 		{"docker-compose.yml": "services: {}\n"},

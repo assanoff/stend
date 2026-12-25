@@ -186,7 +186,7 @@
 // The sources are the directory of the application: build.run runs there, and
 // the compose files get it as STEND_SOURCE. The first that applies:
 //
-//  1. --source DIR of stend up and stend test;
+//  1. --source DIR of stend up, stend test and stend check;
 //  2. source in .stend/local.yaml;
 //  3. sources.<project> in ~/.stend/config.yaml;
 //  4. a path in stend.yaml or workspace.yaml;
@@ -671,7 +671,7 @@
 //
 //	init [--dir D] [--source DIR|URL] [--app SERVICE] [--workspace]
 //	                               write .stend/ of a project, see Init
-//	check                          every problem of the manifest, Docker and
+//	check [--source DIR]           every problem of the manifest, Docker and
 //	                               compose, the sources and the services
 //	config                         the values of the manifest with their files
 //	up [--name N] [--source DIR] [--fixed-ports] [--no-cover]
@@ -680,7 +680,10 @@
 //	                               -v also their volumes and state
 //	ps                             the stands with their addresses; in a workspace
 //	                               root, those of all its projects
-//	logs [-f] [-n N] [SERVICE]     the log of the stand or of one service
+//	logs [-f] [-n N] [--grep PATTERN] [SERVICE]
+//	                               the log of the stand or of one service; with
+//	                               --grep only the lines that match a regular
+//	                               expression (RE2), as '"level":"error"'
 //	exec SERVICE -- CMD [ARG...]   run a command in a service, exit with its code
 //	restart [SERVICE]              restart the application or one service, wait
 //	                               until it is ready, print the addresses
@@ -799,7 +802,10 @@
 //	stend coverage open
 //
 // The report is an index of files with their percentages, plus the
-// coverage-go.html of Go.
+// coverage-go.html of Go. It has the packages built into the application: one
+// in the sources that cannot be built, for a module this machine lacks, does
+// not matter. A package of the application that the sources no longer have is
+// left out with a warning.
 //
 // # History
 //

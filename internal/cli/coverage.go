@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
@@ -38,7 +39,7 @@ func (c *coverageReportCmd) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	return writeCoverage(t.stdout, coverage.Build, o)
+	return writeCoverage(t.stdout, t.stderr, coverage.Build, o)
 }
 
 // options returns the options of the report of the target t: those of the
@@ -70,13 +71,19 @@ func (c *coverageReportCmd) options(t *target) (coverage.Options, error) {
 }
 
 // writeCoverage builds the coverage report with o by build, and prints its
-// summary and its link to w.
-func writeCoverage(w io.Writer,
+// summary and its link to w; a warning about the packages it leaves out goes
+// to stderr.
+func writeCoverage(w, stderr io.Writer,
 	build func(coverage.Options) (coverage.Summary, error),
 	o coverage.Options) error {
 	sum, err := build(o)
 	if err != nil {
 		return err
+	}
+	if len(sum.LeftOut) > 0 {
+		fmt.Fprintf(stderr, "[WARN] coverage: left out of the report, not "+
+			"among the packages of %s: %s\n", o.SrcDir,
+			strings.Join(sum.LeftOut, ", "))
 	}
 	abs, _ := filepath.Abs(sum.IndexPath)
 	fmt.Fprintf(w, "COVERAGE: %.1f%% of statements (%d/%d) in %d files\n",

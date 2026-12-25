@@ -261,6 +261,12 @@ func (p *project) commands(t *testing.T) {
 	if !strings.Contains(logs, "orders-api listens on :8080") {
 		t.Errorf("stend logs -n 20 app:\n%s", logs)
 	}
+	logs = p.Must(t, "logs", "--grep", `listens on :\d+$`, "app").Stdout
+	if strings.Count(logs, "\n") != strings.Count(logs, " listens on :") ||
+		!strings.Contains(logs, "orders-api listens on :8080\n") {
+		t.Errorf("stend logs --grep app: want only the lines that match\n%s",
+			logs)
+	}
 
 	p.Up(t, "")
 	_, app := p.addrs(t, p.ID(""))

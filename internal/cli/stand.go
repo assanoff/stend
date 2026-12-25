@@ -386,7 +386,7 @@ func (s *manifestStand) writeCoverage(ctx context.Context) (bool, error) {
 	if err := s.driver.Start(ctx, env, app); err != nil {
 		return false, err
 	}
-	err = writeCoverage(s.stdout, s.buildCoverage, coverage.Options{
+	err = writeCoverage(s.stdout, s.stderr, s.buildCoverage, coverage.Options{
 		DataDir: env.CoverDir(),
 		SrcDir:  env.Source,
 		OutDir:  env.CoverReportDir(),

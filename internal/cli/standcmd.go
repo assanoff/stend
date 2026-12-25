@@ -8,9 +8,11 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"golang.org/x/term"
@@ -25,7 +27,10 @@ type logsCommand struct {
 	Name   string `long:"name" value-name:"NAME" description:"the log of the copy of the stand named NAME"`
 	Follow bool   `short:"f" long:"follow" description:"keep printing new lines until Ctrl-C"`
 	Tail   int    `short:"n" long:"tail" value-name:"N" description:"only the last N lines of each container; 0 prints all of them"`
-	Args   struct {
+	// Grep keeps its quotes: go-flags would take "level":"error" for a
+	// quoted string.
+	Grep string `long:"grep" unquote:"false" value-name:"PATTERN" description:"only the lines that match PATTERN, a regular expression (RE2), of those --tail leaves; default: every line"`
+	Args struct {
 		Service string `positional-arg-name:"SERVICE" description:"the service; default: all of them"`
 	} `positional-args:"yes"`
 }
@@ -91,11 +96,15 @@ func noMore(cmd string, args []string) error {
 }
 
 // run prints the log of the stand, of one service or of all; with --follow
-// until Ctrl-C.
+// until Ctrl-C, with --grep only the lines that match.
 func (c *logsCommand) run(ctx context.Context, s *stands) error {
 	if c.Tail < 0 {
 		return fmt.Errorf("--tail %d: want a number of lines, or 0 for all "+
 			"of them", c.Tail)
+	}
+	re, err := regexp.Compile(c.Grep)
+	if err != nil {
+		return fmt.Errorf("--grep %q: %w", c.Grep, err)
 	}
 	env, err := s.find(c.Name)
 	if err != nil {
@@ -105,7 +114,12 @@ func (c *logsCommand) run(ctx context.Context, s *stands) error {
 		return err
 	}
 	opts := environ.LogsOptions{Follow: c.Follow, Tail: c.Tail}
-	return s.driver.Logs(ctx, env, c.Args.Service, s.stdout, opts)
+	if c.Grep == "" {
+		return s.driver.Logs(ctx, env, c.Args.Service, s.stdout, opts)
+	}
+	f := &lineFilter{w: s.stdout, re: re}
+	err = s.driver.Logs(ctx, env, c.Args.Service, f, opts)
+	return errors.Join(err, f.Close())
 }
 
 // run runs the command in the service; a command that exits with a code

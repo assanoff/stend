@@ -1560,16 +1560,17 @@ func TestCoverageReportOptions(t *testing.T) {
 }
 
 func TestWriteCoverage(t *testing.T) {
-	var out bytes.Buffer
-	o := coverage.Options{OutDir: "/r/coverage"}
+	var out, stderr bytes.Buffer
+	o := coverage.Options{SrcDir: "/src", OutDir: "/r/coverage"}
 	build := func(got coverage.Options) (coverage.Summary, error) {
 		if got != o {
 			t.Errorf("options %+v, want %+v", got, o)
 		}
 		return coverage.Summary{Statements: 3, Covered: 2, Files: 2,
-			IndexPath: "/r/coverage/index.html"}, nil
+			IndexPath: "/r/coverage/index.html",
+			LeftOut:   []string{"m/a", "m/b"}}, nil
 	}
-	if err := writeCoverage(&out, build, o); err != nil {
+	if err := writeCoverage(&out, &stderr, build, o); err != nil {
 		t.Fatal(err)
 	}
 	want := "COVERAGE: 66.7% of statements (2/3) in 2 files\n" +
@@ -1577,11 +1578,16 @@ func TestWriteCoverage(t *testing.T) {
 	if out.String() != want {
 		t.Errorf("output %q, want %q", out.String(), want)
 	}
+	warning := "[WARN] coverage: left out of the report, not among the " +
+		"packages of /src: m/a, m/b\n"
+	if stderr.String() != warning {
+		t.Errorf("stderr %q, want %q", stderr.String(), warning)
+	}
 	boom := errors.New("boom")
 	failing := func(coverage.Options) (coverage.Summary, error) {
 		return coverage.Summary{}, boom
 	}
-	if err := writeCoverage(&out, failing, o); !errors.Is(err, boom) {
+	if err := writeCoverage(&out, &stderr, failing, o); !errors.Is(err, boom) {
 		t.Errorf("err = %v, want boom", err)
 	}
 }

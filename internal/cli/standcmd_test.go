@@ -66,6 +66,18 @@ func TestLogs(t *testing.T) {
 				"Logs stend-orders-api_b postgres follow tail=5"},
 			out: "postgres-1  | ready\n",
 		},
+		{
+			name: "lines that match",
+			cmd:  logsCommand{Grep: `^app-\d+ .*ready$`, Follow: true},
+			calls: []string{"Services stend-orders-api",
+				"Logs stend-orders-api follow"},
+			out: "app-1  | ready\n",
+		},
+		{
+			name:  "no line matches",
+			cmd:   logsCommand{Grep: `"level":"error"`},
+			calls: []string{"Services stend-orders-api", "Logs stend-orders-api"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -97,6 +109,8 @@ func TestLogs_Errors(t *testing.T) {
 	}{
 		{name: "negative tail", cmd: logsCommand{Tail: -1},
 			want: "--tail -1: want a number of lines"},
+		{name: "bad pattern", cmd: logsCommand{Grep: "a("},
+			want: `--grep "a(": error parsing regexp: missing closing )`},
 		{name: "bad name", cmd: logsCommand{Name: "B"}, want: `--name "B"`},
 		{
 			name:  "not up",
@@ -111,6 +125,13 @@ func TestLogs_Errors(t *testing.T) {
 		},
 		{
 			name: "logs fail", services: upServices,
+			errs:  map[string]error{"Logs": boom},
+			want:  "boom",
+			calls: []string{"Services stend-orders-api", "Logs stend-orders-api"},
+		},
+		{
+			name: "logs fail with a pattern", services: upServices,
+			cmd:   logsCommand{Grep: "ready"},
 			errs:  map[string]error{"Logs": boom},
 			want:  "boom",
 			calls: []string{"Services stend-orders-api", "Logs stend-orders-api"},
@@ -705,7 +726,7 @@ func parseArgs(t *testing.T, args ...string) (flags.Commander, []string,
 }
 
 // TestStandCommands_Parse parses the command lines of logs, exec,
-// restart, remigrate and open as stend does.
+// check, restart, remigrate and open as stend does.
 func TestStandCommands_Parse(t *testing.T) {
 	t.Setenv("STEND_URL", "")
 	logs := &logsCommand{Follow: true, Tail: 5}
@@ -735,6 +756,12 @@ func TestStandCommands_Parse(t *testing.T) {
 			want: &logsCommand{}},
 		{name: "logs with two services", args: []string{"logs", "app", "db"},
 			want: logsApp, rest: []string{"db"}},
+		{name: "logs with a pattern",
+			args: []string{"logs", "--grep", `"level":"error"`},
+			want: &logsCommand{Grep: `"level":"error"`}},
+		{name: "check of other sources",
+			args: []string{"check", "--source", "../src"},
+			want: &checkCommand{Source: "../src"}},
 		{name: "restart", args: []string{"restart"}, want: restartCmd("", "")},
 		{name: "restart of a service",
 			args: []string{"restart", "--name", "b", "postgres"},

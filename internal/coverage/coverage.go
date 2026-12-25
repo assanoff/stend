@@ -15,11 +15,16 @@ package coverage
 
 import (
 	"bufio"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +45,10 @@ type Summary struct {
 	Files      int
 	IndexPath  string
 	Profile    string
+	// LeftOut are the packages of the module, sorted, that the profile has
+	// and the sources do not, as after a change of the sources since the
+	// build: their files are not in the report.
+	LeftOut []string
 }
 
 // Percent returns the share of covered statements.
@@ -109,16 +118,21 @@ func Build(o Options) (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	dirs, err := packageDirs(o.SrcDir)
+	pkgs, err := listPackages(o.SrcDir)
 	if err != nil {
 		return Summary{}, err
 	}
 
 	list := make([]*fileCov, 0, len(files))
+	leftOut := map[string]bool{}
 	for _, f := range files {
-		dir, ok := dirs[f.importPath]
+		dir, ok := pkgs.dirs[f.importPath]
 		if !ok {
-			continue // a package outside the module: keep it out of the report
+			// a package of another module is not for the report
+			if pkgs.inModule(f.importPath) {
+				leftOut[f.importPath] = true
+			}
+			continue
 		}
 		rel, err := filepath.Rel(o.SrcDir, filepath.Join(dir, filepath.Base(f.relPath)))
 		if err != nil {
@@ -130,7 +144,8 @@ func Build(o Options) (Summary, error) {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].relPath < list[j].relPath })
 
-	sum := Summary{Files: len(list), IndexPath: filepath.Join(o.OutDir, "index.html"), Profile: profile}
+	sum := Summary{Files: len(list), IndexPath: filepath.Join(o.OutDir, "index.html"), Profile: profile,
+		LeftOut: slices.Sorted(maps.Keys(leftOut))}
 	for _, f := range list {
 		sum.Statements += f.stmts
 		sum.Covered += f.covered
@@ -224,20 +239,64 @@ func parseProfile(path string) (map[string]*fileCov, error) {
 	return out, sc.Err()
 }
 
-// packageDirs returns the import path → directory on disk mapping.
-func packageDirs(srcDir string) (map[string]string, error) {
-	out, err := output(srcDir, "go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "./...")
+// packages are the packages of the sources.
+type packages struct {
+	dirs    map[string]string // import path → directory on disk
+	modules map[string]bool   // the paths of their modules
+}
+
+// inModule tells whether the import path is one of the modules of p.
+func (p *packages) inModule(importPath string) bool {
+	for m := range p.modules {
+		if importPath == m || strings.HasPrefix(importPath, m+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// listPackages lists the packages of srcDir. It needs only their
+// directories, so go list does not resolve their imports (-find), and a
+// package that cannot be built, for a module that is not on this machine or
+// an error in its files, does not cost the report the others (-e).
+func listPackages(srcDir string) (*packages, error) {
+	out, err := output(srcDir, "go", "list", "-e", "-find",
+		"-json=ImportPath,Dir,Module,Error", "./...")
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}
-	dirs := map[string]string{}
-	for line := range strings.SplitSeq(out, "\n") {
-		parts := strings.SplitN(strings.TrimSpace(line), "\t", 2)
-		if len(parts) == 2 {
-			dirs[parts[0]] = parts[1]
+	pkgs := &packages{dirs: map[string]string{}, modules: map[string]bool{}}
+	var failed error
+	dec := json.NewDecoder(strings.NewReader(out))
+	for {
+		var p struct {
+			ImportPath, Dir string
+			Module          *struct{ Path string }
+			Error           *struct{ Err string }
+		}
+		err := dec.Decode(&p)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the output of go list: %w", err)
+		}
+		if p.Dir == "" {
+			if p.Error != nil && failed == nil {
+				failed = errors.New(p.Error.Err)
+			}
+			continue
+		}
+		pkgs.dirs[p.ImportPath] = p.Dir
+		if p.Module != nil {
+			pkgs.modules[p.Module.Path] = true
 		}
 	}
-	return dirs, nil
+	// with -e a directory that is no module is a package with an error
+	if len(pkgs.dirs) == 0 && failed != nil {
+		return nil, fmt.Errorf("go list: %w", failed)
+	}
+	return pkgs, nil
 }
 
 // lineState is a line's state for highlighting.

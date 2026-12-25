@@ -22,7 +22,9 @@ import (
 )
 
 // checkCommand is `stend check`.
-type checkCommand struct{}
+type checkCommand struct {
+	Source string `long:"source" value-name:"DIR" description:"directory of the application's sources, over the manifest and ~/.stend/config.yaml"`
+}
 
 // configCommand is `stend config`.
 type configCommand struct{}
@@ -63,7 +65,7 @@ func (c *checkCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	k := &checker{s: s, paths: paths}
+	k := &checker{s: s, paths: paths, sourceFlag: c.Source}
 	var checks []check
 	checks = append(checks, k.manifest())
 	checks = append(checks, k.docker(ctx))
@@ -84,6 +86,8 @@ func (c *checkCommand) run(ctx context.Context, s *stands) error {
 type checker struct {
 	s     *stands
 	paths manifest.Paths
+	// sourceFlag is --source, "" without it.
+	sourceFlag string
 
 	m    *manifest.Manifest // nil when the manifest has problems
 	vars *manifest.Env
@@ -160,7 +164,7 @@ func (k *checker) sources() check {
 		r.skipped = needsManifest
 		return r
 	}
-	dir, err := k.s.Source(k.m, k.vars, "")
+	dir, err := k.s.Source(k.m, k.vars, k.sourceFlag)
 	switch {
 	case err != nil:
 		r.problems = problems(err)
