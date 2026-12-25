@@ -135,6 +135,7 @@
 //	    - { service: app, run: orders-api migrate reset }
 //	coverage: { packages: ./..., dir: /covdata }   # optional, see Coverage
 //	report: .stend/state/report      # the latest report, a directory of its own; the default
+//	parallel: 4                      # copies of the stand stend test uses, 1 to 8; default 1
 //
 // project, app.service and app.port are required. stend check lists every
 // problem of the manifest. stend config prints every value with the file and
@@ -307,7 +308,7 @@
 // coverage take --name too.
 //
 // Bring copies of one checkout up one after the other: the build.run of each
-// writes into the same sources. Their suites can then run at the same time,
+// writes into the same sources (stend test --parallel does so itself). Their suites can then run at the same time,
 // each with its own database and mock history. A network with a fixed ipam
 // subnet cannot have two copies: Docker refuses the overlapping pool. A
 // directory of this machine that a service other than the application mounts
@@ -444,7 +445,7 @@
 //
 // # Test
 //
-//	stend test [DIR] [--name N] [--report] [-v] [--no-build]
+//	stend test [DIR] [--name N] [--report] [-v] [--no-build] [--parallel N]
 //
 // stend test is the local loop of a project: stend up, then stend suite, with
 // the same output, run of the history and exit code as stend suite. DIR means
@@ -467,6 +468,30 @@
 // The HTML report and the coverage report, which restarts the application (see
 // Coverage), are made only with --report. At the end stend test prints the
 // addresses of the stand, which stays up, and the stend down that removes it.
+//
+// --parallel N, or parallel: N in the manifest, which the flag overrides,
+// spreads the suites over N copies of the stand, 8 at most, each with the
+// memory of a stand. Without either there is one stand and no copies. The
+// stand of the run is the first copy; the others are the named copies
+// default--2, default--3 and so on, or b--2 with --name b (see Copies). A free
+// copy takes the next suite in the order of stend suite, and runs it whole,
+// with its resets and matrix; there are never more copies than suites. A
+// suite that needs what another suite left behind does not fit such a run.
+//
+// build.run runs once: the first copy starts as above, then the others start
+// together, with its sources and coverage and with ephemeral ports. compose
+// build runs for each of them and takes the images from its cache. With
+// --no-build the copies that run stay as they are, and one that does not is
+// still built. Suites start when every copy is up.
+//
+// A parallel run is one run of the history, on the first stand, and ends with
+// one SUITE line and the exit code of the whole run. Every line of a copy
+// starts with its name, [default--2]. The Hurl page of a copy shows the files
+// that copy ran. An error that is not a failed file, as of a reset or of a
+// copy that does not come up, and Ctrl-C stop all copies. The copies stay up
+// and warm for the next run; stend test prints the stend down of each. The
+// reports are not built for a parallel run: --report with more than one copy
+// is an error, and --parallel 1 overrides the manifest.
 //
 // # Suites
 //

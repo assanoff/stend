@@ -156,17 +156,52 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
 	// only gets a warning), under the id of the run in the history. A run that
 	// returns early, on an error, ends aborted.
 	rep := newReporter(base, t.root, rec, t.stderr)
-	var files []string
-	total := 0
-	for _, s := range col.Suites {
-		variants, _ := hurl.ExpandMatrix(s.Matrix)
-		files = append(files, s.Files...)
-		total += len(s.Files) * max(1, len(variants))
-	}
+	files, total := fileRuns(col.Suites)
+	rec.start(total)
 	rep.start(files, total)
 	finished := false
 	defer func() { rep.end(!finished) }()
 
+	passed, failed, err := c.runSuites(ctx, t, st, rep,
+		suiteQueue(col.Suites))
+	if err != nil {
+		return err
+	}
+	finished = true
+	if c.Report {
+		printReportLink(t.stdout, t.report)
+	}
+	return printTotals(t.stdout, passed, failed)
+}
+
+// fileRuns returns the files of suites and the number of their runs: files ×
+// matrix variants.
+func fileRuns(suites []hurl.Suite) (files []string, total int) {
+	for _, s := range suites {
+		variants, _ := hurl.ExpandMatrix(s.Matrix)
+		files = append(files, s.Files...)
+		total += len(s.Files) * max(1, len(variants))
+	}
+	return files, total
+}
+
+// suiteQueue returns a closed channel that holds suites in their order: every
+// receive takes the next one, whoever asks.
+func suiteQueue(suites []hurl.Suite) <-chan hurl.Suite {
+	queue := make(chan hurl.Suite, len(suites))
+	for _, s := range suites {
+		queue <- s
+	}
+	close(queue)
+	return queue
+}
+
+// runSuites runs the suites it takes from queue on the stand st, each whole
+// and in order, until the queue is empty; rep reports them. It returns how
+// many file runs passed and failed; the error is for a run that stopped.
+func (c *suiteCommand) runSuites(ctx context.Context, t *target,
+	st testedStand, rep *reporter,
+	queue <-chan hurl.Suite) (passed, failed int, err error) {
 	opts := hurl.Options{Mode: hurl.ModeTest}
 	if c.Verbose {
 		opts.Mode = hurl.ModeVerbose
@@ -175,7 +210,6 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
 		opts.Mode = hurl.ModeReport
 	}
 
-	var passed, failed int
 	// runFiles runs the suite files with the before and between resets,
 	// injecting the variant's extra variables (extra) as --variable; variant
 	// is the label of the matrix variant, "" without a matrix.
@@ -212,11 +246,11 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
 		return nil
 	}
 
-	for _, s := range col.Suites {
+	for s := range queue {
 		variants, dropped := hurl.ExpandMatrix(s.Matrix)
 		if len(variants) == 0 {
 			if err := runFiles(s, "", nil); err != nil {
-				return err
+				return passed, failed, err
 			}
 			continue
 		}
@@ -244,26 +278,29 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
 			}
 			if len(appEnv) > 0 {
 				if err := st.appEnv(ctx, appEnv); err != nil {
-					return fmt.Errorf("app-env-set %v (%s): %w", appEnv, s.Name, err)
+					return passed, failed, fmt.Errorf("app-env-set %v (%s): %w", appEnv, s.Name, err)
 				}
 				usedAppEnv = true
 			}
 			if err := runFiles(s, v.Label, hurlExtra); err != nil {
-				return err
+				return passed, failed, err
 			}
 		}
 		if usedAppEnv {
 			if err := st.appEnv(ctx, nil); err != nil {
-				return fmt.Errorf("app-env-reset (%s): %w", s.Name, err)
+				return passed, failed, fmt.Errorf("app-env-reset (%s): %w", s.Name, err)
 			}
 		}
 	}
 
-	finished = true
-	if c.Report {
-		printReportLink(t.stdout, t.report)
-	}
-	fmt.Fprintf(t.stdout, "SUITE: passed=%d failed=%d (files=%d)\n", passed, failed, passed+failed)
+	return passed, failed, nil
+}
+
+// printTotals prints the last line of a run that ran all its files to w;
+// failed files are its error.
+func printTotals(w io.Writer, passed, failed int) error {
+	fmt.Fprintf(w, "SUITE: passed=%d failed=%d (files=%d)\n", passed, failed,
+		passed+failed)
 	if failed > 0 {
 		return filesFailed(failed)
 	}

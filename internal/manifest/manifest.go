@@ -26,6 +26,10 @@ const (
 	DefaultCoverDir     = "/covdata"
 )
 
+// MaxParallel bounds the copies of the stand of one run, parallel: with more
+// than eight a machine spends its time on starting them.
+const MaxParallel = 8
+
 // Manifest is the merged content of a project's files. Values are as
 // written: ${VAR} is not expanded yet, and paths are relative to the project
 // directory (see Path).
@@ -45,6 +49,9 @@ type Manifest struct {
 	Reset    Reset             `yaml:"reset"`
 	Coverage *Coverage         `yaml:"coverage"`
 	Report   string            `yaml:"report"`
+	// Parallel is the number of copies of the stand stend test runs the
+	// suites on; nil, when no file sets it, is one.
+	Parallel *int `yaml:"parallel"`
 
 	origins map[string]Origin
 }
@@ -489,6 +496,10 @@ func (m *Manifest) validate() error {
 	}
 	if err := m.checkPort("stend.port", m.Stend.Port); err != nil {
 		errs = append(errs, err)
+	}
+	if p := m.Parallel; p != nil && (*p < 1 || *p > MaxParallel) {
+		errs = append(errs, m.Problem("parallel",
+			"%d: want a number of copies from 1 to %d", *p, MaxParallel))
 	}
 	if m.App.Service != "" && m.Stend.Service == m.App.Service {
 		errs = append(errs, m.Problem("stend.service",

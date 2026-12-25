@@ -327,10 +327,11 @@ func (s *manifestStand) appEnv(ctx context.Context, vars []string) error {
 }
 
 // options runs hurl in the sidecar, with the vars of the manifest before
-// those of opts, the matrix, and the report in the report directory of the
-// stand.
+// those of opts, the matrix, the report in the report directory of the
+// stand and the output of hurl on that of the stand.
 func (s *manifestStand) options(opts hurl.Options) hurl.Options {
 	opts.Remote = s.hurl
+	opts.Stdout, opts.Stderr = s.stdout, s.stderr
 	opts.ReportDir = s.env.ReportDir()
 	opts.ExtraVars = slices.Concat(s.vars, opts.ExtraVars)
 	return opts

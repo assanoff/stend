@@ -40,6 +40,10 @@ var heartbeatEvery = history.HeartbeatEvery
 // it prints nothing while it works, and the first error of the history
 // turns it off with one warning; the run goes on with the same output and
 // exit code. A nil recorder records nothing.
+//
+// start and done may be called by several goroutines, the copies of stend
+// test --parallel: the history takes concurrent writes, and mu guards the
+// state here. finish comes after all of them.
 type recorder struct {
 	store *history.Store
 	id    string
@@ -47,12 +51,12 @@ type recorder struct {
 	// run still ends aborted.
 	ctx  context.Context
 	warn io.Writer
-	// ran tells whether a file of the run ended: the report is this run's.
-	ran bool
 	// stopBeat stops the heartbeat; nil when another process keeps it.
 	stopBeat func()
 
-	mu     sync.Mutex
+	mu sync.Mutex
+	// ran tells whether a file of the run ended: the report is this run's.
+	ran    bool
 	err    error // the first error of the history: the recorder is off
 	warned bool  // the warning of err is printed
 }
@@ -343,7 +347,9 @@ func (r *recorder) done(file, variant string, o hurl.Outcome) {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
 	r.ran = true
+	r.mu.Unlock()
 	r.write(func() error {
 		_, err := r.store.AddResult(r.ctx, r.id, history.Result{
 			File:      file,
@@ -463,8 +469,9 @@ func (r *recorder) warnTo(w io.Writer) {
 }
 
 // warnOnce prints the warning of the error that turned the recorder off,
-// once; nothing while the recorder records. Only the goroutine of the run
-// calls it, so that the warning comes between the lines of the run.
+// once; nothing while the recorder records. Only the goroutines of the run
+// call it, not the heartbeat, so that the warning comes between the lines
+// of the run.
 func (r *recorder) warnOnce() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -46,6 +46,10 @@ type Options struct {
 	// Remote starts hurl elsewhere, as in the sidecar of a stand; nil runs
 	// the hurl of this machine.
 	Remote Remote
+	// Stdout and Stderr get the output of a run with Remote; nil is that of
+	// this process.
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 // Remote runs hurl elsewhere than on this machine: in the sidecar of a stand,
@@ -110,8 +114,8 @@ func SortedHurlFiles(dir string) ([]string, error) {
 // callback (for SSE); onLine == nil → they inherit os.Stdout/os.Stderr
 // (colored CLI output). Returns (passed, err): err is set only when hurl can't
 // be started (no hurl binary); failing tests → (false, nil). With opts.Remote
-// hurl runs there (see runRemote), and its output goes to the terminal: a
-// callback is an error.
+// hurl runs there (see runRemote), and its output goes to opts.Stdout and
+// opts.Stderr: a callback is an error.
 func Run(ctx context.Context, file string, opts Options, onLine func(string)) (bool, error) {
 	if opts.Remote != nil {
 		if onLine != nil {
@@ -229,7 +233,8 @@ func hurlArgs(file string, varFiles []string, report string, opts Options) []str
 var errRemoteLines = errors.New("hurl: a run in a stand writes to the " +
 	"terminal: it takes no callback of lines")
 
-// runRemote runs file with opts.Remote, its output on the terminal. hurl
+// runRemote runs file with opts.Remote, its output on the terminal unless
+// opts.Stdout and opts.Stderr say otherwise. hurl
 // gets the paths of this machine as the remote sees them and writes the
 // report into the remote's directory; in ModeReport the report then comes
 // back to the report directory of Options, so that it is there after every
@@ -244,7 +249,14 @@ func runRemote(ctx context.Context, file string, opts Options) (bool, error) {
 	if colored() {
 		args = append([]string{"--color"}, args...)
 	}
-	code, err := r.Run(ctx, args, os.Stdout, os.Stderr)
+	stdout, stderr := opts.Stdout, opts.Stderr
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	code, err := r.Run(ctx, args, stdout, stderr)
 	switch {
 	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		return false, nil

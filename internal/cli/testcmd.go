@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
 	"github.com/assanoff/stend/internal/stand"
 )
@@ -18,8 +19,9 @@ import (
 // testCommand is `stend test`.
 type testCommand struct {
 	suiteOpts
-	NoBuild bool `long:"no-build" description:"test a stand that is up as it runs, without building it again"`
-	Args    struct {
+	NoBuild  bool `long:"no-build" description:"test a stand that is up as it runs, without building it again"`
+	Parallel *int `long:"parallel" value-name:"N" description:"run the suites on N copies of the stand side by side, 1 to 8; default: parallel of the manifest, else 1"`
+	Args     struct {
 		Dir string `positional-arg-name:"DIR" description:"the project, or a directory below it: the same as -C DIR, and relative to -C; default: here"`
 	} `positional-args:"yes"`
 }
@@ -41,11 +43,23 @@ func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
 	if err != nil {
 		return err
 	}
+	n, err := c.copies(t.env.Manifest)
+	if err != nil {
+		return err
+	}
+	if n > 1 {
+		// one suite, none or an error: the run on one stand below
+		col, err := hurl.Discover(t.root)
+		if err == nil && len(col.Suites) > 1 {
+			return c.parallel(ctx, s, t, col.Suites,
+				min(n, len(col.Suites)))
+		}
+	}
 	rec, err := startRecord(ctx, t)
 	if err != nil {
 		return err
 	}
-	env, err := c.bringUp(ctx, s, t.env)
+	env, _, err := c.bringUp(ctx, s, t.env)
 	if err != nil {
 		rec.finish(err, "", "")
 		return err
@@ -94,27 +108,38 @@ func (c *testCommand) target(s *stands) (*target, error) {
 // now. A stand that is not up starts as stend up starts it; one that is up
 // is built again with what stend up last gave it, env, and compose
 // recreates only what changed. With --no-build a stand whose application
-// and sidecar run is left as it is.
+// and sidecar run is left as it is, and built is false.
 func (c *testCommand) bringUp(ctx context.Context, s *stands,
-	env *environ.Env) (*environ.Env, error) {
+	env *environ.Env) (up *environ.Env, built bool, err error) {
 	services, err := s.driver.Services(ctx, env)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if c.NoBuild && running(env, services) {
-		fmt.Fprintf(s.stderr, "[INFO] --no-build: testing %s as it runs, "+
-			"without building the sources again\n", env.ID())
-		return env, nil
+	if c.asItRuns(s, env, services) {
+		return env, false, nil
 	}
-	up := &upCommand{Name: c.Name}
+	cmd := &upCommand{Name: c.Name}
 	if len(services) > 0 {
 		// a plain stend up would drop the flags the stand was started with
-		up.Source, up.FixedPorts = env.Source, env.FixedPorts
-		up.NoCover = !env.Cover
+		cmd.Source, cmd.FixedPorts = env.Source, env.FixedPorts
+		cmd.NoCover = !env.Cover
 		fmt.Fprintf(s.stderr, "[INFO] %s is up: building it again, compose "+
 			"recreates what changed\n", env.ID())
 	}
-	return up.start(ctx, s)
+	up, err = cmd.start(ctx, s)
+	return up, err == nil, err
+}
+
+// asItRuns tells whether --no-build leaves the stand env, which has
+// services, as it is, and says so.
+func (c *testCommand) asItRuns(s *stands, env *environ.Env,
+	services []environ.Service) bool {
+	if !c.NoBuild || !running(env, services) {
+		return false
+	}
+	fmt.Fprintf(s.stderr, "[INFO] --no-build: testing %s as it runs, "+
+		"without building the sources again\n", env.ID())
+	return true
 }
 
 // running tells whether the sidecar and the application of the stand env

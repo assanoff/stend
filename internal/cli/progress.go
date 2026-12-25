@@ -14,7 +14,8 @@ import (
 
 // reporter posts the progress of a run to the stend (POST /api/hurl/progress),
 // so its Hurl page shows a run made on the host as it goes, and hands the
-// total and the results to the recorder of the run in the history. Best
+// results to the recorder of the run in the history. One goroutine uses it:
+// each copy of a parallel run has its own, over one recorder. Best
 // effort: the run never depends on it. The first post that fails (the stend is
 // down or too old to take the progress) turns the posts off with one warning.
 type reporter struct {
@@ -46,13 +47,12 @@ func newReporter(base, root string, rec *recorder,
 }
 
 // start reports the start of the run over files, total file runs (files ×
-// matrix variants).
+// matrix variants), to the stend.
 func (r *reporter) start(files []string, total int) {
 	rel := make([]string, len(files))
 	for i, f := range files {
 		rel[i] = r.rel(f)
 	}
-	r.rec.start(total)
 	r.send(hurl.Progress{Type: hurl.ProgressStart, Files: rel, Total: total})
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/assanoff/stend/internal/coverage"
@@ -25,8 +26,10 @@ import (
 // "<method> <stand ID> [args]", and answers Services from services by the
 // ID of the stand. errs fail a call: by "<method> <ID>", else by method.
 // exec, when set, answers Exec with the exit code of cmd; hook, when set,
-// sees every call as it is recorded.
+// sees every call as it is recorded, with mu held. The copies of a parallel
+// run call it at the same time.
 type fakeDriver struct {
+	mu       sync.Mutex // of calls, envs and services
 	calls    []string
 	envs     []*environ.Env // of the calls
 	services map[string][]environ.Service
@@ -37,6 +40,8 @@ type fakeDriver struct {
 
 func (d *fakeDriver) record(method string, env *environ.Env,
 	args ...string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.calls = append(d.calls,
 		strings.Join(append([]string{method, env.ID()}, args...), " "))
 	d.envs = append(d.envs, env)
@@ -116,6 +121,8 @@ func (d *fakeDriver) Services(_ context.Context,
 	if err := d.record("Services", env); err != nil {
 		return nil, err
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return d.services[env.ID()], nil
 }
 
@@ -131,6 +138,9 @@ func testStands(t *testing.T, dir string, d *fakeDriver) (s *stands,
 			Home: t.TempDir()},
 		dir:    dir,
 		driver: d,
+		driverTo: func(io.Writer) environ.Driver {
+			return d
+		},
 		build: func(_ context.Context, env *environ.Env) error {
 			return d.record("build", env)
 		},

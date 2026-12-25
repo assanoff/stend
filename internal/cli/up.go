@@ -32,6 +32,11 @@ type upCommand struct {
 	Source     string `long:"source" value-name:"DIR" description:"directory of the application's sources, over the manifest and ~/.stend/config.yaml"`
 	FixedPorts bool   `long:"fixed-ports" description:"publish the ports as the compose files write them, not on ephemeral ports of 127.0.0.1"`
 	NoCover    bool   `long:"no-cover" description:"build and run the application without coverage"`
+
+	// built skips build.run: the run has just built the sources for another
+	// copy of the stand. compose build still gives this copy its images,
+	// out of the build cache.
+	built bool
 }
 
 // downCommand is `stend down`.
@@ -101,8 +106,10 @@ func (c *upCommand) start(ctx context.Context,
 	if err := writeStateIgnore(m); err != nil {
 		return nil, err
 	}
-	if err := s.build(ctx, env); err != nil {
-		return nil, err
+	if !c.built {
+		if err := s.build(ctx, env); err != nil {
+			return nil, err
+		}
 	}
 	if err := env.SaveStarted(); err != nil {
 		return nil, err

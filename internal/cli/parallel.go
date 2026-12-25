@@ -1,0 +1,279 @@
+package cli
+
+// stend test --parallel N: the suites of one run on N copies of the stand,
+// side by side. A copy is a plain named copy of the stand, and runs the
+// suites as stend suite does; what is shared is the queue of suites, the
+// build of the sources and the run of the history.
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"sync"
+	"sync/atomic"
+
+	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/hurl"
+	"github.com/assanoff/stend/internal/manifest"
+)
+
+// copies returns how many copies of the stand of the project m the run is
+// asked to use: --parallel, else parallel of the manifest, else 1.
+func (c *testCommand) copies(m *manifest.Manifest) (int, error) {
+	n := 1
+	if m.Parallel != nil {
+		n = *m.Parallel
+	}
+	if c.Parallel != nil {
+		n = *c.Parallel
+	}
+	if n < 1 || n > manifest.MaxParallel {
+		return 0, fmt.Errorf("--parallel %d: want a number of copies from 1 "+
+			"to %d", n, manifest.MaxParallel)
+	}
+	if n > 1 && c.Report {
+		return 0, errors.New("--report: the reports of a parallel run are " +
+			"not built yet: add --parallel 1 to run on one stand")
+	}
+	return n, nil
+}
+
+// copyName returns the name of the copy i, from 2, that a parallel run adds
+// to the stand name: default--2 beside the default stand, b--2 beside the
+// copy b.
+func copyName(name string, i int) string {
+	return cmp.Or(name, environ.DefaultName) + "--" + strconv.Itoa(i)
+}
+
+// standCopy is one of the stands of a parallel run.
+type standCopy struct {
+	// t is the target of the stand; its output, and that of its driver, has
+	// the name of the copy in front of every line.
+	t *target
+	// tried tells that stend began to start the copy, up that it is up.
+	tried, up bool
+	out, err  *lineWriter // of t
+}
+
+// parallel runs suites on n copies of the stand: that of t and n-1 beside it.
+// The run is recorded once, on the stand of t.
+func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
+	suites []hurl.Suite, n int) error {
+	var mu sync.Mutex
+	copies := make([]*standCopy, n)
+	for i := range copies {
+		sc, err := newStandCopy(s, t, i+1, &mu)
+		if err != nil {
+			return err
+		}
+		copies[i] = sc
+	}
+	// the recorder warns between the lines of the copies
+	t.stderr = &lineWriter{mu: &mu, w: s.stderr}
+	rec, err := startRecord(ctx, t)
+	if err != nil {
+		return err
+	}
+	err = c.onCopies(ctx, s, t, copies, suites, rec)
+	for _, sc := range copies {
+		sc.out.flush()
+		sc.err.flush()
+	}
+	rec.finish(err, "", "")
+	for _, sc := range copies {
+		switch env := sc.t.env; {
+		case sc.up:
+			c.where(ctx, s, env)
+		case sc.tried:
+			fmt.Fprintf(s.stdout, "%s did not come up\nRemove it with: %s\n",
+				env.ID(), downHint(env))
+		}
+	}
+	return err
+}
+
+// newStandCopy returns the copy i, from 1, of a parallel run on the stand of
+// t, which is the copy 1 itself. mu guards the output of s.
+func newStandCopy(s *stands, t *target, i int,
+	mu *sync.Mutex) (*standCopy, error) {
+	env := t.env
+	if i > 1 {
+		beside, err := s.target(env.Manifest, env.Vars,
+			copyName(env.Name, i))
+		if err != nil {
+			return nil, err
+		}
+		env = beside.env
+	}
+	prefix := "[" + cmp.Or(env.Name, environ.DefaultName) + "] "
+	out := &lineWriter{mu: mu, w: s.stdout, prefix: prefix}
+	errOut := &lineWriter{mu: mu, w: s.stderr, prefix: prefix}
+	own := *s
+	own.stdout, own.stderr, own.driver = out, errOut, s.driverTo(errOut)
+	return &standCopy{
+		t: &target{root: t.root, report: env.ReportDir(), stdout: out,
+			stderr: errOut, s: &own, env: env},
+		out: out,
+		err: errOut,
+	}, nil
+}
+
+// onCopies brings the copies up and runs suites on them, recorded by rec. An
+// error that is not a failed file stops all of them.
+func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
+	copies []*standCopy, suites []hurl.Suite, rec *recorder) error {
+	if err := t.checkResets(suites); err != nil {
+		return err
+	}
+	fmt.Fprintf(s.stderr, "[INFO] %d suites on %d copies of the stand\n",
+		len(suites), len(copies))
+	if err := c.bringUpCopies(ctx, s, copies); err != nil {
+		return err
+	}
+	_, total := fileRuns(suites)
+	rec.start(total)
+	queue := suiteQueue(suites)
+	suite := &suiteCommand{suiteOpts: c.suiteOpts}
+	var passed, failed atomic.Int64
+	err := eachCopy(ctx, copies, func(ctx context.Context,
+		sc *standCopy) error {
+		ms, err := sc.t.openStand(ctx)
+		if err != nil {
+			return err
+		}
+		defer ms.close()
+		fmt.Fprintf(sc.t.stderr, "[INFO] Stand: %s, stend at %s\n",
+			sc.t.env.ID(), ms.base)
+		// which files the copy will run is not known: none is shown queued
+		rep := newReporter(ms.base, sc.t.root, rec, sc.t.stderr)
+		rep.start(nil, total)
+		ok, bad, err := suite.runSuites(ctx, sc.t, ms, rep, queue)
+		rep.end(err != nil)
+		passed.Add(int64(ok))
+		failed.Add(int64(bad))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return printTotals(s.stdout, int(passed.Load()), int(failed.Load()))
+}
+
+// bringUpCopies brings the copies up with one build of the sources, which
+// writes into their directory: the first copy that is not left as it runs
+// (--no-build) builds them, alone, and the others then start together. All
+// of them get the sources and the coverage of the first copy, and ports of
+// their own.
+func (c *testCommand) bringUpCopies(ctx context.Context, s *stands,
+	copies []*standCopy) error {
+	first := copies[0]
+	env, built, err := c.bringUp(ctx, s, first.t.env)
+	if err != nil {
+		return err
+	}
+	first.t.env, first.up = env, true
+
+	start := func(ctx context.Context, s *stands, sc *standCopy) error {
+		sc.tried = true
+		up := &upCommand{Name: sc.t.env.Name, Source: env.Source,
+			NoCover: !env.Cover, built: built}
+		started, err := up.start(ctx, s)
+		if err != nil {
+			return fmt.Errorf("start %s: %w", sc.t.env.ID(), err)
+		}
+		sc.t.env, sc.up = started, true
+		return nil
+	}
+	var later []*standCopy
+	for _, sc := range copies[1:] {
+		services, err := s.driver.Services(ctx, sc.t.env)
+		if err != nil {
+			return err
+		}
+		switch {
+		case c.asItRuns(s, sc.t.env, services):
+			sc.up = true
+		case !built:
+			if err := start(ctx, s, sc); err != nil {
+				return err
+			}
+			built = true
+		default:
+			later = append(later, sc)
+		}
+	}
+	return eachCopy(ctx, later, func(ctx context.Context,
+		sc *standCopy) error {
+		return start(ctx, sc.t.s, sc)
+	})
+}
+
+// eachCopy runs fn for every copy at the same time and waits for all of
+// them. The first error ends the context of the others and is returned.
+func eachCopy(ctx context.Context, copies []*standCopy,
+	fn func(context.Context, *standCopy) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg    sync.WaitGroup
+		once  sync.Once
+		first error
+	)
+	for _, sc := range copies {
+		wg.Go(func() {
+			if err := fn(ctx, sc); err != nil {
+				once.Do(func() {
+					first = err
+					cancel()
+				})
+			}
+		})
+	}
+	wg.Wait()
+	return first
+}
+
+// lineWriter writes whole lines to w, each with prefix in front, and keeps
+// the start of a line until its end comes. The writers that share w share
+// mu, so that their lines do not mix.
+type lineWriter struct {
+	mu     *sync.Mutex
+	w      io.Writer
+	prefix string
+	rest   []byte // a line without its end
+}
+
+// Write writes the lines that p ends.
+func (l *lineWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.rest = append(l.rest, p...)
+	end := bytes.LastIndexByte(l.rest, '\n') + 1
+	if end == 0 {
+		return len(p), nil
+	}
+	var out bytes.Buffer
+	for line := range bytes.Lines(l.rest[:end]) {
+		out.WriteString(l.prefix)
+		out.Write(line)
+	}
+	l.rest = append(l.rest[:0], l.rest[end:]...)
+	if _, err := l.w.Write(out.Bytes()); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// flush ends and writes a line kept without its end.
+func (l *lineWriter) flush() {
+	l.mu.Lock()
+	kept := len(l.rest) > 0
+	l.mu.Unlock()
+	if kept {
+		_, _ = l.Write([]byte("\n"))
+	}
+}

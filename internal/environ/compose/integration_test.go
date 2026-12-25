@@ -349,6 +349,36 @@ func TestIntegration_Copies(t *testing.T) {
 	}
 }
 
+// TestIntegration_Parallel runs the two suites of the project on two copies
+// of the stand, twice: from nothing, then with both copies up and left as
+// they run.
+func TestIntegration_Parallel(t *testing.T) {
+	p := newProject(t)
+	names := []string{"", "default--2"}
+	for _, name := range names {
+		t.Cleanup(func() { standtest.Remove(t, p.ID(name)) })
+	}
+	for _, args := range [][]string{
+		{"test", "--parallel", "2"},
+		{"test", "--parallel", "2", "--no-build"},
+	} {
+		r := p.Must(t, args...)
+		// 00.feature is a file in two variants, 01.orders a file
+		if !strings.HasPrefix(r.Stdout,
+			"SUITE: passed=3 failed=0 (files=3)\n") {
+			t.Errorf("stend %s:\n%s", strings.Join(args, " "), r.Stdout)
+		}
+		for _, name := range []string{"default", "default--2"} {
+			if !strings.Contains(r.Stderr, "["+name+"] [INFO] Running ") {
+				t.Errorf("no suite ran on %s: %s", name, r)
+			}
+		}
+	}
+	for _, name := range names {
+		checkReplaced(t, p.ID(name))
+	}
+}
+
 // TestIntegration_GitSource runs the same tests from a shared repository of
 // tests, whose manifest names the sources by a git URL: they are built from
 // the clone in sources_dir.

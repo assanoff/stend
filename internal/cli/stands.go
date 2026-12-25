@@ -34,6 +34,9 @@ type stands struct {
 	// dir is the working directory, absolute.
 	dir    string
 	driver environ.Driver
+	// driverTo returns a driver as driver is, with its progress on w: for
+	// the copies of stend test --parallel, which work at the same time.
+	driverTo func(w io.Writer) environ.Driver
 	// runner runs the docker commands that are not the driver's, those of
 	// stend check; nil is compose.Exec.
 	runner compose.Runner
@@ -82,10 +85,14 @@ func newStands() (*stands, error) {
 		return nil, err
 	}
 	v := version.String()
+	driverTo := func(w io.Writer) environ.Driver {
+		return &compose.Driver{Version: v, Progress: w}
+	}
 	return &stands{
 		Loader:        stand.Loader{Environ: startEnviron, Home: home},
 		dir:           dir,
-		driver:        &compose.Driver{Version: v, Progress: os.Stderr},
+		driver:        driverTo(os.Stderr),
+		driverTo:      driverTo,
 		version:       v,
 		build:         hostBuild(os.Stderr, nil),
 		buildCoverage: coverage.Build,
