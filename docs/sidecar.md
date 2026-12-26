@@ -73,8 +73,8 @@ matchers, delays, dynamic responses and the proxy.
 - The mocks file is loaded only when the current session has no mocks. Sessions and their history
   survive restarts.
 - Mocks edited in the UI or loaded with `stend mocks load` are written back to that file, so it can
-  live in git next to the tests. It keeps its owner, and a load that changes no mock leaves it as it
-  is. Mocks added through `/api/mockserver/api/*` stay in memory.
+  live in git next to the tests. It keeps its owner, and the mocks that did not change keep their
+  place, layout and comments. Mocks added through `/api/mockserver/api/*` stay in memory.
 
 #### gRPC upstreams
 

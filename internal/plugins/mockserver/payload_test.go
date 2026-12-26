@@ -102,6 +102,22 @@ func TestReadStubsBadSingleObject(t *testing.T) {
 	}
 }
 
+// A second JSON value after the list is an error, as after an object: its mocks
+// would be lost without a word.
+func TestReadStubsTwoLists(t *testing.T) {
+	const list = `[{"request":{"path":"/a"},"response":{"status":200}}]`
+	if stubs, err := post(list+"\n", "application/json"); err != nil || len(stubs) != 1 {
+		t.Fatalf("one list: %+v %v", stubs, err)
+	}
+	for _, ct := range []string{"application/json", "Application/JSON; charset=utf-8"} {
+		stubs, err := post(list+"\n"+list, ct)
+		if err == nil || !strings.Contains(err.Error(), "after top-level value") {
+			t.Errorf("content type %q: got %d stubs and %v, want an error", ct,
+				len(stubs), err)
+		}
+	}
+}
+
 func TestReadStubsShortForm(t *testing.T) {
 	stubs, err := post("request.path=/f&response.status=202&context.times=1",
 		"application/x-www-form-urlencoded")
@@ -148,7 +164,9 @@ func TestEditorFormStatic(t *testing.T) {
 		"request.headers[0].name": "X-Token", "request.headers[0].matcher": "ShouldMatch",
 		"request.headers[0].value": "^t",
 		"response.status":          "", "response.body": "  raw  ",
-		"response.headers[0].name": "Content-Type", "response.headers[0].value": "a, b,",
+		"response.headers[0].name": "Expires", "response.headers[0].value": " Wed, 21 Oct ",
+		"response.headers[1].name": "X-Two", "response.headers[1].value": "a",
+		"response.headers[2].name": "X-Two", "response.headers[2].value": "",
 		"response.delay.min": "10ms", "context.times": "-3", "state.locked": "on",
 	})
 	if err != nil {
@@ -160,8 +178,9 @@ func TestEditorFormStatic(t *testing.T) {
 		st.Expect.Headers["X-Token"][0].Op != "ShouldMatch" {
 		t.Fatalf("request: %+v", st.Expect)
 	}
+	headers := mock.Headers{"Expires": {"Wed, 21 Oct"}, "X-Two": {"a", ""}}
 	if st.Reply.Status != 200 || st.Reply.Body != "  raw  " ||
-		strings.Join(st.Reply.Headers["Content-Type"], "|") != "a|b" ||
+		!reflect.DeepEqual(st.Reply.Headers, headers) ||
 		st.Reply.Delay != (mock.Delay{Min: 10 * time.Millisecond}) {
 		t.Fatalf("reply: %+v", st.Reply)
 	}

@@ -2,12 +2,16 @@ package mockserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/mock/codec"
+	"github.com/assanoff/stend/internal/plugins/mockserver/templates"
 )
 
 // editorJSON is the flat JSON object the mock editor posts through htmx
@@ -117,6 +121,129 @@ func TestEditorKeepsBodyFieldConditions(t *testing.T) {
 	save(map[string]string{"request.body.value": ""})
 	if body := onlyStub(t, p).Expect.Body; body != nil {
 		t.Errorf("body condition of the stub = %+v, want none", body)
+	}
+}
+
+// editorFields are the fields a browser posts when the editor of st is saved
+// as it was opened.
+func editorFields(st *mock.Stub) map[string]string {
+	v := templates.BuildMockEditorView(st)
+	f := map[string]string{
+		"mode":                   v.Mode,
+		"request.method.matcher": string(v.Request.Method.Op),
+		"request.method.value":   v.Request.Method.Arg,
+		"request.path.matcher":   string(v.Request.Path.Op),
+		"request.path.value":     v.Request.Path.Arg,
+		"request.body.matcher":   v.BodyMatcher,
+		"request.body.value":     v.BodyValue,
+		"response.status":        strconv.Itoa(v.Response.Status),
+		"response.body":          v.Response.Body,
+		"proxy.host":             v.Proxy.Host,
+		"context.times":          strconv.Itoa(v.Context.Times),
+	}
+	matchers := func(prefix string, rows []templates.MatcherRow) {
+		for i, row := range rows {
+			at := fmt.Sprintf("%s[%d].", prefix, i)
+			f[at+"name"], f[at+"matcher"], f[at+"value"] = row.Name, row.Matcher, row.Value
+		}
+	}
+	matchers("request.headers", v.RequestHeaderRows)
+	matchers("request.query_params", v.QueryRows)
+	headers := func(prefix string, rows []templates.HeaderRow) {
+		for i, row := range rows {
+			at := fmt.Sprintf("%s[%d].", prefix, i)
+			f[at+"name"], f[at+"value"] = row.Name, row.Value
+		}
+	}
+	headers("response.headers", v.ResponseHeaderRows)
+	headers("proxy.headers", v.ProxyHeaderRows)
+	return f
+}
+
+// Saving a mock as the editor shows it changes neither the mock nor the file.
+func TestEditorSavesUnchangedMock(t *testing.T) {
+	const reply = "  response: { status: 200, body: ok }\n"
+	for name, entry := range map[string]string{
+		"header that is empty": "    headers: { X-A: { matcher: ShouldBeEmpty, value: \"\" } }\n" +
+			reply,
+		"header that is not empty": "    headers:\n" +
+			"      X-A: [ { matcher: ShouldNotBeEmpty, value: \"\" }, b ]\n" + reply,
+		"parameter equal to nothing": "    query_params: { flag: \"\" }\n" + reply,
+		"body that is empty": "    body: { matcher: ShouldBeEmpty, value: \"\" }\n" +
+			reply,
+		"body equal to nothing": "    body: \"\"\n" + reply,
+		"commas in reply headers": "  response:\n    status: 200\n    headers:\n" +
+			"      Expires: Wed, 21 Oct 2026 07:28:00 GMT\n" +
+			"      Set-Cookie: [ \"a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT\", b=2 ]\n" +
+			"      X-Empty: \"\"\n",
+		"commas in proxy headers": "  proxy:\n    host: http://up\n" +
+			"    headers: { Accept: \"text/html, */*\" }\n",
+		"times": reply + "  context: { times: 2 }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := "# as written\n- request:\n    path: /a\n" + entry
+			path := writeTemp(t, file)
+			p, h := newTestPlugin(t, path)
+			if w := do(h, "POST", "/api/mockserver/mocks/reload", "", ""); w.Code != 200 {
+				t.Fatalf("reload: %d %s", w.Code, w.Body)
+			}
+			before := onlyStub(t, p)
+			w := do(h, "PUT", "/api/mockserver/fragments/mock/"+before.Meta.ID,
+				"application/json", editorJSON(t, editorFields(before)))
+			if w.Code != 200 {
+				t.Fatalf("save: %d %s", w.Code, w.Body)
+			}
+			want, err := codec.Marshal(fileForm(before))
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := codec.Marshal(fileForm(onlyStub(t, p)))
+			if err != nil || string(after) != string(want) {
+				t.Errorf("the mock is\n%s %v\nwant\n%s", after, err, want)
+			}
+			if got := readText(t, path); got != file {
+				t.Errorf("the file is\n%s\nwant\n%s", got, file)
+			}
+		})
+	}
+}
+
+// The field used to be ignored when the mock existed.
+func TestEditorSetsTimes(t *testing.T) {
+	path := writeTemp(t, "- request: { path: /a }\n  response: { status: 200 }\n"+
+		"  context: { times: 2 }\n")
+	p, h := newTestPlugin(t, path)
+	if w := do(h, "POST", "/api/mockserver/mocks/reload", "", ""); w.Code != 200 {
+		t.Fatalf("reload: %d %s", w.Code, w.Body)
+	}
+	p.store.Claim(&mock.Incoming{Method: "GET", Path: "/a"})
+	id := onlyStub(t, p).Meta.ID
+	save := func(target, body string, times int) {
+		t.Helper()
+		if w := do(h, "PUT", target+id, "application/json", body); w.Code != 200 {
+			t.Fatalf("save: %d %s", w.Code, w.Body)
+		}
+		if st := onlyStub(t, p); st.Quota.Times != times || st.Meta.Hits != 1 {
+			t.Errorf("got %d of %d hits, want 1 of %d", st.Meta.Hits, st.Quota.Times, times)
+		}
+	}
+	form := func(times string) string {
+		fields := editorFields(onlyStub(t, p))
+		fields["context.times"] = times
+		return editorJSON(t, fields)
+	}
+	const editor = "/api/mockserver/fragments/mock/"
+	save(editor, form("5"), 5)
+	if got := readText(t, path); !strings.Contains(got, "times: 5") {
+		t.Errorf("the file has the old times:\n%s", got)
+	}
+	// A form without the field, and the API, leave the times alone.
+	save(editor, editorJSON(t, map[string]string{"request.path.value": "/a"}), 5)
+	save("/api/mockserver/api/mocks/", `{"request":{"path":"/a"},"response":{"status":200},
+		"context":{"times":9}}`, 5)
+	save(editor, form("0"), 0)
+	if got := readText(t, path); strings.Contains(got, "times") {
+		t.Errorf("the file has times, want none:\n%s", got)
 	}
 }
 

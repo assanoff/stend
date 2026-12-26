@@ -152,7 +152,8 @@ func TestUpdateKeepsStateAndQuota(t *testing.T) {
 	ids, _ := s.Add(sid, stub("GET", "/u", 3))
 	s.Claim(get("/u"))
 
-	next := stub("POST", "/u2", 9)
+	next := stub("POST", "/u2", 0)
+	next.Quota = nil
 	next.Meta = &Meta{Locked: true}
 	got, err := s.Update(sid, ids[0], next)
 	if err != nil {
@@ -160,6 +161,13 @@ func TestUpdateKeepsStateAndQuota(t *testing.T) {
 	}
 	if got.Meta.ID != ids[0] || got.Meta.Hits != 1 || !got.Meta.Locked || got.Quota.Times != 3 {
 		t.Fatalf("state and quota are kept, lock applied: %+v %+v", got.Meta, got.Quota)
+	}
+	got, err = s.Update(sid, ids[0], stub("POST", "/u2", 9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Meta.Hits != 1 || got.Quota.Times != 9 {
+		t.Fatalf("a quota that is given is taken: %+v %+v", got.Meta, got.Quota)
 	}
 
 	bad := &Stub{Meta: &Meta{Locked: false}}

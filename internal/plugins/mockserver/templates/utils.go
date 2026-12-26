@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/assanoff/stend/internal/mock"
@@ -31,7 +30,7 @@ type MatcherRow struct {
 	Value   string
 }
 
-// HeaderRow is one name/values row of the editor (response and proxy
+// HeaderRow is one name/value row of the editor (response and proxy
 // headers).
 type HeaderRow struct {
 	Name  string
@@ -57,12 +56,14 @@ func BuildMatcherRows(conds mock.CondMap, extra int) []MatcherRow {
 	return append(rows, make([]MatcherRow, extra)...)
 }
 
-// BuildHeaderRows lists the headers by name (values joined by ", "), then
-// extra blank rows.
+// BuildHeaderRows lists the headers by name, a row for each value, then extra
+// blank rows.
 func BuildHeaderRows(headers mock.Headers, extra int) []HeaderRow {
 	rows := make([]HeaderRow, 0)
 	for _, name := range slices.Sorted(maps.Keys(headers)) {
-		rows = append(rows, HeaderRow{Name: name, Value: strings.Join(headers[name], ", ")})
+		for _, value := range headers[name] {
+			rows = append(rows, HeaderRow{Name: name, Value: value})
+		}
 	}
 	return append(rows, make([]HeaderRow, extra)...)
 }

@@ -52,7 +52,11 @@ func readStubs(r *http.Request) ([]*mock.Stub, error) {
 // none.
 func stubList(ct string, body []byte) []*mock.Stub {
 	var list []*mock.Stub
-	if decodeAs(ct, bytes.NewReader(body), &list) != nil {
+	err := decodeAs(ct, bytes.NewReader(body), &list)
+	if err == nil && strings.Contains(strings.ToLower(ct), "application/json") {
+		_, err = codec.ParseAny(body) // refuses a second value after the list
+	}
+	if err != nil {
 		return nil
 	}
 	return slices.DeleteFunc(list, func(st *mock.Stub) bool {
@@ -152,14 +156,15 @@ func (f editorForm) rows(prefix string, parts ...string) [][]string {
 	}
 }
 
-// condMap builds header or query conditions from the rows that have both
-// a name and a value.
+// condMap builds header or query conditions from the rows that have a name. A
+// blank value is a value: ShouldBeEmpty does not read it, and "equal to an
+// empty string" is a condition too.
 func (f editorForm) condMap(prefix string) mock.CondMap {
 	m := mock.CondMap{}
 	for _, row := range f.rows(prefix, "name", "matcher", "value") {
 		name, op, value := strings.TrimSpace(row[0]), strings.TrimSpace(row[1]),
 			strings.TrimSpace(row[2])
-		if name == "" || value == "" {
+		if name == "" {
 			continue
 		}
 		if op == "" {
@@ -173,8 +178,8 @@ func (f editorForm) condMap(prefix string) mock.CondMap {
 	return m
 }
 
-// headers builds response or proxy headers; a row value is a
-// comma-separated list.
+// headers builds response or proxy headers from the rows that have a name, a
+// value a row. A value is not split at commas: a date has one.
 func (f editorForm) headers(prefix string) mock.Headers {
 	h := mock.Headers{}
 	for _, row := range f.rows(prefix, "name", "value") {
@@ -182,15 +187,7 @@ func (f editorForm) headers(prefix string) mock.Headers {
 		if name == "" {
 			continue
 		}
-		var values []string
-		for part := range strings.SplitSeq(row[1], ",") {
-			if v := strings.TrimSpace(part); v != "" {
-				values = append(values, v)
-			}
-		}
-		if len(values) > 0 {
-			h[name] = append(h[name], values...)
-		}
+		h[name] = append(h[name], strings.TrimSpace(row[1]))
 	}
 	if len(h) == 0 {
 		return nil
@@ -225,10 +222,10 @@ func parseDuration(s string) (time.Duration, error) {
 // body reads the body condition. A valid matcher conditions the whole
 // body; with an unknown one the pair is read as conditions on the JSON
 // fields "matcher" and "value", the way the file format reads such an
-// object.
+// object. Without a value there is no condition, unless the matcher takes none.
 func (f editorForm) body() (*mock.BodyCond, error) {
 	c := f.cond("request.body", "")
-	if c.Arg == "" {
+	if c.Arg == "" && c.Op != "ShouldBeEmpty" && c.Op != "ShouldNotBeEmpty" {
 		return nil, nil
 	}
 	data, err := codec.Marshal(c)
@@ -252,8 +249,10 @@ func (f editorForm) stub() (*mock.Stub, error) {
 			Headers: f.condMap("request.headers"),
 			Query:   f.condMap("request.query_params"),
 		},
-		Quota: &mock.Quota{Times: max(f.number("context.times"), 0)},
-		Meta:  &mock.Meta{Locked: f.checked("state.locked")},
+		Meta: &mock.Meta{Locked: f.checked("state.locked")},
+	}
+	if _, ok := f["context.times"]; ok {
+		st.Quota = &mock.Quota{Times: max(f.number("context.times"), 0)}
 	}
 	if st.Expect.Path.Arg == "" {
 		return nil, errors.New("request.path.value is required")

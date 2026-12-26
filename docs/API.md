@@ -279,9 +279,10 @@ Details:
 
 - `POST /mocks`: `reset=true` resets first (as `POST /reset`); `session=<name>` first starts a new
   session with that name. Each mock gets an id in `state.id`. One mock may be sent as a
-  JSON object, which means the same as in a list. An object with dotted keys, such as
-  `{"request.path": "/x"}`, and a form-encoded body are a short form. It has only `request.method`
-  (default `GET`), `request.path`, `response.status`, `response.body` and `context.times`.
+  JSON object, which means the same as in a list. More JSON after the list or the object is a 400.
+  An object with dotted keys, such as `{"request.path": "/x"}`, and a form-encoded body are a short
+  form. It has only `request.method` (default `GET`), `request.path`, `response.status`,
+  `response.body` and `context.times`.
 - `GET /history` filters: `path` is a regular expression on the request path, `method` an exact
   method, `status` an exact response status, `only_failed=true` keeps responses with status 400
   and above. `limit` keeps the first N matching entries in arrival order: 200 by default, values
@@ -298,7 +299,7 @@ UI-only routes under `/api/mockserver` (HTML):
 | `POST /api/mockserver/fragments/session-verify`, `POST /api/mockserver/fragments/import` | verify, import sessions |
 | `POST /api/mockserver/mocks/source` | save raw YAML to the mocks file and reload the session |
 | `POST /api/mockserver/mocks/reload` | reload the session's mocks from the mocks file |
-| `POST /api/mockserver/fragments/mock`, `PUT /api/mockserver/fragments/mock/{id}` | mock editor: create / update a mock from the editor form (flat JSON); answers HTML, 4xx with an alert. An update keeps the conditions on body fields unless the form sets a body matcher |
+| `POST /api/mockserver/fragments/mock`, `PUT /api/mockserver/fragments/mock/{id}` | mock editor: create / update a mock from the editor form (flat JSON); answers HTML, 4xx with an alert. A header with several values has a row for each. An update keeps the conditions on body fields unless the form sets a body matcher, and `context.times` when the form has no such field |
 | `POST /api/mockserver/fragments/mock/{id}/lock`, `.../unlock` | lock / unlock a mock of the current session; answers its card |
 
 Note: `GET /api/mockserver/mocks` and `GET /api/mockserver/history` are UI pages; JSON lives under

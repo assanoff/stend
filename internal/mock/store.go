@@ -1,6 +1,7 @@
 package mock
 
 import (
+	"cmp"
 	"crypto/rand"
 	"errors"
 	"slices"
@@ -316,8 +317,9 @@ func (s *Store) SetLocked(ids []string, locked bool) []*Stub {
 	return changed
 }
 
-// Update replaces the definition of a stub. The stub keeps its state and
-// its quota; the lock flag is taken from next when it carries a state.
+// Update replaces the definition of a stub. The stub keeps its state, and its
+// quota when next has none; the lock flag is taken from next when it carries a
+// state.
 func (s *Store) Update(sessionID, id string, next *Stub) (*Stub, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -337,10 +339,7 @@ func (s *Store) Update(sessionID, id string, next *Stub) (*Stub, error) {
 		cur.Meta.Locked = next.Meta.Locked
 	}
 	next.Meta = cur.Meta
-	next.Quota = cur.Quota
-	if next.Quota == nil {
-		next.Quota = &Quota{}
-	}
+	next.Quota = cmp.Or(next.Quota, cur.Quota, &Quota{})
 	if err := next.Prepare(); err != nil {
 		return nil, err
 	}

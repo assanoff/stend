@@ -138,6 +138,7 @@ func (a *admin) updateMock(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(r, &next); err != nil {
 		return err
 	}
+	next.Quota = nil // the mock keeps its own
 	updated, err := a.store.Update(sid, id, &next)
 	if err != nil {
 		return fail(stubStatus(err), err.Error())
