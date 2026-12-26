@@ -11,7 +11,7 @@ and stend itself, started by docker compose. Tests are [Hurl](https://hurl.dev) 
 | [cases.md](cases.md) | test cases shown in the UI, scenarios in YAML compiled to Hurl |
 | [sidecar.md](sidecar.md) | mocks, SQL, broker, websocket, Docker; `stend mocks`, `db`, `publish`; the UI; `stend serve` |
 | [reports.md](reports.md) | the HTML report, `junit.xml`, coverage of the service |
-| [history.md](history.md) | the history of runs, `stend runs`, `stend server`, the agent, holds, the proxy |
+| [history.md](history.md) | the history of runs, `stend runs`, `stend server`, the proxy |
 | [commands.md](commands.md) | every command with its flags, environment variables, exit codes, output for scripts |
 | [API.md](API.md) | the HTTP API of the sidecar and of `stend server` |
 | [../examples/](../examples/) | small projects that run as they are |

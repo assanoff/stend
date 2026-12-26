@@ -47,7 +47,7 @@ func (b *retentionBed) run(pid int, status history.Status) string {
 	b.t.Helper()
 	ctx := b.t.Context()
 	r, err := b.store.CreateRun(ctx, history.NewRun{ProjectID: b.project,
-		Dir: "/src/orders", Trigger: history.TriggerCLI, PID: pid})
+		Dir: "/src/orders", PID: pid})
 	if err != nil {
 		b.t.Fatal(err)
 	}

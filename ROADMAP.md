@@ -38,12 +38,11 @@ Principles:
   with ephemeral ports of `127.0.0.1` and a generated stend sidecar, and `stend suite` runs hurl
   inside the stand. Stands of different applications, and named copies of one, run side by side.
 - History and the local server (phase 2): every `stend suite` records its run in `~/.stend/`
-  (results in SQLite, the report, coverage report and log in `runs/<id>/`); `stend server
-  --agent` shows projects, runs and stands live in a browser, queues reruns in the runs table and
-  runs them on the stands, holds a stand after a failed run, and proxies the UI of a stand at
+  (results in SQLite, the report and coverage report in `runs/<id>/`); `stend server` shows
+  projects, runs and stands live in a browser and proxies the UI of a stand at
   `<project>.localhost`.
 - CLI: `init`, `check`, `config`, `up`, `down`, `ps`, `logs`, `exec`, `open`, `prune`, `serve`,
-  `test`, `run`, `suite`, `runs`, `rerun`, `cancel`, `env hold`, `project`, `server`, `mocks`, `db`,
+  `test`, `run`, `suite`, `runs`, `project`, `server`, `mocks`, `db`,
   `publish`, `scenario`, `report`, `coverage`, `version`.
 - Code coverage reports for the service under test from `go build -cover` binaries.
 - API reference page built from the module route metadata.
@@ -59,7 +58,8 @@ useful on its own:
 - [x] 0: hurl's `retry` in place of fixed sleeps in suites; no change in stend.
 - [x] 1: `.stend/`, `stend init`, the compose driver, the generated sidecar, `up`/`down`/`suite`,
   the host build.
-- [x] 2: `stend server --agent`: history in `~/.stend/`, a page per run, holding a stand, a proxy.
+- [x] 2: `stend server`: history in `~/.stend/`, a page per run, a proxy. Its queue, agent and
+  holds of stands were removed after v0.7: stend tests a service and schedules no runs.
 - [ ] 3: `parallel: N`, a warm pool, reruns of failed suites, test history, coverage trend.
 - [ ] 4: a gRPC bridge for hurl tests; independent of 2 and 3.
 - [ ] 5: separate agents (`stend agent`, with the Docker socket of the sidecar behind them),

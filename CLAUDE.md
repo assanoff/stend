@@ -33,8 +33,8 @@ Principles that decide design questions:
 | `internal/manifest` | `.stend/` files: find, read, expand |
 | `internal/environ` | stands and their drivers; `compose/` is docker compose |
 | `internal/stand` | finds a stand that is up |
-| `internal/history` | runs, projects, queue (SQLite in `STEND_HOME`) |
-| `internal/agent`, `internal/server` | `stend server`: queue worker; API, pages, proxy |
+| `internal/history` | runs, projects, stands (SQLite in `STEND_HOME`) |
+| `internal/server` | `stend server`: API, pages, proxy |
 | `internal/scaffold`, `internal/coverage` | `stend init`; coverage reports |
 | `internal/ui` | shell, assets, SSE, API docs model |
 | `internal/golden`, `internal/standtest` | test helpers: goldens; real Docker |
@@ -54,7 +54,7 @@ code differs from a rule, follow the rule in new code and leave the old alone.
 
 - **(!) Error messages** are lower case, say what was being done and to what, and
   do not start with "failed to" or "error": `fmt.Errorf("load config %s: %w", p, err)`.
-  Where the user can act, say how ("cancel them first").
+  Where the user can act, say how ("stend up starts it").
 - Wrap with `%w`. Callers that branch get a sentinel (`ErrNotFound`,
   `environ.ErrNotRunning`) and `errors.Is`, never string matching.
   Return an error or log it, not both.

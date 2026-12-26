@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"time"
 
 	"github.com/assanoff/stend/internal/manifest"
@@ -20,16 +20,13 @@ import (
 // Either way stend server stop, status and restart reach it from any
 // directory.
 type serverCommand struct {
-	Addr          string        `long:"addr" env:"STEND_SERVER_ADDR" value-name:"HOST:PORT" default:"127.0.0.1:7070" description:"the address to listen on: a loopback one, since the server has no authentication"`
-	Agent         bool          `long:"agent" description:"also execute the queue: run the queued runs on the stands of their projects, bringing a stand up when it is not"`
-	Workers       int           `long:"workers" value-name:"N" default:"2" description:"with --agent: how many runs go at once, each on a stand of its own"`
-	HoldOnFailure time.Duration `long:"hold-on-failure" value-name:"DURATION" default:"30m" description:"with --agent: how long a failed run holds its stand, so that the agent runs nothing there; 0 holds none"`
-	Retention     time.Duration `long:"retention" value-name:"DURATION" default:"720h" description:"how long the report, coverage report and log of a run are kept after it ends; 0 keeps them"`
-	Detach        bool          `short:"d" long:"detach" description:"run in the background: wait until the server answers, print its address and return; its log goes to server.log in stend's home"`
-	Log           string        `long:"log" value-name:"FILE" hidden:"true" description:"the file the output of a server of -d goes to, for stend server status"`
+	Addr      string        `long:"addr" env:"STEND_SERVER_ADDR" value-name:"HOST:PORT" default:"127.0.0.1:7070" description:"the address to listen on: a loopback one, since the server has no authentication"`
+	Retention time.Duration `long:"retention" value-name:"DURATION" default:"720h" description:"how long the report, coverage report and log of a run are kept after it ends; 0 keeps them"`
+	Detach    bool          `short:"d" long:"detach" description:"run in the background: wait until the server answers, print its address and return; its log goes to server.log in stend's home"`
+	Log       string        `long:"log" value-name:"FILE" hidden:"true" description:"the file the output of a server of -d goes to, for stend server status"`
 
 	Stop    serverStopCommand    `command:"stop" description:"stop the server of this machine, one of -d or one in a terminal"`
-	Status  serverStatusCommand  `command:"status" description:"tell whether the server of this machine runs: its address, process, agent, uptime and log; exit 1 when it does not"`
+	Status  serverStatusCommand  `command:"status" description:"tell whether the server of this machine runs: its address, process, uptime and log; exit 1 when it does not"`
 	Restart serverRestartCommand `command:"restart" description:"stop the server of this machine and start it in the background with the flags and address it had"`
 }
 
@@ -42,20 +39,17 @@ func (c *serverCommand) Execute(args []string) error {
 		return err
 	}
 	cfg := server.Config{
-		Addr:          c.Addr,
-		Home:          home,
-		Retention:     c.Retention,
-		Agent:         c.Agent,
-		Workers:       c.Workers,
-		HoldOnFailure: c.HoldOnFailure,
-		Environ:       startEnviron,
+		Addr:      c.Addr,
+		Home:      home,
+		Retention: c.Retention,
+		Environ:   startEnviron,
 	}
 	// Before anything starts: a server of -d would show the error only in
 	// its log.
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	if st, _, ok := findServer(home); ok {
+	if st, ok := findServer(home); ok {
 		if c.Detach {
 			fmt.Printf("stend server: already running at %s, pid %d\n",
 				serverURL(st.Addr), st.PID)
@@ -99,13 +93,8 @@ func (c *serverCommand) serve(cfg server.Config) error {
 // args returns the command line of stend that starts this server again
 // at addr, with its flags but -d and --log.
 func (c *serverCommand) args(addr string) []string {
-	args := []string{"server", "--addr", addr,
+	return []string{"server", "--addr", addr,
 		"--retention", c.Retention.String()}
-	if c.Agent {
-		args = append(args, "--agent", "--workers", strconv.Itoa(c.Workers),
-			"--hold-on-failure", c.HoldOnFailure.String())
-	}
-	return args
 }
 
 // serverStopCommand is `stend server stop`.
@@ -142,17 +131,13 @@ func (c *serverStatusCommand) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, h, ok := findServer(home)
+	st, ok := findServer(home)
 	if !ok {
 		fmt.Println("stend server: not running")
 		return exitCode(1)
 	}
-	agent := "off"
-	if h.Agent {
-		agent = "on"
-	}
-	fmt.Printf("stend server: running at %s, pid %d, agent %s, up %s\n",
-		serverURL(st.Addr), st.PID, agent,
+	fmt.Printf("stend server: running at %s, pid %d, up %s\n",
+		serverURL(st.Addr), st.PID,
 		time.Since(st.Started).Round(time.Second))
 	if st.Log != "" {
 		fmt.Printf("log: %s\n", st.Log)
@@ -181,12 +166,22 @@ func (c *serverRestartCommand) Execute(args []string) error {
 	if _, err := stopServer(home); err != nil {
 		return err
 	}
-	st, err := startDetached(home, last.Args)
+	st, err := startDetached(home, withoutAgent(last.Args))
 	if err != nil {
 		return err
 	}
 	printStarted(st)
 	return nil
+}
+
+// withoutAgent returns args, the command line of a server, without the flags
+// of the agent, which a server of stend v0.7 may have recorded in
+// server.json: --agent --workers N --hold-on-failure D.
+func withoutAgent(args []string) []string {
+	if i := slices.Index(args, "--agent"); i >= 0 {
+		return args[:i]
+	}
+	return args
 }
 
 // serverHome returns stend's home directory, absolute: the server lives

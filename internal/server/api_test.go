@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/assanoff/skit/dbx"
+	"github.com/assanoff/skit/dbx/sqlite"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
@@ -102,6 +104,30 @@ func wantError(t *testing.T, a answer, status int, msg string) {
 		t.Errorf("error %q, want it to say %q", e.Error, msg)
 	}
 }
+
+// rewriteRun sets columns of the row of the run id in the history of s, as
+// set says in SQL: the history of v0.7 holds rows that the store no longer
+// writes.
+func rewriteRun(t *testing.T, s *Server, id, set string) {
+	t.Helper()
+	db, err := sqlite.Open(sqlite.Config{
+		Path:        filepath.Join(s.cfg.Home, "stend.db"),
+		BusyTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	n, err := dbx.NamedExecRowsAffected(t.Context(), db,
+		"UPDATE runs SET "+set+" WHERE id = :id", map[string]any{"id": id})
+	if err != nil || n != 1 {
+		t.Fatalf("rewrite the run %s: %d rows, %v", id, n, err)
+	}
+}
+
+// queuedRow are the columns of a run that v0.7 queued with stend rerun.
+const queuedRow = `status = 'queued', trigger = 'rerun', pid = NULL,
+alive_at = NULL, started_at = NULL, stand = 'stend-orders'`
 
 // ids returns the ids of runs.
 func ids(runs []runJSON) []string {
@@ -194,11 +220,11 @@ func TestAPI_Projects(t *testing.T) {
 	}
 	if _, err := s.store.CreateRun(t.Context(), history.NewRun{
 		ProjectID: pr.ID, Dir: orders, Stand: "stend-orders",
-		Trigger: history.TriggerRerun}); err != nil {
+		PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
 	wantError(t, call(s, "DELETE", "/api/projects/orders", ""), 409,
-		"1 run queued or running")
+		"1 run running")
 }
 
 // TestAPI_Runs: the runs come newest first, filtered and limited, without
@@ -224,8 +250,8 @@ func TestAPI_Runs(t *testing.T) {
 		return r.ID
 	}
 	passed := newRun(history.NewRun{ProjectID: orders.ID, Dir: "/src/orders",
-		Stand: "stend-orders", Trigger: history.TriggerCLI, Revision: "abc",
-		Dirty: true, StendVersion: "v1", PID: os.Getpid()})
+		Stand: "stend-orders", Revision: "abc", Dirty: true,
+		StendVersion: "v1", PID: os.Getpid()})
 	for _, res := range []history.Result{
 		{File: "tests/01.orders/01.list.hurl", OK: true, TimeMS: 12,
 			AssertsOK: 3, Asserts: 3},
@@ -241,26 +267,25 @@ func TestAPI_Runs(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := newRun(history.NewRun{ProjectID: legacy.ID, Dir: "/src/legacy",
-		Trigger: history.TriggerCLI, PID: os.Getpid()})
+		PID: os.Getpid()})
 	if _, err := s.store.FinishRun(ctx, failed, history.Aborted,
 		"no suites found"); err != nil {
 		t.Fatal(err)
 	}
-	queued := newRun(history.NewRun{ProjectID: orders.ID, Dir: "/src/orders",
-		Stand: "stend-orders", Trigger: history.TriggerRerun,
-		RerunOf: passed})
+	running := newRun(history.NewRun{ProjectID: orders.ID,
+		Dir: "/src/orders", Stand: "stend-orders", PID: os.Getpid()})
 
 	type runs struct{ Runs []runJSON }
 	tests := []struct {
 		query string
 		want  []string
 	}{
-		{"", []string{queued, failed, passed}},
-		{"?project=orders", []string{queued, passed}},
+		{"", []string{running, failed, passed}},
+		{"?project=orders", []string{running, passed}},
 		{"?status=aborted", []string{failed}},
-		{"?project=orders&status=queued", []string{queued}},
-		{"?limit=1", []string{queued}},
-		{"?limit=0", []string{queued, failed, passed}},
+		{"?project=orders&status=running", []string{running}},
+		{"?limit=1", []string{running}},
+		{"?limit=0", []string{running, failed, passed}},
 		{"?project=nope", nil},
 	}
 	for _, tt := range tests {
@@ -276,9 +301,10 @@ func TestAPI_Runs(t *testing.T) {
 		}
 	}
 	for query, msg := range map[string]string{
-		"?status=done": "status done: want queued",
-		"?limit=-1":    "limit -1: want a number",
-		"?limit=ten":   "limit ten: want a number",
+		"?status=done":   "status done: want running",
+		"?status=queued": "status queued: want running",
+		"?limit=-1":      "limit -1: want a number",
+		"?limit=ten":     "limit ten: want a number",
 	} {
 		wantError(t, call(s, "GET", "/api/runs"+query, ""), 400, msg)
 	}
@@ -299,20 +325,19 @@ func TestAPI_Runs(t *testing.T) {
 		t.Errorf("result %+v, want %+v", r.Results[1], want)
 	}
 
-	// A queued run: no times it has not reached, an empty list of results.
-	a := call(s, "GET", "/api/runs/"+queued, "")
+	// A running run: no times it has not reached, an empty list of results.
+	a := call(s, "GET", "/api/runs/"+running, "")
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(a.body), &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"started_at", "finished_at", "pid", "error"} {
+	for _, k := range []string{"finished_at", "error", "rerun_of"} {
 		if _, ok := fields[k]; ok {
-			t.Errorf("queued run with %s: %s", k, a.body)
+			t.Errorf("running run with %s: %s", k, a.body)
 		}
 	}
-	if fields["rerun_of"] != passed ||
-		!strings.Contains(a.body, `"results":[]`) {
-		t.Errorf("queued run %s", a.body)
+	if !strings.Contains(a.body, `"results":[]`) {
+		t.Errorf("running run %s", a.body)
 	}
 	if r := decodeAs[runJSON](t, call(s, "GET", "/api/runs/"+failed, ""),
 		200); r.Error != "no suites found" || r.Stand != "" {
@@ -330,7 +355,7 @@ func TestAPI_Runs(t *testing.T) {
 	}
 	defer st.Close()
 	stale, err := st.CreateRun(ctx, history.NewRun{ProjectID: legacy.ID,
-		Dir: "/src/legacy", Trigger: history.TriggerCLI, PID: 4242})
+		Dir: "/src/legacy", PID: 4242})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,117 +366,33 @@ func TestAPI_Runs(t *testing.T) {
 	}
 }
 
-// TestAPI_RerunCancel: a rerun queues a run of the agent on the same stand,
-// releasing the hold of a failed run; cancel ends a queued run, asks the
-// agent to stop its own and refuses a run in a terminal.
-func TestAPI_RerunCancel(t *testing.T) {
+// TestAPI_QueuedRun: a run that the queue of v0.7 left is not shown as
+// waiting: the first look at the history interrupts it.
+func TestAPI_QueuedRun(t *testing.T) {
 	s := newServer(t, Config{Driver: &fakeDriver{}})
-	ctx := t.Context()
-	orders, err := s.store.EnsureProject(ctx, "orders", "/src/orders", true)
+	p, err := s.store.EnsureProject(t.Context(), "orders", "/src/orders",
+		true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, name := range map[string]string{"stend-orders": "",
-		"stend-orders_b": "b"} {
-		err := s.store.EnsureEnv(ctx, id, orders.ID, "/src/orders", name)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	newRun := func(stand, name string, pid int) history.Run {
-		t.Helper()
-		n := history.NewRun{ProjectID: orders.ID, Dir: "/src/orders",
-			Stand: stand, Name: name, Trigger: history.TriggerRerun}
-		if pid != 0 {
-			n.Trigger, n.PID = history.TriggerCLI, pid
-		}
-		r, err := s.store.CreateRun(ctx, n)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
+	passed := finished(t, s, history.NewRun{ProjectID: p.ID,
+		Dir: "/src/orders", Stand: "stend-orders"}, history.Passed)
+	queued := finished(t, s, history.NewRun{ProjectID: p.ID,
+		Dir: "/src/orders"}, history.Passed)
+	rewriteRun(t, s, queued.ID, queuedRow+", finished_at = NULL, "+
+		"rerun_of = '"+passed.ID+"'")
 
-	cli := newRun("stend-orders_b", "b", os.Getpid())
-	if _, err := s.store.FinishRun(ctx, cli.ID, history.Failed,
-		""); err != nil {
-		t.Fatal(err)
+	r := decodeAs[runJSON](t, call(s, "GET", "/api/runs/"+queued.ID, ""),
+		200)
+	if r.Status != history.Interrupted || r.FinishedAt.IsZero() ||
+		r.Error != "it never started: stend has no queue any more" ||
+		r.Trigger != history.TriggerRerun || r.RerunOf != passed.ID {
+		t.Errorf("the queued run %+v", r)
 	}
-	err = s.store.Hold(ctx, "stend-orders_b", time.Now().Add(time.Hour),
-		cli.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// another site cannot queue a run
-	req := httptest.NewRequest("POST",
-		"http://localhost:7070/api/runs/"+cli.ID+"/rerun", nil)
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	if a := serve(s.Handler(), req); a.status != 403 {
-		t.Errorf("cross-site rerun: %d %s", a.status, a.body)
-	}
-
-	r := decodeAs[runJSON](t, call(s, "POST", "/api/runs/"+cli.ID+"/rerun",
-		""), 201)
-	if r.ID == cli.ID || r.Status != history.Queued ||
-		r.Trigger != history.TriggerUI || r.RerunOf != cli.ID ||
-		r.Project != "orders" || r.Dir != "/src/orders" ||
-		r.Stand != "stend-orders_b" || r.Name != "b" {
-		t.Errorf("rerun %+v", r)
-	}
-	if h, ok, err := s.store.Held(ctx, "stend-orders_b",
-		time.Now()); err != nil || ok {
-		t.Errorf("the hold of the failed run stays: %+v, %v", h, err)
-	}
-	all, err := s.store.Runs(ctx, history.RunFilter{})
-	if err != nil || len(all) != 2 {
-		t.Errorf("runs after a refused and a queued rerun: %d, %v",
-			len(all), err)
-	}
-
-	legacy, err := s.store.EnsureProject(ctx, "legacy", "/src/legacy", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, err := s.store.CreateRun(ctx, history.NewRun{
-		ProjectID: legacy.ID, Dir: "/src/legacy",
-		Trigger: history.TriggerCLI, PID: os.Getpid()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantError(t, call(s, "POST", "/api/runs/"+plain.ID+"/rerun", ""), 400,
-		"without .stend/stend.yaml")
-	wantError(t, call(s, "POST", "/api/runs/NOSUCHRUN/rerun", ""), 404,
-		"no run NOSUCHRUN")
-
-	// cancel: the queued rerun ends at once
-	c := decodeAs[runJSON](t, call(s, "POST", "/api/runs/"+r.ID+"/cancel",
-		""), 200)
-	if c.Status != history.Canceled || c.FinishedAt.IsZero() {
-		t.Errorf("canceled queued run %+v", c)
-	}
-	wantError(t, call(s, "POST", "/api/runs/"+r.ID+"/cancel", ""), 409,
-		"has ended: canceled")
-	// a run in a terminal is stopped there
-	wantError(t, call(s, "POST", "/api/runs/"+plain.ID+"/cancel", ""), 409,
-		"Ctrl-C")
-	// the agent's run: the agent is asked
-	agent := newRun("stend-orders", "", 0)
-	if got, ok, err := s.store.Claim(ctx, 777); err != nil || !ok ||
-		got.ID != agent.ID {
-		t.Fatalf("Claim: %+v, %t, %v", got, ok, err)
-	}
-	c = decodeAs[runJSON](t, call(s, "POST",
-		"/api/runs/"+agent.ID+"/cancel", ""), 200)
-	if c.Status != history.Running || !c.CancelRequested {
-		t.Errorf("agent run after cancel %+v", c)
-	}
-	wantError(t, call(s, "POST", "/api/runs/NOSUCHRUN/cancel", ""), 404,
-		"no run NOSUCHRUN")
 }
 
 // TestAPI_Envs: the environments of the history with the state of their
-// stands, looked up through internal/stand, and their holds that hold now.
+// stands, looked up through internal/stand.
 func TestAPI_Envs(t *testing.T) {
 	drv := &fakeDriver{
 		services: map[string][]environ.Service{"stend-orders": upServices},
@@ -485,24 +426,6 @@ func TestAPI_Envs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	until := time.Now().Add(time.Hour).Truncate(time.Millisecond)
-	err := s.store.Hold(ctx, "stend-orders", until, history.ByUser)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// a hold that has ended
-	past := time.Now().Add(-time.Hour)
-	st, err := history.Open(ctx, s.cfg.Home,
-		history.WithClock(func() time.Time { return past }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	err = st.Hold(ctx, "stend-orders_b", past.Add(time.Minute), "RUNID")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	got := decodeAs[struct{ Envs []envJSON }](t,
 		call(s, "GET", "/api/envs", ""), 200)
 	want := map[string]struct{ state, msg string }{
@@ -529,15 +452,6 @@ func TestAPI_Envs(t *testing.T) {
 		t.Errorf("envs %v, want all of them by id", gotIDs)
 	}
 	for _, e := range got.Envs {
-		switch {
-		case e.ID == "stend-orders":
-			if e.Hold == nil || !e.Hold.Until.Equal(until) ||
-				e.Hold.By != history.ByUser || e.Dir != orders {
-				t.Errorf("held env %+v, hold %+v", e, e.Hold)
-			}
-		case e.Hold != nil:
-			t.Errorf("%s held: %+v", e.ID, e.Hold)
-		}
 		if e.ID == "stend-orders_b" && e.Name != "b" {
 			t.Errorf("copy %+v", e)
 		}
@@ -614,88 +528,4 @@ func TestAPI_EnvsHangingDocker(t *testing.T) {
 		t.Errorf("%d lookups, %d at once; want %d, at most %d", drv.calls,
 			drv.most, n, maxLookups)
 	}
-}
-
-// TestAPI_Hold: a person holds an environment for 30 minutes or for
-// "for", and releases it, whoever holds it.
-func TestAPI_Hold(t *testing.T) {
-	s := newServer(t, Config{Driver: &fakeDriver{}})
-	ctx := t.Context()
-	dir := newProject(t, "orders")
-	p, err := s.store.EnsureProject(ctx, "orders", dir, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.EnsureEnv(ctx, "stend-orders", p.ID, dir,
-		""); err != nil {
-		t.Fatal(err)
-	}
-
-	for body, d := range map[string]time.Duration{
-		"":              30 * time.Minute,
-		`{}`:            30 * time.Minute,
-		`{"for":"2h"}`:  2 * time.Hour,
-		`{"for":"90s"}`: 90 * time.Second,
-	} {
-		before := time.Now()
-		e := decodeAs[envJSON](t, call(s, "POST",
-			"/api/envs/stend-orders/hold", body), 200)
-		after := time.Now()
-		if e.ID != "stend-orders" || e.State != stateDown || e.Hold == nil ||
-			e.Hold.By != history.ByUser ||
-			e.Hold.Until.Before(before.Add(d).Truncate(time.Millisecond)) ||
-			e.Hold.Until.After(after.Add(d)) {
-			t.Errorf("hold %q: %+v, hold %+v, want for %s", body, e, e.Hold, d)
-		}
-	}
-	before, ok, err := s.store.Held(ctx, "stend-orders", time.Now())
-	if err != nil || !ok {
-		t.Fatalf("the hold before the refusals: %+v, %t, %v", before, ok, err)
-	}
-	for body, msg := range map[string]string{
-		`{"for":"soon"}`: "for soon: want how long to hold the environment, " +
-			"as 30m or 2h",
-		`{"for":"-5m"}`: "for -5m: want how long",
-		`{"for":"0s"}`:  "for 0s: want how long",
-		`{"for":30}`:    "the body is not the JSON the request takes",
-	} {
-		wantError(t, call(s, "POST", "/api/envs/stend-orders/hold", body),
-			400, msg)
-		h, ok, err := s.store.Held(ctx, "stend-orders", time.Now())
-		if err != nil || !ok || h != before {
-			t.Errorf("hold after %s: %+v, %t, %v; want %+v", body, h, ok, err,
-				before)
-		}
-	}
-	wantError(t, call(s, "POST", "/api/envs/stend-nope/hold", ""), 404,
-		"no environment stend-nope")
-
-	release := func() {
-		t.Helper()
-		e := decodeAs[envJSON](t, call(s, "DELETE",
-			"/api/envs/stend-orders/hold", ""), 200)
-		if e.Hold != nil || e.ID != "stend-orders" {
-			t.Errorf("released %+v, hold %+v", e, e.Hold)
-		}
-	}
-	release()
-	release() // not held: nothing to release
-	if h, ok, err := s.store.Held(ctx, "stend-orders",
-		time.Now()); err != nil || ok {
-		t.Errorf("held after the release: %+v, %v", h, err)
-	}
-
-	// a failed run's hold is released too
-	err = s.store.Hold(ctx, "stend-orders", time.Now().Add(time.Hour),
-		"RUNID")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h, ok, err := s.store.Held(ctx, "stend-orders",
-		time.Now()); err != nil || !ok || h.By != "RUNID" {
-		t.Fatalf("the hold of a run: %+v, %t, %v", h, ok, err)
-	}
-	release()
-	wantError(t, call(s, "DELETE", "/api/envs/stend-nope/hold", ""), 404,
-		"no environment stend-nope")
 }

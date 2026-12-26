@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -30,13 +31,14 @@ func (s *Store) RemoveFiles(ctx context.Context, t time.Time) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	list, err := jsonList(ids)
+	// One parameter, however many there are: json_each reads the array.
+	list, err := json.Marshal(ids)
 	if err != nil {
 		return 0, err
 	}
 	ended, err := dbx.NamedQueryList[string](ctx, s.db, `SELECT id FROM runs
 WHERE id IN (SELECT value FROM json_each(:ids)) AND finished_at < :before`,
-		map[string]any{"ids": list, "before": millis(t)})
+		map[string]any{"ids": string(list), "before": millis(t)})
 	if err != nil {
 		return 0, err
 	}
@@ -79,30 +81,11 @@ const (
 	CoverageDir = "coverage"
 	// IndexFile is the page of ReportDir and of CoverageDir.
 	IndexFile = "index.html"
-	// LogFile is the log of the run: the output of the children the agent
-	// runs for it.
+	// LogFile is the log of a run that the agent of stend server v0.7
+	// executed; a run of stend suite has none, its output is in its
+	// terminal.
 	LogFile = "log.txt"
 )
-
-// OpenLog opens the log of the run id, runs/<id>/log.txt, to append to it,
-// creating it and the directory of the run when they are missing. An id
-// that does not have the form of one is ErrInvalid. The caller closes the
-// file.
-func (s *Store) OpenLog(id string) (*os.File, error) {
-	if !isRunID(id) {
-		return nil, errorf(ErrInvalid, "no run %s", id)
-	}
-	dir := s.RunDir(id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, LogFile),
-		os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	return f, nil
-}
 
 // isRunID tells whether name has the form of the id of a run.
 func isRunID(name string) bool {

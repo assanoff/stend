@@ -12,7 +12,6 @@ import (
 	"io"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
@@ -33,8 +32,7 @@ func (c *pruneCommand) Execute(args []string) error {
 // run lists the stands whose project directory is gone and removes them,
 // with their containers, networks and volumes, after a yes. Only the
 // compose projects whose containers all carry environ.ManagedLabel are
-// stands: prune leaves every other project alone, and the stands that are
-// held (stend env hold) too.
+// stands: prune leaves every other project alone.
 func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 	p := &compose.Pruner{Runner: s.runner, Environ: s.Environ,
 		Progress: s.stderr}
@@ -57,10 +55,6 @@ func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 	if len(gone) == 0 {
 		fmt.Fprintln(s.stdout, "no stand whose project directory is gone")
 		return nil
-	}
-	gone, err = c.leaveHeld(ctx, s, gone, time.Now())
-	if err != nil || len(gone) == 0 {
-		return err
 	}
 	fmt.Fprintln(s.stdout, "Stands whose project directory is gone:")
 	tw := tabwriter.NewWriter(s.stdout, 0, 0, 2, ' ', 0)
@@ -88,42 +82,6 @@ func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 		fmt.Fprintf(s.stdout, "%s removed\n", st.ID)
 	}
 	return errors.Join(errs...)
-}
-
-// leaveHeld lists the stands of gone that are held at now apart, as left
-// alone, and returns the others: a hold keeps a stand for a person to look
-// at. A history that cannot be read is an error: prune cannot tell the
-// held stands.
-func (c *pruneCommand) leaveHeld(ctx context.Context, s *stands,
-	gone []compose.Stand, now time.Time) ([]compose.Stand, error) {
-	ids := make([]string, len(gone))
-	for i, st := range gone {
-		ids[i] = st.ID
-	}
-	holds, err := s.holds(ctx, ids, now)
-	if err != nil {
-		return nil, fmt.Errorf("history: %w: prune cannot tell which stands "+
-			"are held", err)
-	}
-	if len(holds) == 0 {
-		return gone, nil
-	}
-	fmt.Fprintln(s.stdout, "Held stands whose project directory is gone, "+
-		"left alone while held:")
-	tw := tabwriter.NewWriter(s.stdout, 0, 0, 2, ' ', 0)
-	var free []compose.Stand
-	for _, st := range gone {
-		hold, ok := holds[st.ID]
-		if !ok {
-			free = append(free, st)
-			continue
-		}
-		fmt.Fprintf(tw, "  %s\t%s\theld until %s by %s\n", st.ID,
-			strings.Join(st.Dirs, ", "), longTime(hold.Until, now),
-			hold.Holder())
-	}
-	_ = tw.Flush()
-	return free, nil
 }
 
 // ask writes question to w and reads the answer, a line, from r: y or yes

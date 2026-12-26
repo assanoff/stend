@@ -26,7 +26,7 @@ func mkRunFiles(t *testing.T, s *Store, id string) {
 // runsLeft returns the names in runs/ of the store's home.
 func runsLeft(t *testing.T, s *Store) []string {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(s.Home(), runsDir))
+	entries, err := os.ReadDir(filepath.Join(s.home, runsDir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,19 +65,14 @@ func TestRemoveFiles(t *testing.T) {
 	f.clock.move(10 * time.Minute)
 	t1 := f.clock.now()
 	f.finish(failed.ID, Failed, "")
-	canceled := f.queue(standA)
-	if _, err := f.s.RequestCancel(ctx, canceled.ID); err != nil {
-		t.Fatal(err)
-	}
 	running := f.cli(standB, 3)
-	queued := f.queue(standA)
 	never := f.cli("", 4) // ended long ago, with no files
 	f.finish(never.ID, Passed, "")
 
-	for _, r := range []Run{passed, failed, canceled, running, queued} {
+	for _, r := range []Run{passed, failed, running} {
 		mkRunFiles(t, f.s, r.ID)
 	}
-	runs := filepath.Join(f.s.Home(), runsDir)
+	runs := filepath.Join(f.s.home, runsDir)
 	const unknown = "ZZZZZZZZZZZZZZZZ"
 	for _, dir := range []string{unknown, "notes"} {
 		if err := os.Mkdir(filepath.Join(runs, dir), 0o755); err != nil {
@@ -93,8 +88,7 @@ func TestRemoveFiles(t *testing.T) {
 
 	f.removeFiles(t0, 0) // ended at t0: not before it
 	f.removeFiles(t1, 1)
-	want := []string{file, canceled.ID, failed.ID, queued.ID,
-		running.ID, unknown, "notes"}
+	want := []string{file, failed.ID, running.ID, unknown, "notes"}
 	slices.Sort(want)
 	if got := runsLeft(t, f.s); !slices.Equal(got, want) {
 		t.Errorf("runs/ holds %v, want %v", got, want)
@@ -105,7 +99,7 @@ func TestRemoveFiles(t *testing.T) {
 			r.ID, r.Status, len(r.Results))
 	}
 
-	f.removeFiles(t1.Add(time.Millisecond), 2)
+	f.removeFiles(t1.Add(time.Millisecond), 1)
 	f.removeFiles(t1.Add(time.Millisecond), 0)
 
 	// The running run loses its process: it ends at its last heartbeat.
@@ -114,7 +108,7 @@ func TestRemoveFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.removeFiles(f.clock.now(), 1)
-	want = []string{file, queued.ID, unknown, "notes"}
+	want = []string{file, unknown, "notes"}
 	slices.Sort(want)
 	if got := runsLeft(t, f.s); !slices.Equal(got, want) {
 		t.Errorf("runs/ holds %v, want %v", got, want)
@@ -177,7 +171,7 @@ func TestOpenRunDir(t *testing.T) {
 	s := openTestStore(t, newTestClock())
 	const id = "ABCDEFGHIJKLMNOP"
 	mkRunFiles(t, s, id)
-	secret := filepath.Join(s.Home(), "secret.txt")
+	secret := filepath.Join(s.home, "secret.txt")
 	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +195,7 @@ func TestOpenRunDir(t *testing.T) {
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Join(s.Home(), runsDir, "lower"),
+	if err := os.MkdirAll(filepath.Join(s.home, runsDir, "lower"),
 		0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -213,39 +207,5 @@ func TestOpenRunDir(t *testing.T) {
 			}
 			t.Errorf("OpenRunDir(%q): %v, want not found", bad, err)
 		}
-	}
-}
-
-// TestOpenLog: the log of a run is made with the directory of the run and
-// appended to by every opening; an id that is not one is refused.
-func TestOpenLog(t *testing.T) {
-	s := openTestStore(t, newTestClock())
-	const id = "ABCDEFGHIJKLMNOP"
-	for _, line := range []string{"up\n", "suite\n"} {
-		f, err := s.OpenLog(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.WriteString(line); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	b, err := os.ReadFile(filepath.Join(s.RunDir(id), LogFile))
-	if err != nil || string(b) != "up\nsuite\n" {
-		t.Errorf("log: %q, %v", b, err)
-	}
-	for _, bad := range []string{"", "..", "lower", "ABCDEFGHIJKLMNO1"} {
-		if f, err := s.OpenLog(bad); !errors.Is(err, ErrInvalid) {
-			if f != nil {
-				_ = f.Close()
-			}
-			t.Errorf("OpenLog(%q): %v, want invalid", bad, err)
-		}
-	}
-	if got := runsLeft(t, s); !slices.Equal(got, []string{id}) {
-		t.Errorf("runs/ holds %q, want %s alone", got, id)
 	}
 }

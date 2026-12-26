@@ -21,8 +21,8 @@ func (s *Server) fileRoutes(r *router.Router) {
 	r.HandleFunc("GET /runs/{id}/"+history.LogFile, s.runLog)
 }
 
-// runLog serves log.txt of the run {id}: the output of the agent's
-// children, as plain text.
+// runLog serves log.txt of the run {id}: the log of a run of the
+// agent of v0.7, as plain text.
 func (s *Server) runLog(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	s.runFiles(w, r)

@@ -3,23 +3,19 @@ package ui
 import "github.com/assanoff/stend/internal/ui/shell"
 
 // EnvsPage is the environments page: the stands of the history with the
-// state of each on this machine, its hold, its latest run, the link to its
-// UI through the proxy and the buttons that hold and release it. The live
-// events of the list keep it up to date (the contract of
-// internal/server/events.go): a new stand gives the whole <tbody
-// id="envs-rows">, a stand that changes its row, <tr id="env-<id>">. The
-// element that connects is hidden: the messages are out-of-band swaps.
+// state of each on this machine, its latest run and the link to its UI
+// through the proxy. The live events of the list keep it up to date (the
+// contract of internal/server/events.go): a new stand gives the whole
+// <tbody id="envs-rows">, a stand that changes its row, <tr id="env-<id>">.
+// The element that connects is hidden: the messages are out-of-band swaps.
 templ EnvsPage(v EnvsView) {
 	@shell.LayoutWith(Nav(), "Environments", SlugEnvs) {
 		<div class="page-header">
 			<div>
 				<h1>Environments</h1>
-				<p class="page-description">The stands stend suite ran on, with their state on this machine. A hold keeps the agent off a stand: a person's, or one a failed run of the agent leaves for its stand.</p>
+				<p class="page-description">The stands stend suite ran on, with their state on this machine.</p>
 			</div>
 		</div>
-		if v.Error != "" {
-			<div class="alert alert-error envs-alert" role="alert">{ v.Error }</div>
-		}
 		<div hidden hx-sse:connect={ v.Events } hx-config="sse.reconnectMaxDelay:5s"></div>
 		<table class="table envs-table">
 			<thead>
@@ -27,9 +23,7 @@ templ EnvsPage(v EnvsView) {
 					<th>Stand</th>
 					<th>Directory</th>
 					<th>State</th>
-					<th>Hold</th>
 					<th>Last run</th>
-					<th>Actions</th>
 				</tr>
 			</thead>
 			@templ.Raw(v.RowsHTML)

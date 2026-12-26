@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/assanoff/skit/dbx"
+	"github.com/assanoff/skit/dbx/sqlite"
 	"github.com/assanoff/stend/internal/history"
 )
 
@@ -31,7 +34,6 @@ type runsBed struct {
 const (
 	ordersStand = "stend-orders-api"   // the default stand
 	ordersB     = "stend-orders-api_b" // the copy b
-	ordersC     = "stend-orders-api_c" // the copy c
 )
 
 // newRunsBed returns a new runsBed whose clock is at runsT0.
@@ -54,8 +56,7 @@ func newRunsBed(t *testing.T) *runsBed {
 		false); err != nil {
 		t.Fatal(err)
 	}
-	for id, name := range map[string]string{ordersStand: "", ordersB: "b",
-		ordersC: "c"} {
+	for id, name := range map[string]string{ordersStand: "", ordersB: "b"} {
 		if err := s.EnsureEnv(ctx, id, b.orders.ID, "/src/orders-api",
 			name); err != nil {
 			t.Fatal(err)
@@ -75,7 +76,7 @@ func (b *runsBed) cli(p history.Project, stand, name string,
 	pid int) history.Run {
 	b.t.Helper()
 	r, err := b.s.CreateRun(b.t.Context(), history.NewRun{ProjectID: p.ID,
-		Dir: p.Dir, Stand: stand, Name: name, Trigger: history.TriggerCLI,
+		Dir: p.Dir, Stand: stand, Name: name,
 		Revision:     "0123456789abcdef0123456789abcdef01234567",
 		StendVersion: "v1.2.3", PID: pid})
 	if err != nil {
@@ -84,19 +85,29 @@ func (b *runsBed) cli(p history.Project, stand, name string,
 	return r
 }
 
-// queue records a queued rerun of the run of orders-api rerunOf on stand,
-// the copy name.
-func (b *runsBed) queue(stand, name, rerunOf string) history.Run {
+// rewrite sets columns of the row of the run id, as set says in SQL: the
+// history of v0.7 holds rows that the store no longer writes.
+func (b *runsBed) rewrite(id, set string) {
 	b.t.Helper()
-	r, err := b.s.CreateRun(b.t.Context(), history.NewRun{
-		ProjectID: b.orders.ID, Dir: b.orders.Dir, Stand: stand, Name: name,
-		Trigger: history.TriggerRerun, RerunOf: rerunOf,
-		StendVersion: "v1.2.3"})
+	db, err := sqlite.Open(sqlite.Config{
+		Path:        filepath.Join(b.home, "stend.db"),
+		BusyTimeout: 5 * time.Second,
+	})
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	return r
+	defer db.Close()
+	n, err := dbx.NamedExecRowsAffected(b.t.Context(), db,
+		"UPDATE runs SET "+set+" WHERE id = :id", map[string]any{"id": id})
+	if err != nil || n != 1 {
+		b.t.Fatalf("rewrite the run %s: %d rows, %v", id, n, err)
+	}
 }
+
+// unstarted are the columns that a run of the queue of v0.7 had before the
+// agent took it.
+const unstarted = `trigger = 'rerun', pid = NULL, alive_at = NULL,
+started_at = NULL, revision = ''`
 
 // results records the results of the running run id, each "file variant
 // ok", and sets its total to their number.
@@ -139,10 +150,10 @@ func (b *runsBed) at(d time.Duration) {
 }
 
 // fill records a run of every kind in b and returns their ids, by kind;
-// the clock ends at 10:05:03 of runsT0.
+// one of them canceled in the queue of v0.7; the clock ends at 10:05:03 of
+// runsT0.
 func (b *runsBed) fill() map[string]string {
 	b.t.Helper()
-	ctx := b.t.Context()
 	ids := map[string]string{}
 
 	failed := b.cli(b.orders, ordersStand, "", 100).ID
@@ -169,40 +180,19 @@ func (b *runsBed) fill() map[string]string {
 		"not up: stend up --name b starts it")
 	ids["aborted"] = aborted
 
-	b.at(4 * time.Minute)
-	held := b.queue(ordersB, "b", failed).ID
-	err := b.s.Hold(ctx, ordersB, b.now.Add(time.Hour), history.ByUser)
-	if err != nil {
-		b.t.Fatal(err)
-	}
-	ids["held"] = held
-
 	b.at(5 * time.Minute)
 	running := b.cli(b.orders, ordersStand, "", 103).ID
 	b.results(running,
 		testResult("tests/01.orders/01.create.hurl", "", true))
 	ids["running"] = running
 
-	b.at(5*time.Minute + time.Second)
-	ids["queued"] = b.queue(ordersStand, "", "").ID
-
 	b.at(5*time.Minute + 2*time.Second)
-	canceled := b.queue(ordersB, "b", "").ID
-	if _, err := b.s.RequestCancel(ctx, canceled); err != nil {
-		b.t.Fatal(err)
-	}
+	canceled := b.cli(b.orders, ordersB, "b", 104).ID
+	b.finish(canceled, history.Passed, "")
+	b.rewrite(canceled, unstarted+", status = 'canceled', cancel = 1, "+
+		"rerun_of = '"+failed+"'")
 	ids["canceled"] = canceled
-
 	b.at(5*time.Minute + 3*time.Second)
-	canceling := b.queue(ordersC, "c", "").ID
-	r, ok, err := b.s.Claim(ctx, 200)
-	if err != nil || !ok || r.ID != canceling {
-		b.t.Fatalf("Claim: %s, %t, %v; want %s", r.ID, ok, err, canceling)
-	}
-	if _, err := b.s.RequestCancel(ctx, canceling); err != nil {
-		b.t.Fatal(err)
-	}
-	ids["canceling"] = canceling
 	return ids
 }
 
@@ -264,7 +254,7 @@ func wantWithin(t *testing.T, out string, width int) {
 
 // TestRunsList: runs list prints the newest runs first in a table of 80
 // columns: the copy with its project, the counts, start and duration of
-// the runs that started, the waiting of a queued run on a held stand.
+// the runs that started.
 func TestRunsList(t *testing.T) {
 	b := newRunsBed(t)
 	ids := b.fill()
@@ -272,15 +262,12 @@ func TestRunsList(t *testing.T) {
 
 	out := b.list(runsListCmd{Limit: 20}, now)
 
-	want := `ID                PROJECT       STATUS     PASS  FAIL  STARTED       TIME
-<canceling>       orders-api/c  canceling  0     0     Dec 19 10:05  1m00s
+	want := `ID                PROJECT       STATUS   PASS  FAIL  STARTED       TIME
 <canceled>        orders-api/b  canceled
-<queued>          orders-api    queued
-<running>         orders-api    running    1     0     Dec 19 10:05  1m03s
-<held>            orders-api/b  waiting: held until Dec 19 11:04
-<aborted>         orders-api/b  aborted    0     0     Dec 19 10:03  0s
-<passed>          users         passed     1     0     Dec 19 10:02  12s
-<failed>          orders-api    failed     3     2     Dec 19 10:00  1m05s
+<running>         orders-api    running  1     0     Dec 19 10:05  1m03s
+<aborted>         orders-api/b  aborted  0     0     Dec 19 10:03  0s
+<passed>          users         passed   1     0     Dec 19 10:02  12s
+<failed>          orders-api    failed   3     2     Dec 19 10:00  1m05s
 `
 	if got := lines(out, ids); got != want {
 		t.Errorf("runs list:\n%s\nwant:\n%s", got, want)
@@ -301,12 +288,12 @@ func TestRunsList_Filters(t *testing.T) {
 		{"project", runsListCmd{Project: "users", Limit: 20},
 			[]string{"passed"}},
 		{"limit", runsListCmd{Limit: 2},
-			[]string{"canceling", "canceled"}},
+			[]string{"canceled", "running"}},
 		{"limit of a project", runsListCmd{Project: "orders-api", Limit: 3},
-			[]string{"canceling", "canceled", "queued"}},
+			[]string{"canceled", "running", "aborted"}},
 		{"all", runsListCmd{Limit: 1, All: true},
-			[]string{"canceling", "canceled", "queued", "running", "held",
-				"aborted", "passed", "failed"}},
+			[]string{"canceled", "running", "aborted", "passed",
+				"failed"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			out := b.list(tt.cmd, now)
@@ -446,16 +433,14 @@ coverage  HOME/runs/<failed>/coverage/index.html
 
 // TestRunsShow_Kinds: runs show of a run of each other kind: without a
 // manifest, its report may hold earlier runs; an aborted run, its error;
-// a queued run on a held stand, who holds it; a running run, its pid and
-// the cancel asked for.
+// a running run, its pid; a run canceled in the queue of v0.7, what it
+// repeated.
 func TestRunsShow_Kinds(t *testing.T) {
 	b := newRunsBed(t)
 	ids := b.fill()
 	now := b.now.Add(time.Minute)
 	writeProject(t, b.s.RunDir(ids["passed"]),
 		map[string]string{"report/index.html": "<html></html>"})
-	writeProject(t, b.s.RunDir(ids["canceling"]),
-		map[string]string{"log.txt": "up\n"})
 	for _, tt := range []struct {
 		kind string
 		want []string
@@ -476,24 +461,14 @@ func TestRunsShow_Kinds(t *testing.T) {
 				"not up: stend up --name b starts it\n\nno results\n\n" +
 				"no report, coverage report or log is kept for this run\n",
 		}},
-		{"held", []string{
-			"trigger    rerun\nrerun of   <failed>\nrevision   unknown: " +
-				"not in git\n",
-			"status     queued, waiting: the stand is held until " +
-				"2025-12-19 11:04:00 by a person\ncreated    " +
-				"2025-12-19 10:04:00\n\nno results\n\nno files yet: the " +
-				"report and the coverage report are kept when the run ends\n",
-		}},
 		{"running", []string{
 			"status     running (pid 103)\nfiles      1 passed, 0 failed " +
 				"of 1\n",
 			"started    2025-12-19 10:05:00\nduration   1m03s\n",
 		}},
-		{"canceling", []string{
-			"status     running (pid 200), cancel requested\n",
-			"no results\n\nlog  HOME/runs/<canceling>/log.txt\n",
-		}},
 		{"canceled", []string{
+			"trigger    rerun\nrerun of   <failed>\nrevision   unknown: " +
+				"not in git\n",
 			"status     canceled\ncreated    2025-12-19 10:05:02\n" +
 				"finished   2025-12-19 10:05:02\n\nno results\n\nno " +
 				"report, coverage report or log is kept for this run\n",
@@ -575,7 +550,7 @@ func commonPrefix(a, b string) string {
 
 // TestRuns_Execute: runs list and runs show through stend itself, on a
 // history of STEND_HOME: a run left running by a process that went away
-// shows interrupted; an unknown id and bad arguments are errors.
+// shows interrupted, and so does one the queue of v0.7 left; an unknown id and bad arguments are errors.
 func TestRuns_Execute(t *testing.T) {
 	b := newRunsBed(t)
 	failed := b.cli(b.orders, ordersStand, "", 100).ID
@@ -584,6 +559,9 @@ func TestRuns_Execute(t *testing.T) {
 	b.finish(failed, history.Failed, "")
 	b.move(time.Second)
 	stale := b.cli(b.users, "", "", 101).ID
+	b.move(time.Second)
+	queued := b.cli(b.orders, ordersStand, "", 102).ID
+	b.rewrite(queued, unstarted+", status = 'queued'")
 	if err := b.s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -592,11 +570,12 @@ func TestRuns_Execute(t *testing.T) {
 
 	r := runStend(t, dir, env, "runs", "list")
 	want := lines(`ID                PROJECT     STATUS       PASS  FAIL  STARTED       TIME
+<queued>          orders-api  interrupted
 <stale>           users       interrupted  0     0     Dec 19 10:00  0s
 <failed>          orders-api  failed       0     1     Dec 19 10:00  3s
 `, nil)
 	got := lines(r.stdout, map[string]string{"stale": stale,
-		"failed": failed})
+		"failed": failed, "queued": queued})
 	if r.code != 0 || got != want || stderrOf(r) != "" {
 		t.Errorf("runs list: exit %d\nstdout:\n%s\nwant:\n%s\nstderr:\n%s",
 			r.code, got, want, r.stderr)
@@ -607,6 +586,14 @@ func TestRuns_Execute(t *testing.T) {
 		!strings.Contains(r.stdout, "01.orders\n  FAIL  01.create.hurl") {
 		t.Errorf("runs show: exit %d\nstdout:\n%s\nstderr:\n%s", r.code,
 			r.stdout, r.stderr)
+	}
+
+	r = runStend(t, dir, env, "runs", "show", queued)
+	if r.code != 0 || !strings.Contains(r.stdout, "status     interrupted\n") ||
+		!strings.Contains(r.stdout, "error      it never started: stend has "+
+			"no queue any more\n") {
+		t.Errorf("runs show of a queued run: exit %d\nstdout:\n%s\n"+
+			"stderr:\n%s", r.code, r.stdout, r.stderr)
 	}
 
 	for _, tt := range []struct {

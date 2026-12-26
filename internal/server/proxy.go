@@ -13,8 +13,8 @@ package server
 // live pages (SSE) and its htmx requests work through the proxy. The
 // sidecar of a stand is looked up in the history and through
 // internal/stand, then used for targetTTL. A stand that is not up, or that
-// cannot be reached, answers a page that says so, with its hold and the
-// command that starts it, and loads again until the UI answers.
+// cannot be reached, answers a page that says so, with the command that
+// starts it, and loads again until the UI answers.
 
 import (
 	"context"
@@ -343,19 +343,6 @@ func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string,
 	default:
 		d.Title = "The UI of " + id + " cannot be shown"
 	}
-	hold, held, holdErr := p.srv.store.Held(r.Context(), id, p.now())
-	if holdErr != nil {
-		p.log.ErrorContext(r.Context(), "Failed to read the hold of a stand",
-			"stand", id, "error", holdErr)
-	}
-	if held {
-		d.Hold = &standPageHold{
-			ISO:     hold.Until.UTC().Format(time.RFC3339),
-			At:      clock(hold.Until),
-			By:      hold.Holder(),
-			Release: "stend env hold " + id + " --release",
-		}
-	}
 	p.write(w, r, status, d)
 }
 
@@ -399,18 +386,9 @@ func (p *proxy) write(w http.ResponseWriter, r *http.Request, status int,
 type standPageData struct {
 	State   string // the state of the stand (see envJSON), or unknown
 	Title   string
-	Message string         // why its UI cannot be shown
-	Hold    *standPageHold // nil: not held
-	Start   string         // the command that starts it, when it is not up
-	Refresh int            // seconds before the page loads again
-}
-
-// standPageHold is the hold of a stand on its page.
-type standPageHold struct {
-	ISO     string // the end, for scripts
-	At      string // the end, for a person
-	By      string // who holds it
-	Release string // the command that ends it
+	Message string // why its UI cannot be shown
+	Start   string // the command that starts it, when it is not up
+	Refresh int    // seconds before the page loads again
 }
 
 // standPage is the page of a stand whose UI cannot be shown. It is on the
@@ -436,11 +414,6 @@ pre { background: #f3f4f6; padding: .75rem 1rem; border-radius: .375rem;
 <main class="stand-page is-{{.State}}">
 <h1>{{.Title}}</h1>
 <p class="stand-message">{{.Message}}</p>
-{{- with .Hold}}
-<p class="stand-hold">It is held until <time datetime="{{.ISO}}">{{.At}}</time>
-by {{.By}}: the agent runs nothing on it until then;
-<code>{{.Release}}</code> ends the hold.</p>
-{{- end}}
 {{- with .Start}}
 <p>This command starts it:</p>
 <pre class="stand-start"><code>{{.}}</code></pre>

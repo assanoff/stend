@@ -5,10 +5,6 @@ import (
 	"maps"
 	"reflect"
 	"regexp"
-	"slices"
-	"strconv"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -17,10 +13,9 @@ import (
 
 // Stands and processes of the run tests.
 const (
-	standA   = "stend-orders"   // the default stand of orders
-	standB   = "stend-orders_b" // its copy b
-	cliPID   = 4242             // a stend suite in a terminal
-	agentPID = 777              // the agent
+	standA = "stend-orders"   // the default stand of orders
+	standB = "stend-orders_b" // its copy b
+	cliPID = 4242             // a stend suite in a terminal
 )
 
 // runFixture is a store on a test clock with the project orders and its
@@ -54,39 +49,11 @@ func newRunFixture(t *testing.T) *runFixture {
 func (f *runFixture) cli(stand string, pid int) Run {
 	f.t.Helper()
 	r, err := f.s.CreateRun(f.t.Context(), NewRun{ProjectID: f.orders.ID,
-		Dir: "/src/orders", Stand: stand, Trigger: TriggerCLI, PID: pid})
+		Dir: "/src/orders", Stand: stand, PID: pid})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	return r
-}
-
-// queue records a queued run on stand.
-func (f *runFixture) queue(stand string) Run {
-	f.t.Helper()
-	r, err := f.s.CreateRun(f.t.Context(), NewRun{ProjectID: f.orders.ID,
-		Dir: "/src/orders", Stand: stand, Trigger: TriggerRerun})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return r
-}
-
-// claim claims the next run for the agent and returns its id, or "" when
-// there is none.
-func (f *runFixture) claim() string {
-	f.t.Helper()
-	r, ok, err := f.s.Claim(f.t.Context(), agentPID)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if !ok {
-		return ""
-	}
-	if r.Status != Running || r.PID != agentPID {
-		f.t.Errorf("claimed run %s: %s by pid %d", r.ID, r.Status, r.PID)
-	}
-	return r.ID
 }
 
 // run returns the run id with its results.
@@ -119,50 +86,34 @@ func (f *runFixture) wantStatus(id string, status Status, msg string) Run {
 	return r
 }
 
-// TestCreateRun: a queued run and a running run of the CLI are recorded
-// with what was given, the time of the clock and new ids.
+// TestCreateRun: a run is recorded running with what was given, the time of
+// the clock and a new id.
 func TestCreateRun(t *testing.T) {
 	f := newRunFixture(t)
-	ctx := t.Context()
 	t0 := f.clock.now()
 
-	q, err := f.s.CreateRun(ctx, NewRun{ProjectID: f.orders.ID,
-		Dir: "/src/orders", Stand: standB, Name: "b", Trigger: TriggerUI,
-		RerunOf: "PREVIOUSRUN23456", Revision: "abc123", Dirty: true,
-		StendVersion: "v1.2.3"})
+	r, err := f.s.CreateRun(t.Context(), NewRun{ProjectID: f.orders.ID,
+		Dir: "/src/orders", Stand: standB, Name: "b", Revision: "abc123",
+		Dirty: true, StendVersion: "v1.2.3", PID: cliPID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Run{ID: q.ID, ProjectID: f.orders.ID, Project: "orders",
-		Dir: "/src/orders", Stand: standB, Name: "b", Status: Queued,
-		Trigger: TriggerUI, RerunOf: "PREVIOUSRUN23456", Revision: "abc123",
-		Dirty: true, StendVersion: "v1.2.3", CreatedAt: t0, UpdatedAt: t0}
-	if !reflect.DeepEqual(q, want) {
-		t.Errorf("queued run\n%+v, want\n%+v", q, want)
+	want := Run{ID: r.ID, ProjectID: f.orders.ID, Project: "orders",
+		Dir: "/src/orders", Stand: standB, Name: "b", Status: Running,
+		Trigger: TriggerCLI, Revision: "abc123", Dirty: true,
+		StendVersion: "v1.2.3", PID: cliPID, AliveAt: t0, CreatedAt: t0,
+		StartedAt: t0, UpdatedAt: t0}
+	if !reflect.DeepEqual(r, want) {
+		t.Errorf("run\n%+v, want\n%+v", r, want)
 	}
-	if !regexp.MustCompile(`^[A-Z2-7]{16}$`).MatchString(q.ID) {
-		t.Errorf("id %q is not of the format of a run id", q.ID)
+	if !regexp.MustCompile(`^[A-Z2-7]{16}$`).MatchString(r.ID) {
+		t.Errorf("id %q is not of the format of a run id", r.ID)
 	}
-	if got := f.run(q.ID); !reflect.DeepEqual(got, q) {
-		t.Errorf("Run of the queued run\n%+v, want\n%+v", got, q)
+	if got := f.run(r.ID); !reflect.DeepEqual(got, r) {
+		t.Errorf("Run of the run\n%+v, want\n%+v", got, r)
 	}
-
-	f.clock.move(time.Second)
-	c := f.cli("", cliPID)
-	t1 := f.clock.now()
-	want = Run{ID: c.ID, ProjectID: f.orders.ID, Project: "orders",
-		Dir: "/src/orders", Status: Running, Trigger: TriggerCLI,
-		PID: cliPID, AliveAt: t1, CreatedAt: t1, StartedAt: t1,
-		UpdatedAt: t1}
-	if !reflect.DeepEqual(c, want) {
-		t.Errorf("run of the CLI\n%+v, want\n%+v", c, want)
-	}
-	if c.ID == q.ID {
-		t.Errorf("two runs with the id %s", c.ID)
-	}
-	if !q.Agent() || c.Agent() {
-		t.Errorf("Agent() of a queued run %t, of a CLI run %t", q.Agent(),
-			c.Agent())
+	if other := f.cli("", cliPID); other.ID == r.ID {
+		t.Errorf("two runs with the id %s", r.ID)
 	}
 }
 
@@ -172,21 +123,15 @@ func TestCreateRun_Invalid(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
 	ok := NewRun{ProjectID: f.orders.ID, Dir: "/src/orders", Stand: standA,
-		Trigger: TriggerRerun}
+		PID: cliPID}
 	for _, tt := range []struct {
 		name   string
 		change func(*NewRun)
 		kind   error
 	}{
 		{"no directory", func(n *NewRun) { n.Dir = "" }, ErrInvalid},
-		{"no trigger", func(n *NewRun) { n.Trigger = "" }, ErrInvalid},
-		{"unknown trigger", func(n *NewRun) { n.Trigger = "cron" }, ErrInvalid},
+		{"no pid", func(n *NewRun) { n.PID = 0 }, ErrInvalid},
 		{"negative pid", func(n *NewRun) { n.PID = -1 }, ErrInvalid},
-		{"CLI without a pid", func(n *NewRun) { n.Trigger = TriggerCLI },
-			ErrInvalid},
-		{"rerun with a pid", func(n *NewRun) { n.PID = cliPID }, ErrInvalid},
-		{"queued without a stand", func(n *NewRun) { n.Stand = "" },
-			ErrInvalid},
 		{"unknown project", func(n *NewRun) { n.ProjectID += 100 },
 			ErrNotFound},
 	} {
@@ -203,16 +148,15 @@ func TestCreateRun_Invalid(t *testing.T) {
 }
 
 // TestCreateRun_BusyStand: a running run on a stand with a running run is
-// refused, naming that run; another stand, runs without a stand and queued
-// runs are not; a stand is free again once its run ends or loses its
-// process.
+// refused, naming that run; another stand and runs without a stand are
+// not; a stand is free again once its run ends or loses its process.
 func TestCreateRun_BusyStand(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
 	first := f.cli(standA, cliPID)
 
 	n := NewRun{ProjectID: f.orders.ID, Dir: "/wt/orders", Stand: standA,
-		Trigger: TriggerCLI, PID: cliPID + 1}
+		PID: cliPID + 1}
 	_, err := f.s.CreateRun(ctx, n)
 	want := "stand stend-orders is busy: run " + first.ID +
 		" is running on it (pid 4242)"
@@ -222,7 +166,6 @@ func TestCreateRun_BusyStand(t *testing.T) {
 	f.cli(standB, cliPID+2)
 	f.cli("", cliPID+3)
 	f.cli("", cliPID+4)
-	f.queue(standA)
 
 	f.finish(first.ID, Passed, "")
 	second, err := f.s.CreateRun(ctx, n)
@@ -230,78 +173,32 @@ func TestCreateRun_BusyStand(t *testing.T) {
 		t.Fatalf("a run on a stand whose run ended: %v", err)
 	}
 
-	// An agent's run makes the stand busy too.
-	f.finish(second.ID, Failed, "")
-	agent := f.claim()
-	if _, err := f.s.CreateRun(ctx, n); !errors.Is(err, ErrConflict) ||
-		!strings.Contains(err.Error(), agent) {
-		t.Errorf("a run on a stand of the agent's run: %v", err)
-	}
-
 	// A run that lost its process is interrupted, and the stand is free.
 	f.clock.move(StaleAfter + time.Millisecond)
 	if _, err := f.s.CreateRun(ctx, n); err != nil {
 		t.Fatalf("a run on a stand of a stale run: %v", err)
 	}
-	f.wantStatus(agent, Interrupted,
-		"its process (pid 777) gave no heartbeat for 60 s")
+	f.wantStatus(second.ID, Interrupted,
+		"its process (pid 4243) gave no heartbeat for 60 s")
 }
 
-// TestRunStates: every transition of a run, with the times and the error
-// it ends with.
+// TestRunStates: a run ends in every state, with the times and the error it
+// ends with.
 func TestRunStates(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		claim  bool // queue the run and claim it; false: a run of the CLI
-		steps  func(*runFixture, string)
 		status Status
 		msg    string
 	}{
-		{name: "claimed, passed", claim: true, status: Passed,
-			steps: func(f *runFixture, id string) { f.finish(id, Passed, "") }},
-		{name: "cli, failed", status: Failed,
-			steps: func(f *runFixture, id string) { f.finish(id, Failed, "") }},
-		{name: "cli, aborted", status: Aborted, msg: "no suites",
-			steps: func(f *runFixture, id string) {
-				f.finish(id, Aborted, "no suites")
-			}},
-		{name: "claimed, canceled when it ends", claim: true,
-			status: Canceled, msg: "suite exited with status 143",
-			steps: func(f *runFixture, id string) {
-				if _, err := f.s.RequestCancel(f.t.Context(), id); err != nil {
-					f.t.Fatal(err)
-				}
-				f.finish(id, Aborted, "suite exited with status 143")
-			}},
-		{name: "claimed, canceled though it passed", claim: true,
-			status: Canceled,
-			steps: func(f *runFixture, id string) {
-				if _, err := f.s.RequestCancel(f.t.Context(), id); err != nil {
-					f.t.Fatal(err)
-				}
-				f.finish(id, Passed, "")
-			}},
-		{name: "ended interrupted by its process", claim: true,
-			status: Interrupted, msg: "the server stopped",
-			steps: func(f *runFixture, id string) {
-				f.finish(id, Interrupted, "the server stopped")
-			}},
+		{Passed, ""},
+		{Failed, ""},
+		{Aborted, "no suites"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(string(tt.status), func(t *testing.T) {
 			f := newRunFixture(t)
-			var id string
-			if tt.claim {
-				id = f.queue(standA).ID
-				f.clock.move(time.Second)
-				if got := f.claim(); got != id {
-					t.Fatalf("claimed %q, want %s", got, id)
-				}
-			} else {
-				id = f.cli(standA, cliPID).ID
-			}
+			id := f.cli(standA, cliPID).ID
 			started := f.clock.now()
 			f.clock.move(time.Minute / 2)
-			tt.steps(f, id)
+			f.finish(id, tt.status, tt.msg)
 			r := f.wantStatus(id, tt.status, tt.msg)
 			now := f.clock.now()
 			if !r.StartedAt.Equal(started) || !r.FinishedAt.Equal(now) ||
@@ -311,26 +208,6 @@ func TestRunStates(t *testing.T) {
 					r.FinishedAt, r.UpdatedAt, started, now, now)
 			}
 		})
-	}
-}
-
-// TestRunStates_Queued: a queued run is canceled at once; it never ran.
-func TestRunStates_Queued(t *testing.T) {
-	f := newRunFixture(t)
-	q := f.queue(standA)
-	f.clock.move(time.Second)
-	r, err := f.s.RequestCancel(t.Context(), q.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := f.clock.now()
-	if r.Status != Canceled || !r.CancelRequested || r.PID != 0 ||
-		!r.StartedAt.IsZero() || !r.FinishedAt.Equal(now) ||
-		!r.UpdatedAt.Equal(now) {
-		t.Errorf("canceled queued run %+v", r)
-	}
-	if got := f.claim(); got != "" {
-		t.Errorf("claimed the canceled run %s", got)
 	}
 }
 
@@ -378,7 +255,7 @@ func TestHeartbeat(t *testing.T) {
 	}
 }
 
-// TestLateWrites: once a run has ended, interrupted, canceled or finished,
+// TestLateWrites: once a run has ended, interrupted or finished,
 // the writes of its process change nothing.
 func TestLateWrites(t *testing.T) {
 	for _, tt := range []struct {
@@ -392,15 +269,6 @@ func TestLateWrites(t *testing.T) {
 				f.t.Fatal(err)
 			}
 			return r
-		}},
-		{"canceled", func(f *runFixture) Run {
-			id := f.queue(standA).ID
-			f.claim()
-			if _, err := f.s.RequestCancel(f.t.Context(), id); err != nil {
-				f.t.Fatal(err)
-			}
-			f.finish(id, Aborted, "")
-			return f.run(id)
 		}},
 		{"passed", func(f *runFixture) Run {
 			r := f.cli(standA, cliPID)
@@ -424,12 +292,6 @@ func TestLateWrites(t *testing.T) {
 				},
 				"Beat": func() (bool, error) {
 					return f.s.Beat(ctx, r.ID, r.PID)
-				},
-				"SetRevision": func() (bool, error) {
-					return f.s.SetRevision(ctx, r.ID, "abc123", true)
-				},
-				"SetGroup": func() (bool, error) {
-					return f.s.SetGroup(ctx, r.ID, r.PID, 5000)
 				},
 				"FinishRun": func() (bool, error) {
 					return f.s.FinishRun(ctx, r.ID, Failed, "late")
@@ -506,239 +368,22 @@ func TestAddResult(t *testing.T) {
 func TestFinishRun_Invalid(t *testing.T) {
 	f := newRunFixture(t)
 	r := f.cli(standA, cliPID)
-	for _, status := range []Status{Queued, Running, "", "done"} {
+	for _, status := range []Status{"queued", Running, "", "done"} {
 		_, err := f.s.FinishRun(t.Context(), r.ID, status, "")
 		if !errors.Is(err, ErrInvalid) {
 			t.Errorf("FinishRun(%q): %v", status, err)
 		}
 	}
 	f.wantStatus(r.ID, Running, "")
-	if _, _, err := f.s.Claim(t.Context(), 0); !errors.Is(err, ErrInvalid) {
-		t.Errorf("Claim by pid 0: %v", err)
-	}
 }
 
-// TestClaim_Order: the agent claims the queued runs by the time they were
-// queued, then in the order they were queued in.
-func TestClaim_Order(t *testing.T) {
-	f := newRunFixture(t)
-	later := f.queue("stend-x").ID
-	f.clock.move(-time.Minute)
-	first := f.queue("stend-y").ID
-	second := f.queue("stend-z").ID
-	f.clock.move(2 * time.Minute)
-
-	for i, want := range []string{first, second, later, ""} {
-		if got := f.claim(); got != want {
-			t.Errorf("claim %d: %q, want %q", i, got, want)
-		}
-	}
-	r := f.run(first)
-	now := f.clock.now()
-	if !r.StartedAt.Equal(now) || !r.AliveAt.Equal(now) ||
-		!r.UpdatedAt.Equal(now) {
-		t.Errorf("claimed run %+v", r)
-	}
-}
-
-// TestClaim_Stands: a stand runs one run at a time, the agent's or the
-// CLI's; different stands run at the same time; a held stand waits for its
-// hold to end; a stand whose run lost its process is free.
-func TestClaim_Stands(t *testing.T) {
-	t.Run("one run per stand", func(t *testing.T) {
-		f := newRunFixture(t)
-		a1 := f.queue(standA).ID
-		a2 := f.queue(standA).ID
-		b1 := f.queue(standB).ID
-		for i, want := range []string{a1, b1, ""} {
-			if got := f.claim(); got != want {
-				t.Errorf("claim %d: %q, want %q", i, got, want)
-			}
-		}
-		f.finish(a1, Passed, "")
-		if got := f.claim(); got != a2 {
-			t.Errorf("claim after the end of %s: %q, want %s", a1, got, a2)
-		}
-	})
-	t.Run("a stand busy with a run of the CLI", func(t *testing.T) {
-		f := newRunFixture(t)
-		c := f.cli(standA, cliPID)
-		a := f.queue(standA).ID
-		if got := f.claim(); got != "" {
-			t.Errorf("claimed %s on a busy stand", got)
-		}
-		f.finish(c.ID, Failed, "")
-		if got := f.claim(); got != a {
-			t.Errorf("claim after the CLI run: %q, want %s", got, a)
-		}
-	})
-	t.Run("held", func(t *testing.T) {
-		f := newRunFixture(t)
-		ctx := t.Context()
-		a := f.queue(standA).ID
-		until := f.clock.now().Add(30 * time.Minute)
-		if err := f.s.Hold(ctx, standA, until, "FAILEDRUN2345678"); err != nil {
-			t.Fatal(err)
-		}
-		b := f.queue(standB).ID
-		if got := f.claim(); got != b {
-			t.Errorf("claim with %s held: %q, want %s", standA, got, b)
-		}
-		f.clock.move(29 * time.Minute)
-		if got := f.claim(); got != "" {
-			t.Errorf("claimed %s on a held stand", got)
-		}
-		f.clock.move(time.Minute)
-		if got := f.claim(); got != a {
-			t.Errorf("claim once the hold ended: %q, want %s", got, a)
-		}
-
-		// A person's hold too; releasing it frees the stand.
-		f.finish(a, Passed, "")
-		a = f.queue(standA).ID
-		until = f.clock.now().Add(2 * time.Hour)
-		if err := f.s.Hold(ctx, standA, until, ByUser); err != nil {
-			t.Fatal(err)
-		}
-		if got := f.claim(); got != "" {
-			t.Errorf("claimed %s on a stand a person holds", got)
-		}
-		if _, err := f.s.Release(ctx, standA, ""); err != nil {
-			t.Fatal(err)
-		}
-		if got := f.claim(); got != a {
-			t.Errorf("claim once released: %q, want %s", got, a)
-		}
-	})
-	t.Run("a stand whose run lost its process", func(t *testing.T) {
-		f := newRunFixture(t)
-		c := f.cli(standA, cliPID)
-		a := f.queue(standA).ID
-		f.clock.move(StaleAfter + time.Millisecond)
-		if got := f.claim(); got != a {
-			t.Errorf("claim on a stand of a stale run: %q, want %s", got, a)
-		}
-		f.wantStatus(c.ID, Interrupted,
-			"its process (pid 4242) gave no heartbeat for 60 s")
-	})
-}
-
-// TestClaim_Concurrent: agents that claim at the same time claim every run
-// once.
-func TestClaim_Concurrent(t *testing.T) {
-	f := newRunFixture(t)
-	const runs, agents = 30, 6
-	for i := range runs {
-		f.queue("stend-s" + strconv.Itoa(i))
-	}
-	var (
-		mu      sync.Mutex
-		claimed = map[string]int{}
-		wg      sync.WaitGroup
-		errs    = make(chan error, agents)
-	)
-	for a := range agents {
-		wg.Go(func() {
-			for {
-				r, ok, err := f.s.Claim(t.Context(), agentPID+a)
-				if err != nil {
-					errs <- err
-					return
-				}
-				if !ok {
-					return
-				}
-				mu.Lock()
-				claimed[r.ID]++
-				mu.Unlock()
-			}
-		})
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
-	}
-	if len(claimed) != runs {
-		t.Errorf("%d runs claimed, want %d", len(claimed), runs)
-	}
-	for id, n := range claimed {
-		if n != 1 {
-			t.Errorf("run %s claimed %d times", id, n)
-		}
-	}
-}
-
-// TestClaim_Running: the agent claims no run of a stand of a run it still
-// executes, though that run has ended, and its sweep leaves the runs it
-// executes running whatever their heartbeat.
-func TestClaim_Running(t *testing.T) {
+// TestInterruptStale: the runs without a heartbeat for StaleAfter are
+// interrupted, those with one stay running; a sweep that finds nothing
+// stale writes nothing.
+func TestInterruptStale(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
-	first := f.queue(standA).ID
-	next := f.queue(standA).ID
-	other := f.queue(standB).ID
-	if got := f.claim(); got != first {
-		t.Fatalf("claimed %s, want %s", got, first)
-	}
-	f.finish(first, Failed, "")
-	r, ok, err := f.s.Claim(ctx, agentPID, first)
-	if err != nil || !ok || r.ID != other {
-		t.Fatalf("Claim with %s executed: %s %t %v, want %s", first, r.ID,
-			ok, err, other)
-	}
-	f.clock.move(StaleAfter + time.Second)
-	if _, _, err := f.s.Claim(ctx, agentPID, first, other); err != nil {
-		t.Fatal(err)
-	}
-	f.wantStatus(other, Running, "")
-	f.wantStatus(next, Queued, "")
-	if got := f.claim(); got != next {
-		t.Errorf("claimed %q once %s is done, want %s", got, first, next)
-	}
-	f.wantStatus(other, Interrupted, "its process (pid 777) gave no "+
-		"heartbeat for 60 s")
-}
-
-// TestUnclaim: a claimed run that has no child yet goes back to the queue
-// as it was; a run of another agent, one with a child or one that ended
-// stays.
-func TestUnclaim(t *testing.T) {
-	f := newRunFixture(t)
-	ctx := t.Context()
-	id := f.queue(standA).ID
-	f.claim()
-	f.clock.move(time.Second)
-	if err := f.s.Unclaim(ctx, id, agentPID+1); err != nil {
-		t.Fatal(err)
-	}
-	f.wantStatus(id, Running, "")
-	if err := f.s.Unclaim(ctx, id, agentPID); err != nil {
-		t.Fatal(err)
-	}
-	r := f.wantStatus(id, Queued, "")
-	if r.PID != 0 || !r.StartedAt.IsZero() || !r.AliveAt.IsZero() ||
-		!r.UpdatedAt.Equal(f.clock.now()) {
-		t.Errorf("unclaimed run %+v", r)
-	}
-	if got := f.claim(); got != id {
-		t.Fatalf("claimed %q, want %s again", got, id)
-	}
-	if ok, err := f.s.SetGroup(ctx, id, agentPID, 999); err != nil || !ok {
-		t.Fatalf("SetGroup: %t, %v", ok, err)
-	}
-	if err := f.s.Unclaim(ctx, id, agentPID); err != nil {
-		t.Fatal(err)
-	}
-	f.wantStatus(id, Running, "")
-}
-
-// TestInterruptStale_Keep: the runs the caller keeps stay running; a
-// sweep that finds nothing stale writes nothing.
-func TestInterruptStale_Keep(t *testing.T) {
-	f := newRunFixture(t)
-	ctx := t.Context()
-	kept := f.cli(standA, cliPID).ID
+	live := f.cli(standA, cliPID).ID
 	stale := f.cli(standB, cliPID+1).ID
 	f.clock.move(time.Second)
 	if n, err := f.s.InterruptStale(ctx); err != nil || n != 0 {
@@ -747,73 +392,65 @@ func TestInterruptStale_Keep(t *testing.T) {
 	if r := f.run(stale); !r.UpdatedAt.Equal(r.CreatedAt) {
 		t.Errorf("a sweep of nothing wrote: updated at %v", r.UpdatedAt)
 	}
+	if ok, err := f.s.Beat(ctx, live, cliPID); err != nil || !ok {
+		t.Fatalf("Beat: %t, %v", ok, err)
+	}
 	f.clock.move(StaleAfter)
-	if n, err := f.s.InterruptStale(ctx, kept); err != nil || n != 1 {
+	if n, err := f.s.InterruptStale(ctx); err != nil || n != 1 {
 		t.Fatalf("InterruptStale: %d, %v", n, err)
 	}
-	f.wantStatus(kept, Running, "")
+	f.wantStatus(live, Running, "")
 	f.wantStatus(stale, Interrupted, "its process (pid 4243) gave no "+
 		"heartbeat for 60 s")
 }
 
-// TestRequestCancel: a queued run is canceled at once, a running run of
-// the agent asked to stop; a running run of the CLI and a run that ended
-// are refused, an unknown run is not found.
-func TestRequestCancel(t *testing.T) {
+// TestInterruptStale_Queue: what the queue of v0.7 left in the history does
+// not look alive: a queued run is interrupted at once, a run of the agent,
+// also one whose cancel was asked, once its heartbeat is stale; a run that
+// was canceled stays so. None of them, nor a hold, keeps a stand busy.
+func TestInterruptStale_Queue(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
-
-	id := f.queue(standA).ID
-	f.claim()
-	f.clock.move(time.Second)
-	r, err := f.s.RequestCancel(ctx, id)
+	old := func(set string) string {
+		t.Helper()
+		id := f.cli("", cliPID).ID
+		err := dbx.NamedExec(ctx, f.s.db, `UPDATE runs SET stand = :stand,
+trigger = 'rerun', rerun_of = 'PREVIOUSRUN23456', `+set+` WHERE id = :id`,
+			map[string]any{"id": id, "stand": standA})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const unstarted = `pid = NULL, alive_at = NULL, started_at = NULL, `
+	queued := old(unstarted + `status = 'queued'`)
+	canceled := old(unstarted + `status = 'canceled', cancel = 1,
+finished_at = created_at`)
+	running := old(`pid = 777, pgid = 5001, cancel = 1`)
+	err := dbx.NamedExec(ctx, f.s.db, `UPDATE envs SET held_by = 'user',
+held_until = :until WHERE id = :id`, map[string]any{"id": standA,
+		"until": millis(f.clock.now().Add(24 * time.Hour))})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Status != Running || !r.CancelRequested ||
-		!r.UpdatedAt.Equal(f.clock.now()) || !r.FinishedAt.IsZero() {
-		t.Errorf("agent run after a cancel request %+v", r)
-	}
+
 	f.clock.move(time.Second)
-	again, err := f.s.RequestCancel(ctx, id)
-	if err != nil || !reflect.DeepEqual(again, r) {
-		t.Errorf("a second request changed the run: %+v, %v", again, err)
+	if n, err := f.s.InterruptStale(ctx); err != nil || n != 1 {
+		t.Fatalf("InterruptStale: %d, %v; want the queued run", n, err)
 	}
-	f.finish(id, Aborted, "")
-	f.wantStatus(id, Canceled, "")
+	r := f.wantStatus(queued, Interrupted,
+		"it never started: stend has no queue any more")
+	if r.Trigger != TriggerRerun || r.RerunOf != "PREVIOUSRUN23456" ||
+		!r.StartedAt.IsZero() || !r.FinishedAt.Equal(f.clock.now()) {
+		t.Errorf("the queued run after the sweep: %+v", r)
+	}
+	f.wantStatus(canceled, Canceled, "")
+	f.wantStatus(running, Running, "")
 
-	_, err = f.s.RequestCancel(ctx, id)
-	if !errors.Is(err, ErrConflict) ||
-		err.Error() != "run "+id+" has ended: canceled" {
-		t.Errorf("cancel of a canceled run: %v", err)
-	}
-
-	c := f.cli(standB, cliPID)
-	_, err = f.s.RequestCancel(ctx, c.ID)
-	want := "run " + c.ID + " runs in a terminal: stop it with Ctrl-C in " +
-		"its terminal (pid 4242)"
-	if !errors.Is(err, ErrConflict) || err.Error() != want {
-		t.Errorf("cancel of a CLI run: %v, want %q", err, want)
-	}
-	if got := f.run(c.ID); got.CancelRequested || got.Status != Running {
-		t.Errorf("CLI run after a refused cancel %+v", got)
-	}
-
-	_, err = f.s.RequestCancel(ctx, "NOSUCHRUN")
-	if !errors.Is(err, ErrNotFound) || err.Error() != "no run NOSUCHRUN" {
-		t.Errorf("cancel of an unknown run: %v", err)
-	}
-
-	// A run whose process is gone has ended, interrupted.
-	f.finish(c.ID, Passed, "")
-	id = f.queue(standA).ID
-	f.claim()
-	f.clock.move(StaleAfter + time.Millisecond)
-	_, err = f.s.RequestCancel(ctx, id)
-	if !errors.Is(err, ErrConflict) || !strings.HasSuffix(err.Error(),
-		"has ended: interrupted") {
-		t.Errorf("cancel of a stale run: %v", err)
-	}
+	f.clock.move(StaleAfter)
+	f.cli(standA, cliPID) // which sweeps first
+	f.wantStatus(running, Interrupted,
+		"its process (pid 777) gave no heartbeat for 60 s")
 }
 
 // TestRuns: the runs come newest first, by project, by status and up to a
@@ -827,7 +464,7 @@ func TestRuns(t *testing.T) {
 	}
 	failed := addRun(t, f.s, f.orders.ID, Failed)
 	f.clock.move(time.Second)
-	queued := f.queue(standA).ID
+	onA := f.cli(standA, cliPID).ID
 	f.clock.move(time.Second)
 	passed := addRun(t, f.s, users.ID, Passed)
 	f.clock.move(time.Second)
@@ -837,11 +474,11 @@ func TestRuns(t *testing.T) {
 		filter RunFilter
 		want   []string
 	}{
-		{RunFilter{}, []string{running, passed, queued, failed}},
-		{RunFilter{Project: "orders"}, []string{queued, failed}},
+		{RunFilter{}, []string{running, passed, onA, failed}},
+		{RunFilter{Project: "orders"}, []string{onA, failed}},
 		{RunFilter{Project: "users", Status: Passed}, []string{passed}},
-		{RunFilter{Status: Queued}, []string{queued}},
-		{RunFilter{Stand: standA}, []string{queued}},
+		{RunFilter{Status: Failed}, []string{failed}},
+		{RunFilter{Stand: standA}, []string{onA}},
 		{RunFilter{Stand: standA, Status: Passed}, nil},
 		{RunFilter{Stand: standB}, nil},
 		{RunFilter{Limit: 2}, []string{running, passed}},
@@ -890,8 +527,8 @@ func TestLatestRuns(t *testing.T) {
 	addRun(t, f.s, f.orders.ID, Failed)
 	f.clock.move(time.Second)
 	addRun(t, f.s, users.ID, Passed)
-	f.queue(standA)
-	newest := f.queue(standB).ID // the same millisecond, later
+	f.cli(standA, cliPID)
+	newest := f.cli(standB, cliPID).ID // the same millisecond, later
 	f.clock.move(time.Second)
 	running := addRun(t, f.s, users.ID, Running)
 
@@ -933,7 +570,7 @@ func TestFileTimes(t *testing.T) {
 	add := func(project int64, status Status, results ...Result) {
 		t.Helper()
 		run, err := f.s.CreateRun(ctx, NewRun{ProjectID: project,
-			Dir: "/src", Trigger: TriggerCLI, PID: cliPID})
+			Dir: "/src", PID: cliPID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -994,7 +631,7 @@ func TestChanged(t *testing.T) {
 	t0 := f.clock.now()
 	a := f.cli(standA, cliPID).ID
 	f.clock.move(time.Second)
-	b := f.queue(standB).ID
+	b := f.cli(standB, cliPID).ID
 	ch, runs, envs := changed(Cursor{})
 	if !reflect.DeepEqual(runs, []string{a, b}) ||
 		!reflect.DeepEqual(envs, []string{standA, standB}) {
@@ -1028,17 +665,17 @@ func TestChanged(t *testing.T) {
 	if _, err := f.s.AddResult(ctx, a, Result{File: "tests/x.hurl"}); err != nil {
 		t.Fatal(err)
 	}
-	until := f.clock.now().Add(time.Hour)
-	if err := f.s.Hold(ctx, standB, until, ByUser); err != nil {
+	err := f.s.EnsureEnv(ctx, standB, f.orders.ID, "/wt/orders", "b")
+	if err != nil {
 		t.Fatal(err)
 	}
 	ch, runs, envs = changed(next)
 	if !reflect.DeepEqual(runs, []string{a}) ||
 		!reflect.DeepEqual(envs, []string{standB}) {
-		t.Errorf("changes after a result and a hold: runs %v, envs %v",
+		t.Errorf("changes after a result and a new directory: runs %v, envs %v",
 			runs, envs)
 	}
-	if ch.Runs[0].Failed != 1 || !ch.Envs[0].Hold.Until.Equal(until) {
+	if ch.Runs[0].Failed != 1 || ch.Envs[0].Dir != "/wt/orders" {
 		t.Errorf("changed rows %+v, %+v", ch.Runs[0], ch.Envs[0])
 	}
 }
@@ -1070,7 +707,7 @@ func TestLatest(t *testing.T) {
 	clock.move(time.Second)
 	f.cli(standA, cliPID)
 	clock.move(time.Second)
-	b := f.queue(standB)
+	b := f.cli(standB, cliPID)
 	cur, err = s.Latest(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1141,275 +778,5 @@ func TestRunID(t *testing.T) {
 			t.Errorf("RunID(%q) = %q, %v; want %v: %s", tt.prefix, id, err,
 				tt.kind, tt.msg)
 		}
-	}
-}
-
-// TestRerun: a rerun queues a run of the same project, directory, stand
-// and copy, which the agent then claims; it ends the hold a failed run
-// left on the stand and keeps a person's, and brings a hidden project
-// back. A run without a stand and a trigger of the CLI are refused.
-func TestRerun(t *testing.T) {
-	f := newRunFixture(t)
-	ctx := t.Context()
-
-	q, err := f.s.CreateRun(ctx, NewRun{ProjectID: f.orders.ID,
-		Dir: "/src/orders", Stand: standB, Name: "b",
-		Trigger: TriggerRerun})
-	if err != nil {
-		t.Fatal(err)
-	}
-	failed := q.ID
-	f.claim()
-	f.finish(failed, Failed, "")
-	held := f.clock.now().Add(30 * time.Minute)
-	if err := f.s.Hold(ctx, standB, held, failed); err != nil {
-		t.Fatal(err)
-	}
-	f.clock.move(time.Second)
-	r, err := f.s.Rerun(ctx, failed, TriggerUI, "v1.2.3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := Run{ID: r.ID, ProjectID: f.orders.ID, Project: "orders",
-		Dir: "/src/orders", Stand: standB, Name: "b", Status: Queued,
-		Trigger: TriggerUI, RerunOf: failed, StendVersion: "v1.2.3",
-		CreatedAt: f.clock.now(), UpdatedAt: f.clock.now()}
-	if !reflect.DeepEqual(r, want) {
-		t.Errorf("rerun\n got %+v\nwant %+v", r, want)
-	}
-	if r.ID == failed || !isRunID(r.ID) {
-		t.Errorf("rerun id %q", r.ID)
-	}
-	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil || ok {
-		t.Errorf("the hold of the failed run stays: %+v, %v", h, err)
-	}
-	if got := f.claim(); got != r.ID {
-		t.Errorf("claimed %q, want the rerun %s", got, r.ID)
-	}
-
-	// A person's hold stays, and the rerun waits for it.
-	f.finish(r.ID, Failed, "")
-	person := Hold{Until: f.clock.now().Add(time.Hour), By: ByUser}
-	if err := f.s.Hold(ctx, standB, person.Until, person.By); err != nil {
-		t.Fatal(err)
-	}
-	r2, err := f.s.Rerun(ctx, r.ID, TriggerRerun, "v1.2.3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r2.Trigger != TriggerRerun || r2.RerunOf != r.ID {
-		t.Errorf("rerun of a rerun %+v", r2)
-	}
-	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil ||
-		!ok || h != person {
-		t.Errorf("a person's hold after a rerun: %+v, %t, %v", h, ok, err)
-	}
-	if got := f.claim(); got != "" {
-		t.Errorf("claimed %s on a stand a person holds", got)
-	}
-
-	// A hidden project comes back with its rerun.
-	if _, err := f.s.RequestCancel(ctx, r2.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.RemoveProject(ctx, "orders"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.s.Rerun(ctx, r2.ID, TriggerUI, ""); err != nil {
-		t.Fatal(err)
-	}
-	ps, err := f.s.Projects(ctx)
-	if err != nil || names(ps) != "orders" {
-		t.Errorf("projects after a rerun of a hidden one: %s, %v",
-			names(ps), err)
-	}
-
-	noStand := f.cli("", cliPID)
-	_, err = f.s.Rerun(ctx, noStand.ID, TriggerUI, "")
-	if !errors.Is(err, ErrInvalid) ||
-		!strings.Contains(err.Error(), "without .stend/stend.yaml") {
-		t.Errorf("rerun of a run without a stand: %v", err)
-	}
-	if _, err := f.s.Rerun(ctx, failed, TriggerCLI, ""); !errors.Is(err,
-		ErrInvalid) {
-		t.Errorf("rerun by the CLI trigger: %v", err)
-	}
-	if _, err := f.s.Rerun(ctx, "NOSUCHRUN", TriggerUI, ""); !errors.Is(err,
-		ErrNotFound) {
-		t.Errorf("rerun of an unknown run: %v", err)
-	}
-	if n, err := f.s.Runs(ctx, RunFilter{}); err != nil || len(n) != 5 {
-		t.Errorf("runs after the refusals: %d, %v; want 5", len(n), err)
-	}
-}
-
-// TestRerun_WhileRunning: a rerun queued while its run still runs keeps
-// that run from holding the stand when it fails, as a rerun after the
-// failure would end the hold: the agent claims the rerun at once. A rerun
-// canceled before the failure keeps nothing.
-func TestRerun_WhileRunning(t *testing.T) {
-	f := newRunFixture(t)
-	ctx := t.Context()
-	f.queue(standB)
-	running := f.claim()
-	r, err := f.s.Rerun(ctx, running, TriggerUI, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.finish(running, Failed, "")
-	until := f.clock.now().Add(30 * time.Minute)
-	if err := f.s.Hold(ctx, standB, until, running); err != nil {
-		t.Fatal(err)
-	}
-	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil || ok {
-		t.Errorf("held with a rerun in the queue: %+v, %v", h, err)
-	}
-	if got := f.claim(); got != r.ID {
-		t.Errorf("claimed %q, want the rerun %s", got, r.ID)
-	}
-
-	r2, err := f.s.Rerun(ctx, r.ID, TriggerUI, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.s.RequestCancel(ctx, r2.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.finish(r.ID, Failed, "")
-	if err := f.s.Hold(ctx, standB, until, r.ID); err != nil {
-		t.Fatal(err)
-	}
-	want := Hold{Until: until, By: r.ID}
-	if h, ok, err := f.s.Held(ctx, standB, f.clock.now()); err != nil ||
-		!ok || h != want {
-		t.Errorf("hold after a canceled rerun: %+v, %t, %v; want %+v", h, ok,
-			err, want)
-	}
-}
-
-// TestSetRevision: a running run gets the revision of its sources and
-// whether they were dirty, as a change the pages show.
-func TestSetRevision(t *testing.T) {
-	f := newRunFixture(t)
-	ctx := t.Context()
-	id := f.queue(standA).ID
-	f.claim()
-	f.clock.move(time.Second)
-	if ok, err := f.s.SetRevision(ctx, id, "abc123", true); err != nil ||
-		!ok {
-		t.Fatalf("SetRevision: %t, %v", ok, err)
-	}
-	r := f.run(id)
-	if r.Revision != "abc123" || !r.Dirty ||
-		!r.UpdatedAt.Equal(f.clock.now()) {
-		t.Errorf("run after SetRevision: %q, dirty %t, updated at %s",
-			r.Revision, r.Dirty, r.UpdatedAt)
-	}
-	if ok, err := f.s.SetRevision(ctx, id, "", false); err != nil || !ok {
-		t.Fatalf("SetRevision outside git: %t, %v", ok, err)
-	}
-	if r := f.run(id); r.Revision != "" || r.Dirty {
-		t.Errorf("run outside git: %q, dirty %t", r.Revision, r.Dirty)
-	}
-	if ok, err := f.s.SetRevision(ctx, "NOSUCHRUN", "abc", false); err !=
-		nil || ok {
-		t.Errorf("SetRevision of an unknown run: %t, %v", ok, err)
-	}
-}
-
-// TestGroups: the agent records the process group of the child of its
-// running run without a change the pages see, and forgets it in any state;
-// the orphans are the runs with a group whose agent went away, interrupted
-// or without a heartbeat for StaleAfter.
-func TestGroups(t *testing.T) {
-	f := newRunFixture(t)
-	ctx := t.Context()
-	orphans := func() []string {
-		t.Helper()
-		runs, err := f.s.Orphans(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ids []string
-		for _, r := range runs {
-			ids = append(ids, r.ID)
-		}
-		return ids
-	}
-
-	a := f.queue(standA).ID
-	b := f.queue(standB).ID
-	f.claim()
-	f.claim()
-	before := f.run(a)
-	f.clock.move(time.Second)
-	if ok, err := f.s.SetGroup(ctx, a, agentPID, 5001); err != nil || !ok {
-		t.Fatalf("SetGroup: %t, %v", ok, err)
-	}
-	if ok, err := f.s.SetGroup(ctx, b, agentPID+1, 5002); err != nil || ok {
-		t.Errorf("SetGroup by another agent: %t, %v", ok, err)
-	}
-	if _, err := f.s.SetGroup(ctx, b, agentPID, 0); !errors.Is(err,
-		ErrInvalid) {
-		t.Errorf("SetGroup of group 0: %v", err)
-	}
-	if ok, err := f.s.SetGroup(ctx, b, agentPID, 5002); err != nil || !ok {
-		t.Fatalf("SetGroup: %t, %v", ok, err)
-	}
-	r := f.run(a)
-	if r.PGID != 5001 || !r.UpdatedAt.Equal(before.UpdatedAt) {
-		t.Errorf("run with a group: pgid %d, updated at %s, want 5001 at %s",
-			r.PGID, r.UpdatedAt, before.UpdatedAt)
-	}
-	if got := orphans(); len(got) != 0 {
-		t.Errorf("orphans of a live agent: %q", got)
-	}
-
-	// Exactly StaleAfter without a heartbeat is alive; a millisecond more
-	// is an orphan, and so is an interrupted run with its group.
-	f.clock.move(StaleAfter - time.Second)
-	if _, err := f.s.Beat(ctx, b, agentPID); err != nil {
-		t.Fatal(err)
-	}
-	if got := orphans(); len(got) != 0 {
-		t.Errorf("orphans at %s: %q", StaleAfter, got)
-	}
-	f.clock.move(time.Millisecond)
-	if got := orphans(); !slices.Equal(got, []string{a}) {
-		t.Errorf("orphans of a stale run: %q, want %s", got, a)
-	}
-	f.clock.move(StaleAfter)
-	if _, err := f.s.InterruptStale(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := orphans(); !slices.Equal(got, []string{a, b}) {
-		t.Errorf("orphans of interrupted runs: %q, want %s, %s", got, a, b)
-	}
-	if err := f.s.ClearGroup(ctx, a); err != nil {
-		t.Fatal(err)
-	}
-	if got := orphans(); !slices.Equal(got, []string{b}) {
-		t.Errorf("orphans after ClearGroup: %q, want %s", got, b)
-	}
-	if r := f.run(a); r.PGID != 0 || r.Status != Interrupted {
-		t.Errorf("run after ClearGroup: pgid %d, %s", r.PGID, r.Status)
-	}
-
-	// An ended run with a group is not an orphan: its child ended it.
-	c := f.queue(standA).ID
-	f.claim()
-	if _, err := f.s.SetGroup(ctx, c, agentPID, 5003); err != nil {
-		t.Fatal(err)
-	}
-	f.finish(c, Passed, "")
-	if got := orphans(); !slices.Equal(got, []string{b}) {
-		t.Errorf("orphans with a passed run: %q, want %s", got, b)
-	}
-	if err := f.s.ClearGroup(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if r := f.run(c); r.PGID != 0 || r.Status != Passed {
-		t.Errorf("passed run after ClearGroup: pgid %d, %s", r.PGID,
-			r.Status)
 	}
 }

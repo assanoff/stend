@@ -1,26 +1,24 @@
 // Package history is the record of stend's runs on this machine: the
 // projects, runs, results and environments in stend.db, and the files of
 // each run under runs/<id>/, in stend's home directory (~/.stend, or
-// $STEND_HOME). The CLI, the server and the agent read and write it only
-// through a Store.
+// $STEND_HOME). The CLI and the server read and write it only through a
+// Store.
 //
-// Several processes write it at once (parallel stend suite runs, the
-// agent's children, the server): the database is in WAL mode, every
+// Several processes write it at once (parallel stend suite runs,
+// the server): the database is in WAL mode, every
 // transaction begins immediate, and a busy writer is waited for. Times are
 // stored as Unix milliseconds.
 //
-// The runs table is also the queue of the agent: a run is queued, the
-// agent claims it (Claim), a process executes it and keeps it alive with a
-// heartbeat (Beat), and it ends in one of the final states. Every change
-// of a running run is conditional on its being running, so a late write of
-// a process whose run has ended changes nothing.
+// The process that executes a run keeps it alive with a heartbeat (Beat)
+// until it ends in one of the final states. Every change of a running run
+// is conditional on its being running, so a late write of a process whose
+// run has ended changes nothing.
 package history
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -45,7 +43,7 @@ var (
 	// ErrNotFound: no such project, environment or run.
 	ErrNotFound = errors.New("not found")
 	// ErrConflict: the change conflicts with the state of the history, as
-	// removing a project that has a queued or running run.
+	// removing a project that has a running run.
 	ErrConflict = errors.New("conflict")
 	// ErrInvalid: the input of the change is not valid.
 	ErrInvalid = errors.New("invalid input")
@@ -111,22 +109,9 @@ func Open(ctx context.Context, home string, opts ...Option) (*Store, error) {
 	return s, nil
 }
 
-// Exists tells whether home holds a history: a run was recorded there, or
-// a command opened it. A command that only reads the history, or ends a
-// hold, need not make one where none is.
-func Exists(home string) bool {
-	_, err := os.Stat(filepath.Join(home, dbFile))
-	return !errors.Is(err, fs.ErrNotExist)
-}
-
 // Close closes the database.
 func (s *Store) Close() error {
 	return s.db.Close()
-}
-
-// Home returns the home directory of the history.
-func (s *Store) Home() string {
-	return s.home
 }
 
 // RunDir returns the directory of the files of the run id: runs/<id>/ in

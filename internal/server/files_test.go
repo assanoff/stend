@@ -38,7 +38,7 @@ func TestRunFiles(t *testing.T) {
 	writeFile(t, filepath.Join(outside, "secret.txt"), secret)
 	links := map[string]string{
 		"report/leak.txt": "../../../secret.txt",
-		"report/abs.txt":  filepath.Join(s.store.Home(), "secret.txt"),
+		"report/abs.txt":  filepath.Join(s.cfg.Home, "secret.txt"),
 		"report/out":      outside,
 		"report/log.txt":  "../log.txt", // inside: served
 	}

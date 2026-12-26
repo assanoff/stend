@@ -45,15 +45,14 @@ var heartbeatEvery = history.HeartbeatEvery
 // test --parallel: the history takes concurrent writes, and mu guards the
 // state here. finish comes after all of them.
 type recorder struct {
-	store *history.Store
-	id    string
-	// project is the ID of the run's project; 0 for a run attached to.
-	project int64
+	store   *history.Store
+	id      string
+	project int64 // the ID of the run's project
 	// ctx is the context of the writes: it outlives a Ctrl-C, so that the
 	// run still ends aborted.
 	ctx  context.Context
 	warn io.Writer
-	// stopBeat stops the heartbeat; nil when another process keeps it.
+	// stopBeat stops the heartbeat; nil before it starts.
 	stopBeat func()
 
 	mu sync.Mutex
@@ -127,7 +126,6 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 		Dir:          ref.Dir,
 		Stand:        standID,
 		Name:         copyName,
-		Trigger:      history.TriggerCLI,
 		Revision:     rev,
 		Dirty:        dirty,
 		StendVersion: version.String(),
@@ -135,87 +133,6 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 	})
 	r.id = run.ID
 	return err
-}
-
-// attachRecord attaches to the run id of the history, which the agent
-// claimed and keeps alive: this process records into it, its warnings go
-// to warn. A run that is not running, or a history that cannot be read,
-// is an error, and the run stays as it is.
-func attachRecord(ctx context.Context, id string,
-	warn io.Writer) (*recorder, history.Run, error) {
-	off, err := historyOff()
-	if err == nil && off {
-		err = fmt.Errorf("%s=%s turns the history off",
-			manifest.HistoryVar, os.Getenv(manifest.HistoryVar))
-	}
-	if err != nil {
-		return nil, history.Run{}, fmt.Errorf("--run %s: %w", id, err)
-	}
-	r := &recorder{ctx: context.WithoutCancel(ctx), warn: warn, id: id}
-	run, err := r.open(id)
-	if err != nil {
-		r.close()
-		return nil, history.Run{}, fmt.Errorf("--run %s: %w", id, err)
-	}
-	return r, run, nil
-}
-
-// open opens the history of stend's home and returns the running run id.
-func (r *recorder) open(id string) (history.Run, error) {
-	home, err := manifest.Home()
-	if err != nil {
-		return history.Run{}, err
-	}
-	if r.store, err = history.Open(r.ctx, home); err != nil {
-		return history.Run{}, fmt.Errorf("history: %w", err)
-	}
-	run, err := r.store.Run(r.ctx, id)
-	if err != nil {
-		return history.Run{}, err
-	}
-	if run.Status != history.Running {
-		return history.Run{}, fmt.Errorf("the run is %s, not running",
-			run.Status)
-	}
-	return run, nil
-}
-
-// revision records the revision of the sources of the target t, and
-// whether they have uncommitted changes, in the run r attached to: the
-// agent queued it without them.
-func (r *recorder) revision(t *target) {
-	rev, dirty := gitState(r.ctx, t.sources())
-	r.write(func() error {
-		_, err := r.store.SetRevision(r.ctx, r.id, rev, dirty)
-		return err
-	})
-}
-
-// checkAttached returns an error when run, which --run names, is not a run
-// of the target t: of another directory, or of another stand.
-func checkAttached(run history.Run, t *target) error {
-	dir := t.project().Dir
-	if !environ.SameDir(run.Dir, dir) {
-		return fmt.Errorf("--run %s: the run is of %s, not of %s", run.ID,
-			run.Dir, dir)
-	}
-	standID := ""
-	if t.env != nil {
-		standID = t.env.ID()
-	}
-	if run.Stand != standID {
-		return fmt.Errorf("--run %s: the run is on %s, not on %s", run.ID,
-			standOf(run.Stand), standOf(standID))
-	}
-	return nil
-}
-
-// standOf names the stand id in a message.
-func standOf(id string) string {
-	if id == "" {
-		return "no stand: the project is tested without .stend/stend.yaml"
-	}
-	return "the stand " + id
 }
 
 // historyOff tells whether STEND_HISTORY turns the history off; a value
@@ -477,15 +394,6 @@ func (r *recorder) failed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.err != nil
-}
-
-// warnTo sends the warnings of the recorder to w from now on: those of a
-// run attached before its target was found go where the target's output
-// goes.
-func (r *recorder) warnTo(w io.Writer) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.warn = w
 }
 
 // warnOnce prints the warning of the error that turned the recorder off,

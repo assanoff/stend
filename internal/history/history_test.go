@@ -80,8 +80,8 @@ func TestOpen_NewHome(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if s.Home() != home {
-		t.Errorf("Home() = %q, want %q", s.Home(), home)
+	if s.home != home {
+		t.Errorf("Home() = %q, want %q", s.home, home)
 	}
 	if got, want := s.RunDir("ABC"), filepath.Join(home, "runs", "ABC"); got != want {
 		t.Errorf("RunDir() = %q, want %q", got, want)
@@ -143,31 +143,6 @@ func TestOpen_Reopen(t *testing.T) {
 	}
 	if want, _ := latestVersion(); int64(n) != want {
 		t.Errorf("%d migrations applied, want %d", n, want)
-	}
-}
-
-// TestExists: a home holds a history once Open made it there; a missing
-// home, or one with other files, holds none.
-func TestExists(t *testing.T) {
-	home := t.TempDir()
-	missing := filepath.Join(home, "missing")
-	if err := os.WriteFile(filepath.Join(home, "config.yaml"), nil,
-		0o644); err != nil {
-		t.Fatal(err)
-	}
-	if Exists(home) || Exists(missing) {
-		t.Fatalf("Exists before Open: %t, missing %t", Exists(home),
-			Exists(missing))
-	}
-	s, err := Open(t.Context(), home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !Exists(home) {
-		t.Error("Exists after Open: false")
 	}
 }
 
@@ -346,7 +321,6 @@ func writeAsChild(child string) error {
 		return err
 	}
 	defer s.Close()
-	until := time.Now().Add(time.Hour)
 	for i := range writesPerChild {
 		name := fmt.Sprintf("p%s-%d", child, i)
 		dir := "/src/" + name
@@ -359,9 +333,6 @@ func writeAsChild(child string) error {
 		}
 		id := "stend-" + name
 		if err := s.EnsureEnv(ctx, id, p.ID, dir, ""); err != nil {
-			return err
-		}
-		if err := s.Hold(ctx, id, until, ByUser); err != nil {
 			return err
 		}
 	}
@@ -444,11 +415,6 @@ func TestOpen_ManyProcesses(t *testing.T) {
 	}
 	if want := children * writesPerChild; len(es) != want {
 		t.Errorf("%d environments, want %d", len(es), want)
-	}
-	for _, e := range es {
-		if e.Hold.By != ByUser || e.Hold.Until.IsZero() {
-			t.Errorf("%s: hold %+v", e.ID, e.Hold)
-		}
 	}
 	n, err := dbx.QueryOne[int](ctx, s.db, "SELECT count(*) FROM "+
 		versionTable+" WHERE version_id > 0")

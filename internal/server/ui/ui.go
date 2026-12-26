@@ -45,8 +45,7 @@ type ProjectsView struct {
 type ProjectRow struct {
 	Name string
 	Dir  string
-	// Manifest tells whether Dir has .stend/stend.yaml: the agent can run
-	// the project.
+	// Manifest tells whether Dir has .stend/stend.yaml.
 	Manifest bool
 	Last     LastRun // its latest run; no ID when it has none
 }
@@ -55,7 +54,7 @@ type ProjectRow struct {
 type LastRun struct {
 	ID string
 	// StatusHTML is the markup of the tag of its status, WhenHTML of the
-	// time it started, or was queued when it has not started.
+	// time it started, or was made when it never started.
 	StatusHTML string
 	WhenHTML   string
 	Started    bool // it started: Passed and Failed count
@@ -90,20 +89,17 @@ type RunView struct {
 	// shows no run.
 	Events string
 	// The parts of the run that the events fill, as the markup of the
-	// inner HTML of the elements marked data-sse-status, -actions,
-	// -inputs, -files and -results: its status, its buttons Rerun and
-	// Cancel, its inputs, the links to its files and its results.
+	// inner HTML of the elements marked data-sse-status, -inputs, -files
+	// and -results: its status, its inputs, the links to its files and its
+	// results.
 	StatusHTML  string
-	ActionsHTML string
 	InputsHTML  string
 	FilesHTML   string
 	ResultsHTML string
 	// LogHTML is the markup of the lines of its log so far, which the
-	// events add to; LogNote says why there are none.
+	// events add to.
 	LogHTML string
-	LogNote string
-	// Error says why the run is not shown, or why an action on it was
-	// refused.
+	// Error says why the run is not shown.
 	Error string
 }
 
@@ -114,8 +110,6 @@ type EnvsView struct {
 	// RowsHTML is the markup of the body of the list, <tbody
 	// id="envs-rows">, which the events swap.
 	RowsHTML string
-	// Error says why a hold or a release was refused.
-	Error string
 }
 
 // runsURL is the runs page of the project.

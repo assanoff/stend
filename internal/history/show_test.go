@@ -37,29 +37,3 @@ func TestSuiteFile(t *testing.T) {
 		}
 	}
 }
-
-// TestLabel: the state of a run in a list: waiting while its stand is
-// held, canceling once its cancel is asked.
-func TestLabel(t *testing.T) {
-	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	held := Hold{Until: now.Add(time.Hour), By: ByUser}
-	until := func(t time.Time) string { return t.Format("15:04") }
-	for _, tt := range []struct {
-		r    Run
-		hold Hold
-		want string
-	}{
-		{Run{Status: Queued}, Hold{}, "queued"},
-		{Run{Status: Queued}, held, "waiting: held until 11:00"},
-		{Run{Status: Queued}, Hold{Until: now}, "queued"},
-		{Run{Status: Running}, held, "running"},
-		{Run{Status: Running, CancelRequested: true}, held, "canceling"},
-		{Run{Status: Failed, CancelRequested: true}, held, "failed"},
-	} {
-		if got := tt.r.Label(tt.hold, now, until); got != tt.want {
-			t.Errorf("Label of %s (cancel %t) held until %v = %q, want %q",
-				tt.r.Status, tt.r.CancelRequested, tt.hold.Until, got,
-				tt.want)
-		}
-	}
-}

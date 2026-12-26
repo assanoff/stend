@@ -1,8 +1,5 @@
 -C env= default=
 --addr env=STEND_SERVER_ADDR default=127.0.0.1:7070
---agent env= default=
---workers env= default=2
---hold-on-failure env= default=30m
 --retention env= default=720h
 -d --detach env= default=
 --log env= default=

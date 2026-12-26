@@ -2,10 +2,8 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -22,10 +20,6 @@ import (
 type suiteCommand struct {
 	clientOpts
 	suiteOpts
-	// Run is the run of the history that the agent claimed for this
-	// process: it records into that run instead of a new one.
-	Run string `long:"run" value-name:"ID" hidden:"true" description:"record into the run ID of the history, which the agent claimed"`
-
 	// skipCover leaves out the coverage report after the run, and with it
 	// the restart of the application: stend test without --report.
 	skipCover bool
@@ -57,13 +51,6 @@ func (c *suiteCommand) Execute(args []string) error {
 	if err := noSuites("suite", args); err != nil {
 		return err
 	}
-	if c.Run != "" {
-		ctx, stop := signalContext()
-		defer stop()
-		return c.attached(ctx, func() (*target, error) {
-			return findTarget(c.Name, newStands)
-		})
-	}
 	t, err := findTarget(c.Name, newStands)
 	if err != nil {
 		return err
@@ -91,29 +78,6 @@ func (c *suiteCommand) run(ctx context.Context, t *target) error {
 	return c.recorded(ctx, t, rec)
 }
 
-// attached runs the suites into the run c.Run of the history, which the
-// agent claimed and keeps alive, on the target find returns. A run that is
-// not running is refused as it is; any error after the attach, a target
-// that is not found or not the run's included, ends the run aborted.
-func (c *suiteCommand) attached(ctx context.Context,
-	find func() (*target, error)) error {
-	rec, run, err := attachRecord(ctx, c.Run, os.Stderr)
-	if err != nil {
-		return err
-	}
-	t, err := find()
-	if err == nil {
-		err = checkAttached(run, t)
-	}
-	if err != nil {
-		rec.finish(err, "", "")
-		return err
-	}
-	rec.warnTo(t.stderr)
-	rec.revision(t)
-	return c.recorded(ctx, t, rec)
-}
-
 // recorded runs the suites of the target t until ctx ends; rec records the
 // run, and ends it once the coverage report is built.
 func (c *suiteCommand) recorded(ctx context.Context, t *target,
@@ -138,8 +102,7 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 		names[i] = s.Name
 	}
 	fmt.Fprintf(t.stderr, "[INFO] Suites: %v\n", names)
-	// a run of the agent has had no check of its seeds yet
-	if err := errors.Join(t.checkSeeds(suites), t.checkResets(suites)); err != nil {
+	if err := t.checkResets(suites); err != nil {
 		return err
 	}
 

@@ -484,15 +484,12 @@ func TestProxy_Cache(t *testing.T) {
 }
 
 // TestProxy_NotUp: a stand that is not up, of another checkout or whose
-// state is not known answers a page that says so, with its hold and the
-// command that starts it, which loads again until the UI answers.
+// state is not known answers a page that says so, with the command that
+// starts it, which loads again until the UI answers.
 func TestProxy_NotUp(t *testing.T) {
 	b := newProxyBed(t)
-	ctx := t.Context()
 	b.stand("orders", "")
-	copyB := b.stand("orders", "b")
-	copyC := b.stand("orders", "c")
-	copyD := b.stand("orders", "d")
+	b.stand("orders", "b")
 	billing := b.stand("billing", "")
 	search := b.stand("search", "")
 	b.stand("legacy", "")
@@ -504,51 +501,27 @@ func TestProxy_NotUp(t *testing.T) {
 		Dir: "/elsewhere/billing"})
 	b.drv.set(search, nil, errors.New("cannot connect to the Docker daemon"))
 
-	until := time.Now().Add(time.Hour)
-	for id, by := range map[string]string{copyB: history.ByUser,
-		copyC: "RUNID"} {
-		if err := b.s.store.Hold(ctx, id, until, by); err != nil {
-			t.Fatal(err)
-		}
-	}
-	past := time.Now().Add(-time.Hour)
-	st, err := history.Open(ctx, b.s.cfg.Home,
-		history.WithClock(func() time.Time { return past }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.Hold(ctx, copyD, past.Add(time.Minute),
-		history.ByUser); err != nil {
-		t.Fatal(err)
-	}
-
 	tests := []struct {
 		host   string
 		status int
 		want   []string
 		start  string // the command that starts it; "" for none
-		hold   string // who holds it; "" for none
 	}{
 		{"orders.localhost:7070", 503, []string{
 			"<title>stend-orders is not up</title>", "is-down",
 			"the stand stend-orders is not up: stend up starts it"},
-			"stend -C " + dir + " up", ""},
+			"stend -C " + dir + " up"},
 		{"b.orders.localhost:7070", 503, []string{"stend-orders_b is not up",
 			"stend up --name b starts it"},
-			"stend -C " + dir + " up --name b", "a person"},
-		{"c.orders.localhost:7070", 503, nil,
-			"stend -C " + dir + " up --name c", "the failed run RUNID"},
-		{"d.orders.localhost:7070", 503, nil, // its hold has ended
-			"stend -C " + dir + " up --name d", ""},
+			"stend -C " + dir + " up --name b"},
 		{"billing.localhost:7070", 503, []string{
 			"stend-billing is the stand of another checkout", "is-foreign",
-			"belongs to /elsewhere/billing"}, "", ""},
+			"belongs to /elsewhere/billing"}, ""},
 		{"search.localhost:7070", 502, []string{
 			"The UI of stend-search cannot be shown", "is-error",
-			"cannot connect to the Docker daemon"}, "", ""},
+			"cannot connect to the Docker daemon"}, ""},
 		{"legacy.localhost:7070", 502, []string{"is-error",
-			"no such file or directory"}, "", ""},
+			"no such file or directory"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.host, func(t *testing.T) {
@@ -567,12 +540,6 @@ func TestProxy_NotUp(t *testing.T) {
 			if strings.Contains(a.body, "stand-start") != (tt.start != "") ||
 				tt.start != "" && !strings.Contains(a.body, start) {
 				t.Errorf("the page does not say %q:\n%s", start, a.body)
-			}
-			hold := "by " + tt.hold + ": the agent runs nothing on it"
-			if strings.Contains(a.body, "stand-hold") != (tt.hold != "") ||
-				tt.hold != "" && (!strings.Contains(a.body, hold) ||
-					!strings.Contains(a.body, "<code>stend env hold stend-")) {
-				t.Errorf("the page does not say %q:\n%s", hold, a.body)
 			}
 		})
 	}

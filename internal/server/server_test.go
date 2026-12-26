@@ -93,7 +93,7 @@ func serve(h http.Handler, req *http.Request) answer {
 // address and stops at the end of its context, closing the port and the
 // history.
 func TestServer_StartStop(t *testing.T) {
-	s := newServer(t, Config{Retention: time.Hour, Agent: true, Workers: 2})
+	s := newServer(t, Config{Retention: time.Hour})
 	stop := start(t, s)
 	url := "http://" + s.Addr().String()
 
@@ -108,7 +108,7 @@ func TestServer_StartStop(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusOK ||
 		resp.Header.Get("Content-Type") != "application/json" ||
-		string(body) != fmt.Sprintf(`{"agent":true,"pid":%d}`, os.Getpid()) {
+		string(body) != fmt.Sprintf(`{"pid":%d}`, os.Getpid()) {
 		t.Errorf("GET /health: %s %q %s", resp.Status,
 			resp.Header.Get("Content-Type"), body)
 	}
@@ -139,7 +139,7 @@ func TestServer_Routes(t *testing.T) {
 		body   string
 	}{
 		{name: "health", method: "GET", url: "http://localhost:7070/health",
-			status: 200, body: `{"agent":false,"pid":`},
+			status: 200, body: `{"pid":`},
 		{name: "assets", method: "GET",
 			url: "http://127.0.0.1:7070/assets/favicon.svg", status: 200,
 			body: "<svg"},
@@ -251,67 +251,6 @@ func TestServer_LoopbackAddress(t *testing.T) {
 	}
 }
 
-// TestNew_Agent: the agent needs a worker and a hold after a failure that
-// is not negative; refused before the history is opened.
-func TestNew_Agent(t *testing.T) {
-	for _, tt := range []struct {
-		cfg Config
-		err string
-	}{
-		{Config{Agent: true}, "workers 0: want 1 or more"},
-		{Config{Agent: true, Workers: 1, HoldOnFailure: -time.Minute},
-			"hold on failure -1m0s: want 0 or more"},
-	} {
-		home := filepath.Join(t.TempDir(), "home")
-		tt.cfg.Addr, tt.cfg.Home, tt.cfg.Logger = "127.0.0.1:0", home, quiet
-		if _, err := New(t.Context(), tt.cfg); err == nil ||
-			err.Error() != tt.err {
-			t.Errorf("New: %v, want %q", err, tt.err)
-		}
-		if _, err := os.Stat(home); !os.IsNotExist(err) {
-			t.Errorf("New made the home: %v", err)
-		}
-	}
-	s := newServer(t, Config{Workers: 0})
-	if s.agent != nil {
-		t.Error("an agent without Config.Agent")
-	}
-}
-
-// TestServer_Agent: with Config.Agent the server runs the agent, which
-// executes the queue: a run of a project that has no manifest now ends
-// aborted, saying so.
-func TestServer_Agent(t *testing.T) {
-	s := newServer(t, Config{Agent: true, Workers: 1,
-		Driver: &fakeDriver{}})
-	ctx := t.Context()
-	dir := t.TempDir()
-	p, err := s.store.EnsureProject(ctx, "orders", dir, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: p.ID,
-		Dir: dir, Stand: "stend-orders", Trigger: history.TriggerUI})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop := start(t, s)
-	var end history.Run
-	deadline := time.Now().Add(10 * time.Second)
-	for end.Status != history.Aborted && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-		if end, err = s.store.Run(ctx, r.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := dir + " has no .stend/stend.yaml now: the agent runs the " +
-		"suites of a project on the stand its manifest describes"
-	if end.Status != history.Aborted || end.Error != want {
-		t.Errorf("run %s %q, want aborted %q", end.Status, end.Error, want)
-	}
-	stop()
-}
-
 // TestNew_PortInUse: a port another process listens on is an error, and
 // the history is not opened.
 func TestNew_PortInUse(t *testing.T) {
@@ -347,7 +286,7 @@ func TestNew_InterruptsStale(t *testing.T) {
 	}
 	newRun := func(pid int) string {
 		r, err := st.CreateRun(ctx, history.NewRun{ProjectID: p.ID,
-			Dir: "/src/orders", Trigger: history.TriggerCLI, PID: pid})
+			Dir: "/src/orders", PID: pid})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -484,7 +423,7 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 				}
 				reached = ""
 				req := httptest.NewRequest(tt.method,
-					"http://"+host+"/api/runs/X/rerun", nil)
+					"http://"+host+"/api/projects", nil)
 				for k, v := range tt.header {
 					req.Header.Set(k, strings.ReplaceAll(v, "<host>", host))
 				}

@@ -188,7 +188,7 @@ func (c *downCommand) removeCopies(ctx context.Context, s *stands,
 }
 
 // remove stops and removes the stand env; with -v also its volumes and its
-// state directory. Its hold ends (see stands.release).
+// state directory.
 func (c *downCommand) remove(ctx context.Context, s *stands,
 	env *environ.Env) error {
 	if err := s.driver.Destroy(ctx, env, c.Volumes); err != nil {
@@ -196,7 +196,6 @@ func (c *downCommand) remove(ctx context.Context, s *stands,
 	}
 	if !c.Volumes {
 		fmt.Fprintf(s.stdout, "%s is down\n", env.ID())
-		s.release(ctx, env.ID())
 		return nil
 	}
 	if err := os.RemoveAll(env.StateDir()); err != nil {
@@ -209,7 +208,6 @@ func (c *downCommand) remove(ctx context.Context, s *stands,
 	}
 	fmt.Fprintf(s.stdout, "%s is down, its volumes and state removed\n",
 		env.ID())
-	s.release(ctx, env.ID())
 	return nil
 }
 

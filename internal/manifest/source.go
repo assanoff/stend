@@ -17,8 +17,7 @@ import (
 )
 
 // The variables of the environment that change where stend keeps its own
-// files and what the commands that test a project do. The agent hands its
-// children exactly these.
+// files and what the commands that test a project do.
 const (
 	// HomeVar is the directory of stend's own files, in place of ~/.stend.
 	HomeVar = "STEND_HOME"

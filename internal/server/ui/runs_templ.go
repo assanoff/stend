@@ -48,7 +48,7 @@ func RunsPage(v RunsView) templ.Component {
 				}()
 			}
 			ctx = templ.InitializeContext(ctx)
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"page-header\"><div><h1>Runs</h1><p class=\"page-description\">The runs of the history, newest first: stend suite in a terminal, and the runs the agent executes.</p></div></div><form class=\"runs-filter\" method=\"get\" action=\"/runs\"><div class=\"form-group\"><label class=\"form-label\" for=\"runs-project\">Project</label> <select id=\"runs-project\" name=\"project\" class=\"form-select\"><option value=\"\">All projects</option> ")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"page-header\"><div><h1>Runs</h1><p class=\"page-description\">The runs of the history, newest first: every stend suite and stend test records one.</p></div></div><form class=\"runs-filter\" method=\"get\" action=\"/runs\"><div class=\"form-group\"><label class=\"form-label\" for=\"runs-project\">Project</label> <select id=\"runs-project\" name=\"project\" class=\"form-select\"><option value=\"\">All projects</option> ")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

@@ -106,9 +106,7 @@ stend prune       # the stands of this machine whose project directory is gone
   A copy another checkout started is left alone, with a warning.
 - `down -v` keeps the latest report of the default stand.
 - `prune` asks first, unless `-y`. It touches only compose projects all of whose containers carry
-  the label `stend.io/managed`, and leaves [held](history.md#hold-a-stand) stands alone. When
-  `stend.db` exists but cannot be read, as that of a newer stend, it refuses to run, since it
-  cannot tell which stands are held.
+  the label `stend.io/managed`.
 
 Neither removes the images compose built. List them with:
 

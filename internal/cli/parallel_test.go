@@ -234,7 +234,7 @@ func (tc *testCase) earlier(t *testing.T, status history.Status,
 		t.Fatal(err)
 	}
 	r, err := s.CreateRun(ctx, history.NewRun{ProjectID: p.ID, Dir: tc.root,
-		Stand: firstID, Trigger: history.TriggerCLI, PID: 1})
+		Stand: firstID, PID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

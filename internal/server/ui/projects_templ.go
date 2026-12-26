@@ -112,7 +112,7 @@ func Projects(v ProjectsView) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "Add</button></div><p class=\"project-add-hint\">An absolute path: the directory of <span class=\"code\">.stend/stend.yaml</span> or one below it. A directory without one is recorded under its name, and the agent cannot run it.</p></form>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "Add</button></div><p class=\"project-add-hint\">An absolute path: the directory of <span class=\"code\">.stend/stend.yaml</span> or one below it. A directory without one is recorded under its name.</p></form>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -237,7 +237,7 @@ func projectRow(p ProjectRow) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		if !p.Manifest {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "<span class=\"tag tag-gray\" title=\"No .stend/stend.yaml: stend suite records its runs, the agent cannot run it\">no manifest</span>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "<span class=\"tag tag-gray\" title=\"No .stend/stend.yaml: stend suite records its runs\">no manifest</span>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

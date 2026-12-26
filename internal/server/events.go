@@ -3,8 +3,8 @@ package server
 // Live events for the pages: GET /events streams, as server-sent events,
 // the HTML fragments that htmx 4 swaps into a page while the history
 // changes (hx-sse:connect of internal/ui/assets/hx-sse.js). The history is
-// written by other processes, stend suite in a terminal and the children
-// of the agent, so the server polls it: one poller reads what was written
+// written by other processes, stend suite in a terminal, so the server
+// polls it: one poller reads what was written
 // (history.Store.Changed) once a second while a page listens, and hands
 // it to the stream of every page, which sends what changed in that page.
 //
@@ -24,20 +24,18 @@ package server
 //	<section hx-sse:connect="/events?run=<id>"
 //	    hx-target="find [data-sse-log]" hx-swap="beforeend">
 //	  <div data-sse-status>runStatus</div>
-//	  <div data-sse-actions>runActions</div>
 //	  <div data-sse-inputs>runInputs</div>
 //	  <div data-sse-files>runFileLinks</div>
 //	  <div data-sse-results>runResults</div>
 //	  <div data-sse-log>sse.LinesHTML</div>
 //	</section>
 //
-//   - at the start: the parts status, actions, inputs, files and results
+//   - at the start: the parts status, inputs, files and results
 //     (sse.Part, the inner HTML of the element marked data-sse-<part>), the
 //     part log emptied, then the complete lines of runs/<id>/log.txt so
 //     far, as lines (sse.Lines): those of its last logMax bytes, after a
 //     line that says where the rest is when there is more;
-//   - when the run is written, or the hold of its stand changes or ends:
-//     the parts of the run that changed;
+//   - when the run is written: the parts of the run that changed;
 //   - once a second, the new complete lines of the log: lines (sse.Lines),
 //     one <div> each, which go to the end of the log, the target of the
 //     section.
@@ -55,8 +53,7 @@ package server
 //     its filter (a new run): the whole list, <tbody id="runs-rows"
 //     hx-swap-oob="true">, newest first, or with a row that says there is
 //     none;
-//   - when a run of the list is written, or the hold of the stand of a
-//     queued one changes or ends: its row, <tr id="run-<id>"
+//   - when a run of the list is written: its row, <tr id="run-<id>"
 //     hx-swap-oob="true">.
 //
 // The environments page (GET /envs of pages.go), GET /events?page=envs:
@@ -69,11 +66,11 @@ package server
 //     or with a row that says there is none;
 //   - the row of an environment, <tr id="env-<id>" hx-swap-oob="true">,
 //     when it differs from the one the page shows: when the environment
-//     is written (its hold), or the latest run of its stand is another one
-//     or has another status, with the state of its stand looked up again;
-//     when the hold it shows ends; and when the state of its stand
-//     changed, which the stream looks up for every stand once stateEvery,
-//     since stend up and stend down in a terminal write nothing.
+//     is written, or the latest run of its stand is another one or has
+//     another status, with the state of its stand looked up again; and
+//     when the state of its stand changed, which the stream looks up for
+//     every stand once stateEvery, since stend up and stend down in a
+//     terminal write nothing.
 //
 // The lists are tables, so a list is swapped as its <tbody> and a row as
 // its <tr>, never inside the <div> of sse.Part: the HTML parser drops a
@@ -127,11 +124,10 @@ const (
 )
 
 // The parts of the run page that its stream fills (sse.Part): the elements
-// marked data-sse-status, data-sse-actions, data-sse-inputs,
-// data-sse-files, data-sse-results and data-sse-log.
+// marked data-sse-status, data-sse-inputs, data-sse-files,
+// data-sse-results and data-sse-log.
 const (
 	partStatus  = "status"
-	partActions = "actions"
 	partInputs  = "inputs"
 	partFiles   = "files"
 	partResults = "results"
@@ -154,16 +150,6 @@ type batch struct {
 func (b batch) hasRun(id string) bool {
 	for _, r := range b.runs {
 		if r.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
-// hasEnv tells whether b holds the environment id.
-func (b batch) hasEnv(id string) bool {
-	for _, e := range b.envs {
-		if e.ID == id {
 			return true
 		}
 	}
@@ -473,12 +459,11 @@ func writeMessages(w http.ResponseWriter, rc *http.ResponseController,
 }
 
 // runStream is the stream of the page of the run id: the parts of the run
-// (runView.parts) and its log.
+// (runParts) and its log.
 type runStream struct {
 	s     *Server
 	id    string
 	run   history.Run       // the run as the page shows it
-	held  time.Time         // the end of the hold of its stand it shows
 	shown map[string]string // the markup of the parts the page shows
 	logAt int64             // the end of the log the page shows
 }
@@ -491,30 +476,22 @@ func (st *runStream) start(ctx context.Context) ([]message, error) {
 		return nil, err
 	}
 	st.shown = map[string]string{}
-	msgs, err := st.parts(ctx, run)
-	if err != nil {
-		return nil, err
-	}
+	msgs := st.parts(run)
 	log, err := st.logStart()
 	return append(msgs, log...), err
 }
 
-// update returns the parts of the run that changed when b writes it or its
-// stand, or when the hold of its stand that the page shows ended, and the
-// new lines of its log.
+// update returns the parts of the run that changed when b writes it, and
+// the new lines of its log.
 func (st *runStream) update(ctx context.Context,
 	b batch) ([]message, error) {
 	var msgs []message
-	stand := st.run.Stand
-	ended := !st.held.IsZero() && !st.held.After(time.Now())
-	if ended || b.hasRun(st.id) || (stand != "" && b.hasEnv(stand)) {
+	if b.hasRun(st.id) {
 		run, err := st.s.store.Run(ctx, st.id)
 		if err != nil {
 			return nil, err
 		}
-		if msgs, err = st.parts(ctx, run); err != nil {
-			return nil, err
-		}
+		msgs = st.parts(run)
 	}
 	log, err := st.logNext()
 	return append(msgs, log...), err
@@ -522,28 +499,17 @@ func (st *runStream) update(ctx context.Context,
 
 // parts returns the parts of the run that differ from those the page
 // shows.
-func (st *runStream) parts(ctx context.Context,
-	run history.Run) ([]message, error) {
+func (st *runStream) parts(run history.Run) []message {
 	st.run = run
-	v := runView{run: run, files: st.s.keptFiles(run.ID),
-		agent: st.s.cfg.Agent, now: time.Now()}
-	if run.Stand != "" {
-		var err error
-		v.hold, _, err = st.s.store.Held(ctx, run.Stand, v.now)
-		if err != nil {
-			return nil, err
-		}
-	}
-	st.held = v.hold.Until
 	var msgs []message
-	for _, p := range v.parts() {
+	for _, p := range runParts(run, st.s.keptFiles(run.ID)) {
 		if old, ok := st.shown[p.name]; ok && old == p.markup {
 			continue
 		}
 		st.shown[p.name] = p.markup
 		msgs = append(msgs, message{part: p.name, markup: p.markup})
 	}
-	return msgs, nil
+	return msgs
 }
 
 // logStart returns the log of the run so far: the part emptied, then the
@@ -661,15 +627,13 @@ func logLines(text []byte) []string {
 	return lines
 }
 
-// runsStream is the stream of the runs page: the runs of its filter, with
-// the holds of their stands.
+// runsStream is the stream of the runs page: the runs of its filter.
 type runsStream struct {
 	s      *Server
 	filter history.RunFilter
-	ids    []string                // the runs the page shows, in order
-	runs   map[string]history.Run  // the same, as last written
-	holds  map[string]history.Hold // the holds of the stands, by id
-	rows   map[string]string       // the rows of the runs the page shows
+	ids    []string               // the runs the page shows, in order
+	runs   map[string]history.Run // the same, as last written
+	rows   map[string]string      // the rows of the runs the page shows
 }
 
 // start returns the whole list.
@@ -678,29 +642,21 @@ func (st *runsStream) start(ctx context.Context) ([]message, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.holds, err = st.s.store.Holds(ctx); err != nil {
-		return nil, err
-	}
-	now := time.Now()
 	st.ids = make([]string, len(runs))
 	st.runs = make(map[string]history.Run, len(runs))
 	st.rows = make(map[string]string, len(runs))
 	for i, r := range runs {
 		st.ids[i], st.runs[r.ID] = r.ID, r
-		st.rows[r.ID] = runRow(r, st.holds[r.Stand], now, true)
+		st.rows[r.ID] = runRow(r, true)
 	}
-	return []message{{markup: runsBody(runs, st.holds, now, true)}}, nil
+	return []message{{markup: runsBody(runs, true)}}, nil
 }
 
-// update returns the rows of the list that differ from those the page
-// shows: of the runs b writes, and of the queued ones whose stand b holds
-// or releases, or whose hold ended. A run b brings into the filter, a new
-// one, gives the whole list again.
+// update returns the rows of the runs b writes that differ from those the
+// page shows. A run b brings into the filter, a new one, gives the whole
+// list again.
 func (st *runsStream) update(ctx context.Context,
 	b batch) ([]message, error) {
-	for _, e := range b.envs {
-		st.holds[e.ID] = e.Hold
-	}
 	for _, r := range b.runs {
 		if _, ok := st.runs[r.ID]; ok {
 			st.runs[r.ID] = r
@@ -710,12 +666,9 @@ func (st *runsStream) update(ctx context.Context,
 			return st.start(ctx)
 		}
 	}
-	now := time.Now()
 	var out strings.Builder
 	for _, id := range st.ids {
-		r := st.runs[id]
-		if row := runRow(r, st.holds[r.Stand], now, true); row !=
-			st.rows[id] {
+		if row := runRow(st.runs[id], true); row != st.rows[id] {
 			st.rows[id] = row
 			out.WriteString(row)
 		}
@@ -749,15 +702,14 @@ func (st *envsStream) start(ctx context.Context) ([]message, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	st.views = make(map[string]envView, len(views))
 	st.rows = make(map[string]string, len(views))
 	for _, v := range views {
 		st.views[v.env.ID] = v
-		st.rows[v.env.ID] = envRow(v, now, true)
+		st.rows[v.env.ID] = envRow(v, true)
 	}
-	st.looked = now
-	return []message{{markup: envsBody(views, now, true)}}, nil
+	st.looked = time.Now()
+	return []message{{markup: envsBody(views, true)}}, nil
 }
 
 // update returns the rows that differ from those the page shows. The
@@ -817,10 +769,9 @@ func (st *envsStream) update(ctx context.Context,
 			st.looked = time.Now()
 		}
 	}
-	now := time.Now()
 	var out strings.Builder
 	for _, id := range slices.Sorted(maps.Keys(st.views)) {
-		if row := envRow(st.views[id], now, true); row != st.rows[id] {
+		if row := envRow(st.views[id], true); row != st.rows[id] {
 			st.rows[id] = row
 			out.WriteString(row)
 		}

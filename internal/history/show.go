@@ -14,41 +14,6 @@ import (
 // ShortTime is the layout of a time in a list of runs: Dec 19 10:23.
 const ShortTime = "Jan 02 15:04"
 
-// Holder names who holds the environment, for a person: "a person", or
-// "the failed run <id>".
-func (h Hold) Holder() string {
-	if h.By == ByUser {
-		return "a person"
-	}
-	return "the failed run " + h.By
-}
-
-// Label returns the state of the run r as a list of runs shows it: its
-// status; "waiting: held until <until>" for a queued run whose stand hold
-// holds at now, the end of the hold as until writes it; "canceling" for a
-// running run whose cancel was requested.
-func (r Run) Label(hold Hold, now time.Time,
-	until func(time.Time) string) string {
-	switch {
-	case r.Waiting(hold, now):
-		return "waiting: held until " + until(hold.Until)
-	case r.Canceling():
-		return "canceling"
-	}
-	return string(r.Status)
-}
-
-// Waiting tells whether the run r is queued and waits at now for hold,
-// the hold of its stand, to end.
-func (r Run) Waiting(hold Hold, now time.Time) bool {
-	return r.Status == Queued && hold.Active(now)
-}
-
-// Canceling tells whether the run r runs and its cancel was requested.
-func (r Run) Canceling() bool {
-	return r.Status == Running && r.CancelRequested
-}
-
 // RunFiles tells which files of a run its directory keeps: the report, the
 // coverage report and the log.
 type RunFiles struct {

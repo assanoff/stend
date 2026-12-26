@@ -95,7 +95,7 @@ func (b *hubBed) cli() history.Run {
 	b.t.Helper()
 	r, err := b.store.CreateRun(b.t.Context(), history.NewRun{
 		ProjectID: b.orders.ID, Dir: "/src/orders",
-		Trigger: history.TriggerCLI, PID: 4242})
+		PID: 4242})
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -213,18 +213,18 @@ func TestHub_RunChanges(t *testing.T) {
 	}
 	got = next(t, ch)
 	if len(got.envs) != 1 || len(got.runs) != 0 ||
-		!got.envs[0].Hold.Until.IsZero() {
+		got.envs[0].Dir != "/src/orders" {
 		t.Fatalf("the environment: %+v", got)
 	}
 	// In the same millisecond as the environment.
-	until := b.clock.now().Add(time.Hour)
-	if err := b.store.Hold(ctx, "stend-orders", until,
-		history.ByUser); err != nil {
+	err = b.store.EnsureEnv(ctx, "stend-orders", b.orders.ID, "/wt/orders",
+		"")
+	if err != nil {
 		t.Fatal(err)
 	}
 	got = next(t, ch)
-	if len(got.envs) != 1 || !got.envs[0].Hold.Until.Equal(until) {
-		t.Errorf("the hold: %+v", got)
+	if len(got.envs) != 1 || got.envs[0].Dir != "/wt/orders" {
+		t.Errorf("the environment in another directory: %+v", got)
 	}
 
 	// Nothing comes out again.
@@ -505,7 +505,7 @@ func TestRepeats(t *testing.T) {
 		t.Errorf("the same rows again: %+v", got)
 	}
 	bRun.Passed = 1
-	e.Hold.By = history.ByUser
+	e.Dir = "/wt/orders"
 	again = history.Changes{Runs: []history.Run{bRun},
 		Envs: []history.Env{e}, Next: ch.Next}
 	if got := p.fresh(again); len(got.runs) != 1 || got.runs[0].Passed != 1 ||
@@ -616,7 +616,7 @@ func TestEvents_Run(t *testing.T) {
 	ctx := t.Context()
 	r, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: orders.ID,
 		Dir: "/src/orders", Stand: "stend-orders",
-		Trigger: history.TriggerCLI, PID: os.Getpid()})
+		PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,6 @@ func TestEvents_Run(t *testing.T) {
 
 	e := openEvents(t, s, "?run="+r.ID)
 	e.want("status", part(partStatus), `run-status">running<`)
-	e.want("actions", part(partActions), "/rerun", "Ctrl-C")
 	e.want("inputs", part(partInputs), "/src/orders")
 	e.want("files", part(partFiles), "/log.txt")
 	e.want("results", part(partResults), "no results yet")
@@ -670,11 +669,6 @@ func TestEvents_Run(t *testing.T) {
 	}
 	e.want("status at the end", part(partStatus), `run-status">failed<`,
 		", took ", `<p class="run-error">1 file failed</p>`)
-	m := e.want("actions at the end", part(partActions), "/rerun")
-	if strings.Contains(m, "Cancel") {
-		t.Errorf("an ended run can be canceled: %s", m)
-	}
-
 	// The results did not change at the end: the log comes next.
 	f, err = os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -692,55 +686,6 @@ func TestEvents_Run(t *testing.T) {
 	}
 }
 
-// TestEvents_RunQueued: the status of a queued run says that its stand is
-// held, and changes when the hold does.
-func TestEvents_RunQueued(t *testing.T) {
-	s, orders := newEventsServer(t, &fakeDriver{}, "/src/orders")
-	ctx := t.Context()
-	err := s.store.EnsureEnv(ctx, "stend-orders", orders.ID, "/src/orders",
-		"")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: orders.ID,
-		Dir: "/src/orders", Stand: "stend-orders",
-		Trigger: history.TriggerRerun})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := openEvents(t, s, "?run="+r.ID)
-	e.want("status", part(partStatus), `run-status">queued<`)
-	e.want("actions", part(partActions), "/cancel")
-	e.want("inputs", part(partInputs))
-	e.want("files", part(partFiles), "No files yet")
-	e.want("results", part(partResults))
-	e.want("log", part(partLog))
-
-	err = s.store.Hold(ctx, "stend-orders", time.Now().Add(time.Hour),
-		history.ByUser)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.want("status when held", part(partStatus), "waiting: held until",
-		"the stand is held until", "by a person")
-
-	// Its results did not change: the status, the buttons, the revision it
-	// no longer waits for and the files.
-	if _, err := s.store.RequestCancel(ctx, r.ID); err != nil {
-		t.Fatal(err)
-	}
-	e.want("status when canceled", part(partStatus),
-		`run-status">canceled<`)
-	if m := e.want("actions when canceled", part(partActions),
-		"/rerun"); strings.Contains(m, "/cancel") {
-		t.Errorf("a canceled run can be canceled: %s", m)
-	}
-	e.want("inputs when canceled", part(partInputs),
-		"unknown: not in git, or the suites did not start")
-	e.want("files when canceled", part(partFiles),
-		"No report, coverage report or log is kept for this run.")
-}
-
 // TestEvents_Refused: a stream of nothing known is refused before it
 // starts.
 func TestEvents_Refused(t *testing.T) {
@@ -752,7 +697,7 @@ func TestEvents_Refused(t *testing.T) {
 		"":                              {400, "want ?run=<id>"},
 		"?page=projects":                {400, "want ?run=<id>"},
 		"?run=ABC&page=runs":            {400, "want ?run=<id>"},
-		"?page=runs&status=done":        {400, "status done: want queued"},
+		"?page=runs&status=done":        {400, "status done: want running"},
 		"?page=runs&limit=-1":           {400, "limit -1: want a number"},
 		"?run=NOSUCHRUN2345678":         {404, "no run NOSUCHRUN2345678"},
 		"?run=../../etc/passwd":         {404, "no run ../../etc/passwd"},
@@ -768,8 +713,8 @@ func TestEvents_Refused(t *testing.T) {
 }
 
 // TestEvents_Runs: the stream of the runs page starts with the list of its
-// filter, then swaps the rows that change, the queued ones whose stand is
-// held too, and the whole list for a new run.
+// filter, then swaps the rows that change, and the whole list for a new
+// run.
 func TestEvents_Runs(t *testing.T) {
 	s, orders := newEventsServer(t, &fakeDriver{}, "/src/orders")
 	ctx := t.Context()
@@ -777,14 +722,9 @@ func TestEvents_Runs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = s.store.EnsureEnv(ctx, "stend-orders", orders.ID, "/src/orders",
-		"")
-	if err != nil {
-		t.Fatal(err)
-	}
 	passed, err := s.store.CreateRun(ctx, history.NewRun{
 		ProjectID: orders.ID, Dir: "/src/orders", Stand: "stend-orders",
-		Name: "", Trigger: history.TriggerCLI, PID: os.Getpid()})
+		Name: "", PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,58 +732,58 @@ func TestEvents_Runs(t *testing.T) {
 		""); err != nil {
 		t.Fatal(err)
 	}
-	queued, err := s.store.Rerun(ctx, passed.ID, history.TriggerUI, "v1")
+	running, err := s.store.CreateRun(ctx, history.NewRun{
+		ProjectID: orders.ID, Dir: "/src/orders", Stand: "stend-orders",
+		PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	e := openEvents(t, s, "?page=runs&project=orders")
 	m := e.want("the list", `<tbody id="runs-rows" hx-swap-oob="true">`,
-		`<tr id="run-`+queued.ID+`" class="run-row is-queued">`,
+		`<tr id="run-`+running.ID+`" class="run-row is-running">`,
 		`<tr id="run-`+passed.ID+`" class="run-row is-passed">`,
 		`<a href="/runs/`+passed.ID+`">`, `run-status">passed<`)
-	if strings.Index(m, queued.ID) > strings.Index(m, passed.ID) {
+	if strings.Index(m, running.ID) > strings.Index(m, passed.ID) {
 		t.Errorf("the list is not newest first:\n%s", m)
 	}
 
-	// A run of another project: nothing; the hold of the stand of the
-	// queued run: its row.
+	// A run of another project: nothing; a result of the running run: its
+	// row.
 	if _, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: legacy.ID,
-		Dir: "/src/legacy", Trigger: history.TriggerCLI,
-		PID: os.Getpid()}); err != nil {
+		Dir: "/src/legacy", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	err = s.store.Hold(ctx, "stend-orders", time.Now().Add(time.Hour),
-		history.ByUser)
-	if err != nil {
+	if _, err := s.store.AddResult(ctx, running.ID, history.Result{
+		File: "tests/orders/list.hurl", OK: true}); err != nil {
 		t.Fatal(err)
 	}
-	m = e.want("the held queued run",
-		`<tr id="run-`+queued.ID+`" class="run-row is-queued"`+
-			` hx-swap-oob="true">`, "waiting: held until")
+	m = e.want("the running run",
+		`<tr id="run-`+running.ID+`" class="run-row is-running"`+
+			` hx-swap-oob="true">`, `<td class="run-passed">1</td>`)
 	if strings.Contains(m, passed.ID) || strings.Contains(m, "tbody") {
-		t.Errorf("more than the queued run:\n%s", m)
+		t.Errorf("more than the running run:\n%s", m)
 	}
 
-	if _, err := s.store.RequestCancel(ctx, queued.ID); err != nil {
+	if _, err := s.store.FinishRun(ctx, running.ID, history.Failed,
+		""); err != nil {
 		t.Fatal(err)
 	}
-	e.want("the canceled run", `<tr id="run-`+queued.ID+
-		`" class="run-row is-canceled" hx-swap-oob="true">`)
+	e.want("the failed run", `<tr id="run-`+running.ID+
+		`" class="run-row is-failed" hx-swap-oob="true">`)
 
 	added, err := s.store.CreateRun(ctx, history.NewRun{
 		ProjectID: orders.ID, Dir: "/src/orders", Stand: "stend-orders_b",
-		Name: "b", Trigger: history.TriggerCLI, PID: os.Getpid()})
+		Name: "b", PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.want("the list with a new run", `<tbody id="runs-rows"`,
-		`<tr id="run-`+added.ID+`"`, `orders/b</td>`, queued.ID, passed.ID)
+		`<tr id="run-`+added.ID+`"`, `orders/b</td>`, running.ID, passed.ID)
 }
 
 // TestEvents_Envs: the stream of the environments page starts with every
-// environment, then swaps the row whose hold changes or whose latest run
-// is another or has another status, and the whole list for a new one.
+// environment, then swaps the row whose latest run is another or has another status, and the whole list for a new one.
 func TestEvents_Envs(t *testing.T) {
 	drv := &fakeDriver{services: map[string][]environ.Service{
 		"stend-orders": upServices}}
@@ -856,20 +796,15 @@ func TestEvents_Envs(t *testing.T) {
 	}
 
 	e := openEvents(t, s, "?page=envs")
-	m := e.want("the list", `<tbody id="envs-rows" hx-swap-oob="true">`,
+	e.want("the list", `<tbody id="envs-rows" hx-swap-oob="true">`,
 		`<tr id="env-stend-orders" class="env-row is-up">`,
 		`<a href="/envs/stend-orders/" title="Open its UI through stend `+
 			`server at orders.localhost">stend-orders<svg`,
 		`<span class="tag tag-success env-state">up</span></td>`,
-		`<td class="env-hold"><span class="text-muted">not held</span>`,
-		`<td class="env-last"></td>`, `action="/envs/stend-orders/hold"`)
-	if strings.Contains(m, "held until") || strings.Contains(m, "release") {
-		t.Errorf("a hold in the list:\n%s", m)
-	}
+		`<td class="env-last"></td>`)
 
 	r, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: orders.ID,
-		Dir: dir, Stand: "stend-orders", Trigger: history.TriggerCLI,
-		PID: os.Getpid()})
+		Dir: dir, Stand: "stend-orders", PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -889,90 +824,16 @@ func TestEvents_Envs(t *testing.T) {
 	e.want("the end of the run", `<tr id="env-stend-orders"`,
 		`run-status">passed<`)
 
-	err = s.store.Hold(ctx, "stend-orders", time.Now().Add(time.Hour),
-		history.ByUser)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.want("the hold", `<tr id="env-stend-orders"`, "held until",
-		"by a person", `action="/envs/stend-orders/release"`)
-
 	if err := s.store.EnsureEnv(ctx, "stend-orders_b", orders.ID, dir,
 		"b"); err != nil {
 		t.Fatal(err)
 	}
-	m = e.want("the list with a new stand", `<tbody id="envs-rows"`,
+	m := e.want("the list with a new stand", `<tbody id="envs-rows"`,
 		`<tr id="env-stend-orders"`, `<tr id="env-stend-orders_b" `+
 			`class="env-row is-down">`)
 	if strings.Index(m, `"env-stend-orders"`) >
 		strings.Index(m, `"env-stend-orders_b"`) {
 		t.Errorf("the list is not by id:\n%s", m)
-	}
-}
-
-// TestEvents_HoldEnds: when the hold of a stand ends by itself, which
-// writes nothing, the stream of each page sends what the page shows of it
-// again, without the hold and without looking the stand up: the row of the
-// stand, the row of its queued run and the status of that run.
-func TestEvents_HoldEnds(t *testing.T) {
-	drv := &countingDriver{calls: map[string]int{}}
-	drv.services = map[string][]environ.Service{}
-	drv.errs = map[string]error{}
-	dir := newProject(t, "orders")
-	s, orders := newEventsServer(t, drv, dir)
-	ctx := t.Context()
-	if err := s.store.EnsureEnv(ctx, "stend-orders", orders.ID, dir,
-		""); err != nil {
-		t.Fatal(err)
-	}
-	r, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: orders.ID,
-		Dir: dir, Stand: "stend-orders", Trigger: history.TriggerUI})
-	if err != nil {
-		t.Fatal(err)
-	}
-	until := time.Now().Add(time.Second).Truncate(time.Millisecond)
-	err = s.store.Hold(ctx, "stend-orders", until, history.ByUser)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	envs := openEvents(t, s, "?page=envs")
-	envs.want("the list", `<tbody id="envs-rows"`, "held until",
-		`run-status">waiting: held until`, "/release")
-	runs := openEvents(t, s, "?page=runs")
-	runs.want("the list", `<tbody id="runs-rows"`,
-		`run-status">waiting: held until`)
-	run := openEvents(t, s, "?run="+r.ID)
-	run.want("status", part(partStatus), "waiting: held until",
-		"the stand is held until")
-	for range 5 {
-		run.next() // the other parts and the log
-	}
-	if time.Now().After(until) {
-		t.Fatal("the hold ended before the pages were shown")
-	}
-	lookups := drv.count("stend-orders")
-
-	m := envs.want("the row", `<tr id="env-stend-orders" `+
-		`class="env-row is-down" hx-swap-oob="true">`,
-		`<span class="text-muted">not held</span>`,
-		`run-status">queued</span>`)
-	if strings.Contains(m, "held until") || strings.Contains(m, "/release") {
-		t.Errorf("the row of a hold that ended:\n%s", m)
-	}
-	if time.Now().Before(until) {
-		t.Error("the row came before the hold ended")
-	}
-	runs.want("the row of the queued run", `<tr id="run-`+r.ID+
-		`" class="run-row is-queued" hx-swap-oob="true">`,
-		`<span class="tag tag-gray run-status">queued</span>`)
-	m = run.want("status", part(partStatus), `run-status">queued<`)
-	if strings.Contains(m, "held") {
-		t.Errorf("the status of a hold that ended:\n%s", m)
-	}
-	if n := drv.count("stend-orders"); n != lookups {
-		t.Errorf("%d lookups of the stand when its hold ended, want none",
-			n-lookups)
 	}
 }
 

@@ -139,9 +139,6 @@ start of the id of a run, in any case, when no other run starts so. See [history
 |---|---|
 | `stend runs list` | the runs, newest first |
 | `stend runs show <id>` | a run: inputs, results by suite, files |
-| `stend rerun <id>` | queue a run that repeats it, for the agent |
-| `stend cancel <id>` | cancel a queued run, or ask the agent to stop a running one |
-| `stend env hold <stand>` | hold a stand off the agent |
 | `stend project add [dir]` | add the project of a directory to the pages |
 | `stend project list` | the projects of the history |
 | `stend project rm <name>` | hide a project; its runs stay |
@@ -153,9 +150,6 @@ start of the id of a run, in any case, when no other run starts so. See [history
 | `--project NAME` | `runs list` | only the runs of the project |
 | `--limit N` | `runs list` | the newest N runs; default 20 |
 | `--all` | `runs list` | every run |
-| `--addr HOST:PORT` | `rerun` | the server asked whether its agent runs; `STEND_SERVER_ADDR`, default `127.0.0.1:7070` |
-| `--for DURATION` | `env hold` | how long; default `30m` |
-| `--release` | `env hold` | end the hold instead, whoever holds the stand |
 
 ## Others
 
@@ -173,14 +167,14 @@ start of the id of a run, in any case, when no other run starts so. See [history
 | `STEND_HISTORY` | `0` records no runs |
 | `STEND_SAFE_DIRS` | directories whose `.stend/` may belong to [another user](manifest.md#files-of-another-user) |
 | `STEND_URL` | `--url` of `suite`, `mocks`, `db` and `publish` |
-| `STEND_SERVER_ADDR` | `--addr` of `server` and `rerun` |
+| `STEND_SERVER_ADDR` | `--addr` of `server` |
 | `STEND_PORT`, `STEND_LOG_LEVEL`, `STEND_WORKSPACE`, `STEND_MOCKS_DIR`, `STEND_INITIAL_MOCKS` | the flags of [`stend serve`](sidecar.md#stend-without-a-stand) |
 | `STEND_DOCKER_PROJECT`, `STEND_DOCKER_SOCKET` | the [Docker module](sidecar.md#docker) of `stend serve` |
 | `HURL_VAR_<name>` | a hurl variable of the runs started in the UI |
 | `NO_COLOR` | set, hurl in a stand prints no colors |
 
-stend sets `STEND_SOURCE` for the compose files and the build, `STEND_COVER_FLAGS` for the
-[build](manifest.md#build), and `STEND_AGENT_RUN` for the children of the agent.
+stend sets `STEND_SOURCE` for the compose files and the build, and `STEND_COVER_FLAGS` for the
+[build](manifest.md#build).
 
 ## Exit codes
 
@@ -200,7 +194,6 @@ Results go to stdout, progress and warnings (`[INFO]`, `[WARN]`) to stderr. Thes
 |---|---|
 | `SUITE: passed=N failed=M (files=K)` | `suite`, `test`: one line on stdout when every file ran; K = N + M, a file counts once for every matrix variant |
 | [the JSON array](stands.md#find-a-stand) | `ps --json`: fields are added, never renamed |
-| the id of the new run | `rerun`: the only line on stdout |
 
 A run that an error or Ctrl-C stopped prints no `SUITE` line. In a parallel run the line has no
 name of a copy in front.

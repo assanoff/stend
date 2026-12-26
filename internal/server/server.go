@@ -36,7 +36,6 @@ import (
 	"github.com/assanoff/skit/rest/router"
 	"github.com/assanoff/skit/worker"
 
-	"github.com/assanoff/stend/internal/agent"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
@@ -59,18 +58,8 @@ type Config struct {
 	// Retention is how long the files of a run, runs/<id>/, are kept
 	// after it ends; 0 keeps them.
 	Retention time.Duration
-	// Agent tells whether this process executes the queue; GET /health
-	// says so.
-	Agent bool
-	// Workers is how many runs the agent runs at once, each on a stand of
-	// its own: 1 or more, with Agent.
-	Workers int
-	// HoldOnFailure is how long a failed run of the agent holds its stand;
-	// 0 holds none.
-	HoldOnFailure time.Duration
-	// Environ is the environment stend started with: the agent's children
-	// get it, and the manifests of the stands are expanded from it. Nil is
-	// the environment of this process.
+	// Environ is the environment stend started with: the manifests of the
+	// stands are expanded from it. Nil is the environment of this process.
 	Environ []string
 	// Logger receives the log of the server; nil is slog.Default().
 	Logger *slog.Logger
@@ -85,7 +74,6 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	store   *history.Store
-	agent   *agent.Agent // nil without Config.Agent
 	driver  environ.Driver
 	stands  stand.Loader // the stands of the projects, as stend up started them
 	hub     *hub         // the live events of the pages
@@ -110,11 +98,6 @@ type Server struct {
 func New(ctx context.Context, cfg Config) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
-	}
-	acfg := agent.Config{
-		Environ:       cfg.Environ,
-		Workers:       cfg.Workers,
-		HoldOnFailure: cfg.HoldOnFailure,
 	}
 	log := cfg.Logger
 	if log == nil {
@@ -145,13 +128,6 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	s.hub = newHub(store, log, s.sweep)
 	s.proxy = newProxy(s)
-	if cfg.Agent {
-		acfg.Store, acfg.Driver, acfg.Logger = store, driver, log
-		s.agent, err = agent.New(acfg)
-		if err != nil {
-			return nil, errors.Join(err, s.Close())
-		}
-	}
 	n, err := store.InterruptStale(ctx)
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
@@ -181,8 +157,8 @@ func checkAddr(addr string) error {
 }
 
 // Validate checks cfg without listening or opening the history: an address
-// that is not a loopback one, no home directory, a negative retention and,
-// with Agent, the settings of the agent are refused.
+// that is not a loopback one, no home directory and a negative retention
+// are refused.
 func (cfg Config) Validate() error {
 	if err := checkAddr(cfg.Addr); err != nil {
 		return err
@@ -192,13 +168,6 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.Retention < 0 {
 		return fmt.Errorf("retention %s: want 0 or more", cfg.Retention)
-	}
-	if cfg.Agent {
-		acfg := agent.Config{Workers: cfg.Workers,
-			HoldOnFailure: cfg.HoldOnFailure}
-		if err := acfg.Validate(); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -231,10 +200,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 // Run serves until a signal (SIGINT, SIGTERM) or the end of ctx, along
-// with the removal of the files of old runs and the agent, then stops
-// gracefully and closes the server. The agent stops its runs first; the
-// live events of the pages and the requests to the stands then end before
-// the graceful stop of the HTTP server, which waits on no open page.
+// with the removal of the files of old runs, then stops gracefully and
+// closes the server. The live events of the pages and the requests to the
+// stands end before the graceful stop of the HTTP server, which waits on no
+// open page.
 func (s *Server) Run(ctx context.Context) error {
 	cl := closer.New()
 	cl.AddNamed("server", s.Close)
@@ -254,11 +223,8 @@ func (s *Server) Run(ctx context.Context) error {
 			log: s.log}
 		runnables = append(runnables, r.loop())
 	}
-	if s.agent != nil {
-		runnables = append(runnables, s.agent) // last: it stops first
-	}
 	s.log.InfoContext(ctx, "stend server listening", "url",
-		"http://"+s.Addr().String(), "home", s.cfg.Home, "agent", s.cfg.Agent)
+		"http://"+s.Addr().String(), "home", s.cfg.Home)
 	return app.Run(ctx, app.RunConfig{
 		Logger:          s.log,
 		ShutdownTimeout: shutdownTimeout,
@@ -317,12 +283,11 @@ func (s *Server) routes() http.Handler {
 	return r
 }
 
-// health answers whether this process executes the queue.
+// health answers which process the server is.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	_ = rest.Respond(r.Context(), w, rest.JSON(struct {
-		Agent bool `json:"agent"`
-		PID   int  `json:"pid"`
-	}{s.cfg.Agent, os.Getpid()}))
+		PID int `json:"pid"`
+	}{os.Getpid()}))
 }
 
 // noCache makes the browser revalidate the embedded assets, which have no

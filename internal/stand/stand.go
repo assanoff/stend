@@ -1,7 +1,6 @@
 // Package stand finds the stand of a project on this machine as stend up
 // started it, and the services and the sidecar of a stand that is up. The
-// commands of a stand, the server and its agent look a stand up here, the
-// same way.
+// commands of a stand and the server look a stand up here, the same way.
 package stand
 
 import (
@@ -85,8 +84,7 @@ type ProjectRef struct {
 	// Dir is the directory that holds .stend/ of the manifest; without
 	// one, the directory tested.
 	Dir string
-	// Manifest tells whether Dir has .stend/stend.yaml: the agent can run
-	// the project.
+	// Manifest tells whether Dir has .stend/stend.yaml.
 	Manifest bool
 }
 

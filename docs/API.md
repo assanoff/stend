@@ -710,10 +710,10 @@ Mock engine port (8080)
 ## 11. stend server
 
 `stend server` shows the history of the runs of this machine (`~/.stend/`, or `STEND_HOME`) in a
-browser and through the JSON API below; `stend server --agent` also executes its queue. It
-listens on `127.0.0.1:7070` (`--addr`, `STEND_SERVER_ADDR`). The history is written by
-`stend suite`, the commands of the history and the children of the agent as well, so what the
-server answers may change between two requests without a request to it.
+browser and through the JSON API below. It listens on `127.0.0.1:7070` (`--addr`,
+`STEND_SERVER_ADDR`). The history is written by `stend suite`, `stend test` and the commands of
+the history, so what the server answers may change between two requests without a request to
+it.
 
 ### 11.1 Conventions
 
@@ -740,18 +740,17 @@ server answers may change between two requests without a request to it.
 - Run ids are 16 characters of `[A-Z2-7]`; the API takes whole ids only (the CLI also takes the
   start of one). Environment ids are `stend-<project>[_<name>]`.
 - Before it reads runs, the server marks `interrupted` the running runs whose process gave no
-  heartbeat for 60 seconds, so none of them shows `running`; the runs its own agent executes
-  are left alone.
+  heartbeat for 60 seconds, so none of them shows `running`, and the runs that the queue of
+  stend v0.7 left waiting.
 - Every request is access-logged (JSON on stdout); a panicking handler returns 500.
 
 ### 11.2 `GET /health`
 
 ```json
-{"agent": true, "pid": 41237}
+{"pid": 41237}
 ```
 
-`agent` tells whether this server executes the queue (`--agent`). `stend rerun` asks it at its
-`--addr` to say whether a queued run will wait. `pid` is the process of the server: `stend server
+`pid` is the process of the server: `stend server
 status`, `stop` and `restart` tell by it that the server `server.json` of stend's home names is the
 one that answers.
 
@@ -767,7 +766,7 @@ A project is recorded by its first run, or by `POST /api/projects` (`stend proje
 - `name`: the `project` of `.stend/stend.yaml`, or without one the name of the directory.
 - `dir`: the directory its last run or `POST /api/projects` came from: the one that holds
   `.stend/`, or without a manifest the working directory of the run.
-- `manifest`: `dir` has `.stend/stend.yaml`, so the agent can run the project.
+- `manifest`: `dir` has `.stend/stend.yaml`.
 
 #### `GET /api/projects`
 
@@ -793,8 +792,8 @@ Hides the project from `GET /api/projects`; its runs stay, and its next run brin
 
 - **204**.
 - **404** `{"error": "no project orders-api"}`.
-- **409** while it has a queued or running run: `{"error": "project orders-api has 2 runs queued
-  or running: cancel them first"}`.
+- **409** while it has a running run: `{"error": "project orders-api has 2 runs running: wait
+  for them to end, or stop them"}`.
 
 ### 11.4 Runs
 
@@ -806,8 +805,7 @@ Hides the project from `GET /api/projects`; its runs stay, and its next run brin
   "stand": "stend-orders-api",
   "name": "",
   "status": "failed",
-  "trigger": "rerun",
-  "rerun_of": "J7QK2MZ4XBN5PLRA",
+  "trigger": "cli",
   "revision": "9cda13c0b1e5d8f3a3c2f1e0d9b8a7c6b5a4f3e2",
   "dirty": false,
   "stend_version": "v0.3.0",
@@ -815,7 +813,6 @@ Hides the project from `GET /api/projects`; its runs stay, and its next run brin
   "passed": 8,
   "failed": 1,
   "pid": 41230,
-  "cancel_requested": false,
   "created_at": "2026-12-19T09:58:13.303Z",
   "started_at": "2026-12-19T09:58:14.010Z",
   "finished_at": "2026-12-19T09:59:02.551Z",
@@ -826,28 +823,26 @@ Hides the project from `GET /api/projects`; its runs stay, and its next run brin
 | Field | Meaning |
 |---|---|
 | `stand`, `name` | the stand, `stend-<project>[_<name>]`, and its copy name (`""` for the default stand); both `""` for a run without a manifest |
-| `status` | `queued`, `running`, `passed`, `failed`, `aborted`, `canceled` or `interrupted` |
-| `trigger` | `cli` (`stend suite` in a terminal), `rerun` (`stend rerun`) or `ui` (a button or `POST /api/runs/{id}/rerun`) |
-| `rerun_of` | the run it repeats; omitted for none |
-| `revision`, `dirty` | git `HEAD` of the sources (`""` outside git) and whether tracked files had changes, when its suite started; `""` and `false` until then |
+| `status` | `running`, `passed`, `failed`, `aborted`, `interrupted`, or `canceled` for a run canceled in stend v0.7 |
+| `trigger` | `cli`: `stend suite` or `stend test`; `rerun` or `ui` for a run that the agent of stend v0.7 executed |
+| `rerun_of` | the run that such a run repeats; omitted for none |
+| `revision`, `dirty` | git `HEAD` of the sources (`""` outside git) and whether tracked files had changes, when it started |
 | `total`, `passed`, `failed` | file runs: files times matrix variants |
-| `pid` | the process that executes it: `stend suite`, or the server of the agent; omitted while queued |
-| `cancel_requested` | a cancel was asked: the agent stops the run, and it ends `canceled` |
-| `error` | why it ended `aborted`, `canceled` or `interrupted`, or why a run that `passed` or `failed` has no whole report; omitted when empty |
-| `started_at`, `finished_at` | omitted until it starts, and until it ends |
+| `pid` | the process that executes it |
+| `error` | why it ended `aborted` or `interrupted`, or why a run that `passed` or `failed` has no whole report; omitted when empty |
+| `started_at` | omitted for a run of stend v0.7 that never left the queue |
+| `finished_at` | omitted until it ends |
 | `updated_at` | its latest write |
 
-A queued run is `running` once the agent takes it. A run leaves `running` once: `passed`,
-`failed`, `aborted` (an error, Ctrl-C, or a child of the agent that ended before the run),
-`canceled` (asked while it ran) or `interrupted` (no heartbeat for 60 seconds, or the server
-stopped during it). A queued run that is canceled never starts.
+A run leaves `running` once: `passed`, `failed`, `aborted` (an error or Ctrl-C) or
+`interrupted` (no heartbeat for 60 seconds).
 
 #### `GET /api/runs?project=&status=&limit=`
 
 **200** `{"runs": [...]}`: newest first, without their results. `project` and `status` filter;
 `limit` is how many, 100 by default, `0` for all.
 
-- **400** `{"error": "status x: want queued, running, passed, failed, aborted, canceled or
+- **400** `{"error": "status x: want running, passed, failed, aborted, canceled or
   interrupted"}`, `{"error": "limit -1: want a number, 0 for all the runs"}`.
 
 #### `GET /api/runs/{id}`
@@ -864,31 +859,6 @@ stopped during it). A queued run that is canceled never starts.
 
 - **404** `{"error": "no run NAGUDZL4DFSZGTEQ"}`.
 
-#### `POST /api/runs/{id}/rerun`
-
-Queues a run for the agent with the project, directory, stand and copy name of `{id}`, trigger
-`ui`, `rerun_of` `{id}`. It ends a hold that a failed run left on the stand; a person's hold
-stays, and the run waits for it. Queued while `{id}` still runs, it keeps `{id}` from holding
-the stand when it fails. Without `--agent` the run waits in the queue until a server
-with one runs. The rerun tests the files and sources of the directory as they are when it
-starts, not the revision of `{id}`.
-
-- **201** the queued run.
-- **400** a run without a manifest: `{"error": "run NAGUDZL4DFSZGTEQ tested /home/me/proj
-  without .stend/stend.yaml: only a run of a stand can be rerun; run stend suite in that
-  directory"}`.
-- **404** an unknown run.
-
-#### `POST /api/runs/{id}/cancel`
-
-- **200** the run: a queued run is `canceled` at once; a running run of the agent gets
-  `cancel_requested: true`, and the agent sends SIGTERM to its children, SIGKILL 10 seconds
-  later. Asking again changes nothing.
-- **409** a run of `stend suite` in a terminal: `{"error": "run NAGUDZL4DFSZGTEQ runs in a
-  terminal: stop it with Ctrl-C in its terminal (pid 41230)"}`; a run that has ended:
-  `{"error": "run NAGUDZL4DFSZGTEQ has ended: passed"}`.
-- **404** an unknown run.
-
 ### 11.5 Environments
 
 An environment is a stand a run of a manifest ran on.
@@ -896,7 +866,6 @@ An environment is a stand a run of a manifest ran on.
 ```json
 {"id": "stend-orders-api", "dir": "/home/me/src/orders-api", "name": "", "state": "down",
  "message": "the stand stend-orders-api is not up: stend up starts it",
- "hold": {"until": "2026-12-19T10:29:02.551Z", "by": "NAGUDZL4DFSZGTEQ"},
  "updated_at": "2026-12-19T09:59:02.551Z"}
 ```
 
@@ -906,32 +875,10 @@ An environment is a stand a run of a manifest ran on.
   runs), `down` (not up), `foreign` (its containers are those of another checkout) or `error`
   (its manifest does not load, its directory is gone or is now another project, or Docker does
   not answer). `message` says why it is not up; omitted when up.
-- `hold`: `null` when not held now; `by` is `user` for a person's hold, or the id of the failed
-  run of the agent that holds it. A held stand gets no run of the agent.
 
 #### `GET /api/envs`
 
 **200** `{"envs": [...]}`, by id.
-
-#### `POST /api/envs/{id}/hold`
-
-```json
-{"for": "2h"}
-```
-
-Holds the stand for a person from now, for `for`, a Go duration above 0, `30m` by default. A
-person's hold replaces any other.
-
-- **200** the environment.
-- **400** `{"error": "for x: want how long to hold the environment, as 30m or 2h"}`.
-- **404** `{"error": "no environment stend-orders-api"}`.
-
-#### `DELETE /api/envs/{id}/hold`
-
-Ends the hold, whoever holds it; a stand not held stays so.
-
-- **200** the environment.
-- **404** an unknown environment.
 
 ### 11.6 Files of a run
 
@@ -939,7 +886,7 @@ Ends the hold, whoever holds it; a stand not held stays so.
 |---|---|
 | `GET /runs/{id}/report/...` | the copy of the HTML report of the run, `index.html` and `report.json` among them |
 | `GET /runs/{id}/coverage/...` | the copy of its coverage report |
-| `GET /runs/{id}/log.txt` | the output of the children of the agent, `text/plain; charset=utf-8` |
+| `GET /runs/{id}/log.txt` | the output of a run of the agent of stend v0.7, `text/plain; charset=utf-8` |
 
 The files are those of `~/.stend/runs/<id>/`, until `--retention` removes them. Answers carry
 `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox allow-scripts`: a page
@@ -982,9 +929,8 @@ address typed in the browser (`none`), a link opened in a tab and a request with
 headers, as curl, hurl and stend send, pass. A browser that sends neither header cannot be told
 apart and passes too.
 
-When the UI cannot be shown, the answer is an HTML page that says why, with the hold of the
-stand and the command that starts it (`stend -C <dir> up [--name N]`), and that loads again
-every 5 seconds (`Cache-Control: no-store`):
+When the UI cannot be shown, the answer is an HTML page that says why, with the command that
+starts it (`stend -C <dir> up [--name N]`), and that loads again every 5 seconds (`Cache-Control: no-store`):
 
 - **404** a stand the history does not know;
 - **503** a stand that is not up, one of another checkout, or a server that is stopping;
@@ -1010,7 +956,7 @@ comment at the top of `internal/server/events.go`.
 
 | Query | Stream |
 |---|---|
-| `?run=<id>` | the page of a run: the parts `status`, `actions`, `inputs`, `files` and `results`, then the lines of `log.txt` as they come |
+| `?run=<id>` | the page of a run: the parts `status`, `inputs`, `files` and `results`, then the lines of `log.txt` as they come |
 | `?page=runs[&project=&status=&limit=]` | the runs page, with the filter of `GET /api/runs`: the whole list, then the rows that change |
 | `?page=envs` | the environments page: the whole list, then the rows that change; the state of every stand is looked up again every 15 seconds |
 
@@ -1027,15 +973,8 @@ that is stopping.
 | `POST /projects` | the form that adds a project (`dir`, form-encoded): the page again, with a notice, or with the error and **400** |
 | `GET /runs?project=&status=&limit=` | the runs, live; **400** for a bad filter |
 | `GET /runs/{id}` | a run, live; **404** for an unknown run |
-| `POST /runs/{id}/rerun` | the Rerun button: **303** to the new run |
-| `POST /runs/{id}/cancel` | the Cancel button: **303** back to the run |
 | `GET /envs` | the environments, live |
-| `POST /envs/{id}/hold` | the Hold buttons (`for`, form-encoded, `30m` by default): **303** to `/envs` |
-| `POST /envs/{id}/release` | the Release button: **303** to `/envs` |
 | `GET /assets/<file>` | the embedded assets of the UI, as on the sidecar (`Cache-Control: no-cache`) |
-
-A refusal of a button is its page with the message of the error and the status of its kind
-(400, 404, 409), as in the API.
 
 ### 11.10 Route index
 
@@ -1045,15 +984,12 @@ stend server (127.0.0.1:7070), hosts localhost, 127.0.0.1, [::1]
   GET    /api/projects                        POST   /api/projects
   DELETE /api/projects/{name}
   GET    /api/runs?project=&status=&limit=    GET    /api/runs/{id}
-  POST   /api/runs/{id}/rerun                 POST   /api/runs/{id}/cancel
-  GET    /api/envs                            POST   /api/envs/{id}/hold
-  DELETE /api/envs/{id}/hold
+  GET    /api/envs
   GET    /runs/{id}/report/...  /runs/{id}/coverage/...  /runs/{id}/log.txt
   GET    /envs/{id}/...                       -> the host of the stand
   GET    /events?run=<id> | ?page=runs | ?page=envs
   GET    /  /projects  /runs  /runs/{id}  /envs  /assets/<file>
-  POST   /projects  /runs/{id}/rerun  /runs/{id}/cancel
-         /envs/{id}/hold  /envs/{id}/release
+  POST   /projects
 
 hosts <project>.localhost, <name>.<project>.localhost
   ANY    /*                                   the sidecar of the stand

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -78,9 +79,8 @@ func TestServerDetach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, ok := healthOf(url); !ok || h.PID != st.PID || h.Agent {
-		t.Fatalf("GET /health: %+v %t, want pid %d without the agent", h, ok,
-			st.PID)
+	if h, ok := healthOf(url); !ok || h.PID != st.PID {
+		t.Fatalf("GET /health: %+v %t, want pid %d", h, ok, st.PID)
 	}
 
 	again := runStend(t, dir, env, "server", "-d")
@@ -98,7 +98,7 @@ func TestServerDetach(t *testing.T) {
 	elsewhere := t.TempDir()
 	status := runStend(t, elsewhere, env, "server", "status")
 	if status.code != 0 || !strings.Contains(status.stdout,
-		"running at "+url) || !strings.Contains(status.stdout, "agent off") ||
+		"running at "+url) || strings.Contains(status.stdout, "agent") ||
 		!strings.Contains(status.stdout, "log: "+logPath) {
 		t.Errorf("status: exit %d\nstdout:\n%s\nstderr:\n%s", status.code,
 			status.stdout, status.stderr)
@@ -126,10 +126,10 @@ func TestServerDetach(t *testing.T) {
 // background, at its address and with its flags: one that runs, one that
 // was stopped and one killed. Without a server before, it is refused.
 func TestServerRestart(t *testing.T) {
-	_, env := detachedHome(t)
+	home, env := detachedHome(t)
 	dir := t.TempDir()
-	url := startedURL(t, runStend(t, dir, env, "server", "-d", "--agent",
-		"--addr", "127.0.0.1:0"))
+	url := startedURL(t, runStend(t, dir, env, "server", "-d", "--addr",
+		"127.0.0.1:0", "--retention", "48h"))
 	first, _ := healthOf(url)
 
 	for _, before := range []string{"running", "stopped", "killed"} {
@@ -154,9 +154,14 @@ func TestServerRestart(t *testing.T) {
 				url)
 		}
 		h, ok := healthOf(url)
-		if !ok || !h.Agent || h.PID == first.PID {
+		if !ok || h.PID == first.PID {
 			t.Errorf("after the restart of a server %s: %+v %t, want a new "+
-				"process with the agent", before, h, ok)
+				"process", before, h, ok)
+		}
+		st, err := readState(home)
+		if err != nil || !slices.Contains(st.Args, "48h0m0s") {
+			t.Errorf("the server after the restart of one %s: %+v, %v; "+
+				"want its flags", before, st, err)
 		}
 		first = h
 	}
@@ -167,6 +172,40 @@ func TestServerRestart(t *testing.T) {
 	if r.code != 1 || !strings.Contains(r.stderr, "no server to restart") {
 		t.Errorf("restart of none: exit %d, want 1\nstderr:\n%s", r.code,
 			r.stderr)
+	}
+}
+
+// TestServerRestart_Agent: a server that v0.7 started with --agent is
+// started again without the flags of the agent, which are no more.
+func TestServerRestart_Agent(t *testing.T) {
+	home, env := detachedHome(t)
+	dir := t.TempDir()
+	url := startedURL(t, runStend(t, dir, env, "server", "-d", "--addr",
+		"127.0.0.1:0"))
+	st, err := readState(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := st.Args
+	st.Args = slices.Concat(flags, []string{"--agent", "--workers", "2",
+		"--hold-on-failure", "30m0s"})
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.WriteFile(filepath.Join(home, serverStateName), data, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := runStend(t, dir, env, "server", "restart")
+	if got := startedURL(t, r); got != url {
+		t.Errorf("restarted at %s, want %s", got, url)
+	}
+	if st, err = readState(home); err != nil ||
+		!slices.Equal(st.Args, flags) {
+		t.Errorf("the restarted server: %+v, %v; want the flags %q", st, err,
+			flags)
 	}
 }
 

@@ -1,14 +1,12 @@
 package server
 
 import (
-	"errors"
 	"html"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +14,6 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
-	"github.com/assanoff/stend/internal/version"
 )
 
 // page sends GET path to the server s and returns the answer, which must
@@ -71,14 +68,13 @@ func postForm(s *Server, path string, values url.Values) answer {
 }
 
 // pagesBed is a server whose history holds the projects of the pages:
-// orders with a manifest and two runs, the newer queued on its stand
-// held by a person; legacy without one, with a run that passed; billing
+// orders with a manifest and two runs, the newer running; legacy without one, with a run that passed; billing
 // without runs; old, removed.
 type pagesBed struct {
-	s              *Server
-	dir            string // the directory of orders
-	passed, queued history.Run
-	legacy         history.Run
+	s               *Server
+	dir             string // the directory of orders
+	passed, running history.Run
+	legacy          history.Run
 }
 
 // newPagesBed returns a new pagesBed on a server that is not running.
@@ -113,18 +109,13 @@ func fillPages(t *testing.T, s *Server) *pagesBed {
 	}
 	b.passed = finished(t, s, history.NewRun{ProjectID: orders.ID,
 		Dir: b.dir, Stand: "stend-orders"}, history.Passed, true, true)
-	queued, err := s.store.Rerun(ctx, b.passed.ID, history.TriggerUI, "v1")
+	running, err := s.store.CreateRun(ctx, history.NewRun{
+		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders",
+		PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = s.store.Hold(ctx, "stend-orders", time.Now().Add(time.Hour),
-		history.ByUser)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.queued, err = s.store.Run(ctx, queued.ID); err != nil {
-		t.Fatal(err)
-	}
+	b.running = running
 	b.legacy = finished(t, s, history.NewRun{ProjectID: legacy.ID,
 		Dir: "/src/legacy"}, history.Failed, true, false)
 	return b
@@ -136,7 +127,7 @@ func finished(t *testing.T, s *Server, nr history.NewRun,
 	status history.Status, oks ...bool) history.Run {
 	t.Helper()
 	ctx := t.Context()
-	nr.Trigger, nr.PID = history.TriggerCLI, os.Getpid()
+	nr.PID = os.Getpid()
 	r, err := s.store.CreateRun(ctx, nr)
 	if err != nil {
 		t.Fatal(err)
@@ -220,16 +211,16 @@ func TestProjectsPage(t *testing.T) {
 		`<td class="project-dir">/src/billing</td>`, "no runs")
 	wantHasNot(t, rows[0], "no manifest")
 	wantHas(t, rows[1], `<a href="/runs?project=legacy">legacy</a>`,
-		`title="No .stend/stend.yaml: stend suite records its runs, the `+
-			`agent cannot run it">no manifest</span>`,
+		`title="No .stend/stend.yaml: stend suite records its runs">`+
+			`no manifest</span>`,
 		`<a class="run-id" href="/runs/`+b.legacy.ID+`">`+b.legacy.ID+`</a>`,
 		`<span class="tag tag-error run-status">failed</span>`,
 		`<b>1</b> passed, <b>1</b> failed`, timeHTML(b.legacy.StartedAt))
 	wantHas(t, rows[2], `<a href="/runs?project=orders">orders</a>`,
 		`<td class="project-dir">`+html.EscapeString(b.dir)+`</td>`,
-		`href="/runs/`+b.queued.ID+`"`,
-		`run-status">waiting: held until`, timeHTML(b.queued.CreatedAt))
-	wantHasNot(t, rows[2], b.passed.ID, "passed, ")
+		`href="/runs/`+b.running.ID+`"`,
+		`run-status">running`, timeHTML(b.running.StartedAt))
+	wantHasNot(t, rows[2], b.passed.ID)
 	wantHasNot(t, body, "/src/old", "No projects yet")
 }
 
@@ -291,7 +282,7 @@ var tbodyRE = regexp.MustCompile(`(?s)<tbody id="runs-rows"[^>]*>.*?</tbody>`)
 
 // TestRunsPage: the runs of the filter, newest first, in the markup of the
 // rows the live events send, and connected to the events of the same
-// filter; a queued run on a held stand says so.
+// filter.
 func TestRunsPage(t *testing.T) {
 	s, _ := newEventsServer(t, &fakeDriver{}, t.TempDir())
 	b := fillPages(t, s)
@@ -301,10 +292,10 @@ func TestRunsPage(t *testing.T) {
 		runs   []history.Run
 	}{
 		{query: "", events: "/events?page=runs",
-			runs: []history.Run{b.legacy, b.queued, b.passed}},
+			runs: []history.Run{b.legacy, b.running, b.passed}},
 		{query: "?project=orders",
 			events: "/events?page=runs&project=orders",
-			runs:   []history.Run{b.queued, b.passed}},
+			runs:   []history.Run{b.running, b.passed}},
 		{query: "?status=failed&project=",
 			events: "/events?page=runs&status=failed",
 			runs:   []history.Run{b.legacy}},
@@ -312,7 +303,7 @@ func TestRunsPage(t *testing.T) {
 			events: "/events?limit=1&page=runs&project=orders&status=passed",
 			runs:   []history.Run{b.passed}},
 		{query: "?limit=2", events: "/events?limit=2&page=runs",
-			runs: []history.Run{b.legacy, b.queued}},
+			runs: []history.Run{b.legacy, b.running}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.query, func(t *testing.T) {
@@ -350,9 +341,8 @@ func TestRunsPage(t *testing.T) {
 
 	a := page(t, s, "/runs", 200)
 	wantHas(t, a.body, `<table class="table runs-table">`,
-		`<tr id="run-`+b.queued.ID+`" class="run-row is-queued">`,
-		`<span class="tag tag-gray run-status">waiting: held until `+
-			clock(time.Now().Add(time.Hour)),
+		`<tr id="run-`+b.running.ID+`" class="run-row is-running">`,
+		`<span class="tag tag-info run-status">running</span>`,
 		`<a href="/runs/`+b.legacy.ID+`">`,
 		`<option value="">All projects</option>`,
 		`<option value="billing">billing</option>`,
@@ -393,10 +383,10 @@ func TestRunsPage_Empty(t *testing.T) {
 func TestRunsPage_BadFilter(t *testing.T) {
 	s := newServer(t, Config{Driver: &fakeDriver{}})
 	for query, msg := range map[string]string{
-		"?status=done":           "status done: want queued, running",
+		"?status=done":           "status done: want running, passed",
 		"?limit=-1":              "limit -1: want a number, 0 for all",
 		"?project=x&limit=lots":  "limit lots: want a number",
-		"?status=Passed&limit=1": "status Passed: want queued",
+		"?status=Passed&limit=1": "status Passed: want running",
 	} {
 		a := page(t, s, "/runs"+query, 400)
 		wantHas(t, a.body, `<div class="alert alert-error" role="alert">`+
@@ -425,16 +415,6 @@ func TestPages_HistoryError(t *testing.T) {
 	if a.status != 500 {
 		t.Errorf("POST /projects: %d %s, want 500", a.status, a.body)
 	}
-	for _, path := range []string{"/runs/AAAAAAAAAAAAAAAA/rerun",
-		"/runs/AAAAAAAAAAAAAAAA/cancel", "/envs/stend-orders/hold",
-		"/envs/stend-orders/release"} {
-		a := postForm(s, path, nil)
-		if a.status != 500 || !strings.HasPrefix(a.header.Get(
-			"Content-Type"), "text/plain") {
-			t.Errorf("POST %s: %d %q %s, want 500 in plain text", path,
-				a.status, a.header.Get("Content-Type"), a.body)
-		}
-	}
 }
 
 // runBed is a running server whose history holds a run of each kind the
@@ -448,18 +428,16 @@ type runBed struct {
 	running history.Run
 	// passed ran in a terminal, with a report and a coverage report.
 	passed history.Run
-	// failed is a rerun of passed by the agent, with a log.
+	// failed is a rerun of passed by the agent of v0.7, with a log.
 	failed history.Run
-	// canceled was canceled in the queue; interrupted lost its process.
-	canceled, interrupted history.Run
+	// canceled was canceled in the queue of v0.7 and unstarted left there;
+	// interrupted lost its process.
+	canceled, unstarted, interrupted history.Run
 	// legacy ran in a terminal without a manifest, with a report.
 	legacy history.Run
-	// agent is a run of the agent; canceling one whose cancel was
-	// requested, on the copy c; queued waits for the stand of agent.
-	agent, canceling, queued history.Run
 }
 
-// newRunBed returns a runBed on a server that runs no agent.
+// newRunBed returns a new runBed.
 func newRunBed(t *testing.T) *runBed {
 	t.Helper()
 	ctx := t.Context()
@@ -467,7 +445,7 @@ func newRunBed(t *testing.T) *runBed {
 	var orders history.Project
 	b.s, orders = newEventsServer(t, &fakeDriver{}, b.dir)
 	s := b.s
-	for _, name := range []string{"", "b", "c"} {
+	for _, name := range []string{"", "b"} {
 		id := "stend-orders"
 		if name != "" {
 			id += "_" + name
@@ -484,14 +462,6 @@ func newRunBed(t *testing.T) *runBed {
 		}
 		return r
 	}
-	claim := func(want history.Run) history.Run {
-		t.Helper()
-		got, ok, err := s.store.Claim(ctx, 777)
-		if err != nil || !ok || got.ID != want.ID {
-			t.Fatalf("Claim: %+v, %t, %v: want %s", got, ok, err, want.ID)
-		}
-		return got
-	}
 	reread := func(r history.Run) history.Run {
 		t.Helper()
 		return must(s.store.Run(ctx, r.ID))
@@ -506,19 +476,21 @@ func newRunBed(t *testing.T) *runBed {
 	writeFile(t, filepath.Join(s.store.RunDir(b.passed.ID), "coverage",
 		"index.html"), "<p>coverage</p>")
 
-	b.failed = claim(must(s.store.Rerun(ctx, b.passed.ID,
-		history.TriggerUI, "v1.2.4")))
+	onStand := history.NewRun{ProjectID: orders.ID, Dir: b.dir,
+		Stand: "stend-orders", StendVersion: "v0.7.2"}
+	b.failed = finished(t, s, onStand, history.Failed)
+	rewriteRun(t, s, b.failed.ID, "trigger = 'ui', pid = 777, pgid = 778, "+
+		"rerun_of = '"+b.passed.ID+"'")
+	b.failed = reread(b.failed)
 	writeFile(t, filepath.Join(s.store.RunDir(b.failed.ID), history.LogFile),
 		"[AGENT] stend up\n<up> done\n")
-	if _, err := s.store.FinishRun(ctx, b.failed.ID, history.Failed,
-		""); err != nil {
-		t.Fatal(err)
-	}
-	b.failed = reread(b.failed)
 
-	b.canceled = must(s.store.Rerun(ctx, b.passed.ID,
-		history.TriggerRerun, "v1.2.4"))
-	b.canceled = must(s.store.RequestCancel(ctx, b.canceled.ID))
+	b.canceled = finished(t, s, onStand, history.Passed)
+	rewriteRun(t, s, b.canceled.ID, queuedRow+", status = 'canceled', "+
+		"cancel = 1, rerun_of = '"+b.passed.ID+"'")
+	b.canceled = reread(b.canceled)
+	b.unstarted = finished(t, s, onStand, history.Passed)
+	rewriteRun(t, s, b.unstarted.ID, queuedRow+", finished_at = NULL")
 
 	old := time.Now().Add(-history.StaleAfter - time.Minute)
 	st, err := history.Open(ctx, s.cfg.Home,
@@ -528,7 +500,7 @@ func newRunBed(t *testing.T) *runBed {
 	}
 	b.interrupted = must(st.CreateRun(ctx, history.NewRun{
 		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders",
-		Trigger: history.TriggerCLI, PID: 4242}))
+		PID: 4242}))
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -536,6 +508,7 @@ func newRunBed(t *testing.T) *runBed {
 		t.Fatal(err)
 	}
 	b.interrupted = reread(b.interrupted)
+	b.unstarted = reread(b.unstarted)
 
 	legacy, err := s.store.EnsureProject(ctx, "legacy", "/src/legacy",
 		false)
@@ -547,18 +520,9 @@ func newRunBed(t *testing.T) *runBed {
 	writeFile(t, filepath.Join(s.store.RunDir(b.legacy.ID), "report",
 		"index.html"), "<p>report</p>")
 
-	b.agent = claim(must(s.store.Rerun(ctx, b.passed.ID, history.TriggerUI,
-		"v1.2.4")))
-	b.canceling = claim(must(s.store.CreateRun(ctx, history.NewRun{
-		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_c",
-		Name: "c", Trigger: history.TriggerUI})))
-	b.canceling = must(s.store.RequestCancel(ctx, b.canceling.ID))
-	b.queued = must(s.store.Rerun(ctx, b.passed.ID, history.TriggerUI,
-		"v1.2.4"))
-
 	b.running = must(s.store.CreateRun(ctx, history.NewRun{
 		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_b",
-		Name: "b", Trigger: history.TriggerCLI, PID: os.Getpid()}))
+		Name: "b", PID: os.Getpid()}))
 	for _, res := range []history.Result{
 		{File: "tests/01.orders/01.create.hurl", Variant: "locale=en",
 			OK: true, TimeMS: 12, AssertsOK: 2, Asserts: 2},
@@ -599,8 +563,8 @@ func wantRunPage(t *testing.T, s *Server, id string,
 			`hx-swap="beforeend scroll:bottom settle:0">`)
 	e := openEvents(t, s, "?run="+id)
 	parts := map[string]string{}
-	for _, name := range []string{partStatus, partActions, partInputs,
-		partFiles, partResults} {
+	for _, name := range []string{partStatus, partInputs, partFiles,
+		partResults} {
 		m := e.next()
 		markup, ok := strings.CutPrefix(m, part(name))
 		if !ok {
@@ -626,12 +590,12 @@ func wantRunPage(t *testing.T, s *Server, id string,
 	return body, parts
 }
 
-// TestRunPage: the page of each kind of run shows its status, its buttons
-// as the CLI allows them, its inputs, its files, its results as a tree and
-// its log, in the markup its live events start with.
+// TestRunPage: the page of each kind of run shows its status, its
+// inputs, its files, its results as a tree and its log, in the markup its
+// live events start with; the runs the queue and the agent of v0.7 left are
+// shown too.
 func TestRunPage(t *testing.T) {
 	b := newRunBed(t)
-	pid := strconv.Itoa(os.Getpid())
 	tests := []struct {
 		name     string
 		run      history.Run
@@ -642,10 +606,6 @@ func TestRunPage(t *testing.T) {
 			has: map[string][]string{
 				partStatus: {`run-status">running<`,
 					"<b>4</b> passed, <b>2</b> failed of 10</span>"},
-				partActions: {`action="/runs/` + b.running.ID + `/rerun"`,
-					`<button type="button" class="btn btn-danger" disabled>`,
-					"It runs in a terminal: stop it with Ctrl-C in its " +
-						"terminal (pid " + pid + ")."},
 				partInputs: {"<dt>Stand</dt><dd><span class=\"code\">" +
 					"stend-orders_b</span> (the copy b) <a " +
 					`class="run-stand-link" href="/envs/stend-orders_b/">`,
@@ -653,11 +613,10 @@ func TestRunPage(t *testing.T) {
 					"<dd>unknown: not in git</dd>"},
 				partFiles: {"No files yet: the report and the coverage " +
 					"report are kept when the run ends."},
-				"": {"No log: stend suite in a terminal prints its " +
-					"output there."},
+				"": {"No log is kept for this run: stend suite prints its " +
+					"output in its terminal."},
 			},
-			not: map[string][]string{partActions: {"/cancel"},
-				partInputs: {"Rerun of"}, partFiles: {"<a "}}},
+			not: map[string][]string{partInputs: {"Rerun of"}, partFiles: {"<a "}}},
 		{name: "passed", run: b.passed,
 			has: map[string][]string{
 				partStatus: {`run-status">passed<`, ", took "},
@@ -670,80 +629,49 @@ func TestRunPage(t *testing.T) {
 				partFiles: {`<a href="/runs/` + b.passed.ID + `/report/">`,
 					`<a href="/runs/` + b.passed.ID + `/coverage/">`},
 			},
-			not: map[string][]string{partActions: {"Cancel", "note"},
-				partFiles: {"log.txt", "No ", "earlier runs"}}},
-		{name: "failed, of the agent", run: b.failed, log: true,
+			not: map[string][]string{partFiles: {"log.txt", "No ", "earlier runs"}}},
+		{name: "failed, of the agent of v0.7", run: b.failed, log: true,
 			has: map[string][]string{
-				partStatus:  {`run-status">failed<`},
-				partActions: {`/rerun"`},
-				partInputs: {"<dd>the button Rerun of a page</dd>",
+				partStatus: {`run-status">failed<`},
+				partInputs: {"<dd>the button Rerun of stend server v0.7</dd>",
 					`<dt>Rerun of</dt><dd><a class="run-id" href="/runs/` +
 						b.passed.ID + `">`,
-					"unknown: not in git, or the suites did not start"},
+					"unknown: not in git"},
 				partFiles: {`<a href="/runs/` + b.failed.ID + `/log.txt">`},
 				partLog: {"<div>[AGENT] stend up</div>\n" +
 					"<div>&lt;up&gt; done</div>"},
 			},
-			not: map[string][]string{partActions: {"Cancel"},
-				partFiles: {"report/", "coverage/"}}},
+			not: map[string][]string{partFiles: {"report/", "coverage/"}}},
 		{name: "canceled in the queue", run: b.canceled,
 			has: map[string][]string{
 				partStatus: {`run-status">canceled<`},
-				partInputs: {"<dd>stend rerun</dd>"},
+				partInputs: {"<dd>stend rerun of stend v0.7</dd>"},
 				partFiles: {"No report, coverage report or log is kept " +
 					"for this run."},
-				"": {"No log is kept for this run."},
+				"": {"No log is kept for this run: "},
 			},
-			not: map[string][]string{partStatus: {"run-counts"},
-				partActions: {"Cancel"}}},
+			not: map[string][]string{partStatus: {"run-counts"}}},
+		{name: "left in the queue", run: b.unstarted,
+			has: map[string][]string{
+				partStatus: {`run-status">interrupted<`,
+					`<p class="run-error">it never started: stend has no ` +
+						"queue any more</p>"},
+			},
+			not: map[string][]string{partStatus: {"run-counts"}}},
 		{name: "interrupted", run: b.interrupted,
 			has: map[string][]string{
 				partStatus: {`run-status">interrupted<`,
 					`<p class="run-error">its process (pid 4242) gave no ` +
 						"heartbeat"},
-			},
-			not: map[string][]string{partActions: {"Cancel"}}},
+			}},
 		{name: "without a manifest", run: b.legacy,
 			has: map[string][]string{
-				partActions: {`<button type="button" ` +
-					`class="btn btn-outline" disabled>`,
-					"Tested without .stend/stend.yaml: only a run of a " +
-						"stand can be rerun."},
 				partInputs: {"<dt>Stand</dt><dd>none: tested without " +
 					`<span class="code">.stend/stend.yaml</span></dd>`},
 				partFiles: {`<a href="/runs/` + b.legacy.ID + `/report/">`,
 					"The report may hold earlier runs too"},
 			},
-			not: map[string][]string{partActions: {"<form", "Cancel"},
-				partInputs: {"/envs/"}}},
-		{name: "running, of the agent", run: b.agent,
-			has: map[string][]string{
-				partStatus: {`run-status">running<`},
-				partActions: {`<form class="inline-form" method="post" ` +
-					`action="/runs/` + b.agent.ID + `/cancel"><button ` +
-					`type="submit" class="btn btn-danger">`},
-				partInputs: {"not known yet: stend suite records it when " +
-					"it starts"},
-				"": {"No output yet: the agent writes here what stend up " +
-					"and stend suite print for the run."},
-			},
-			not: map[string][]string{partActions: {"disabled", "note"}}},
-		{name: "canceling", run: b.canceling,
-			has: map[string][]string{
-				partStatus: {`run-status">canceling<`},
-				partActions: {`class="btn btn-danger" disabled>`,
-					"Cancel requested: the agent stops the run, and it " +
-						"ends canceled."},
-				partInputs: {"(the copy c)", `href="/envs/stend-orders_c/"`},
-			},
-			not: map[string][]string{partActions: {"/cancel"}}},
-		{name: "queued without an agent", run: b.queued,
-			has: map[string][]string{
-				partStatus: {`run-status">queued<`,
-					"this stend server runs no agent: the run waits in " +
-						"the queue until stend server --agent runs"},
-				partActions: {`action="/runs/` + b.queued.ID + `/cancel"`},
-			}},
+			not: map[string][]string{partInputs: {"/envs/"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -834,146 +762,27 @@ func TestRunPage_NotFound(t *testing.T) {
 	}
 }
 
-// TestRunPage_Rerun: the button Rerun queues a run of the agent on the
-// stand of the run, as the API does, and goes to its page; a run without a
-// manifest is refused on its page with why; a page of another site cannot
-// rerun a run.
-func TestRunPage_Rerun(t *testing.T) {
-	b := newRunBed(t)
-	ctx := t.Context()
-	count := func() int {
-		t.Helper()
-		runs, err := b.s.store.Runs(ctx, history.RunFilter{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(runs)
-	}
-	before := count()
-
-	a := postForm(b.s, "/runs/"+b.failed.ID+"/rerun", nil)
-	id, ok := strings.CutPrefix(a.header.Get("Location"), "/runs/")
-	if a.status != 303 || !ok {
-		t.Fatalf("rerun: %d to %q, want 303 to the page of the new run",
-			a.status, a.header.Get("Location"))
-	}
-	r, err := b.s.store.Run(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Status != history.Queued || r.Trigger != history.TriggerUI ||
-		r.RerunOf != b.failed.ID || r.Stand != "stend-orders" ||
-		r.Dir != b.dir || r.StendVersion != version.String() {
-		t.Errorf("the rerun %+v", r)
-	}
-	body := page(t, b.s, "/runs/"+id, 200).body
-	wantHas(t, body, `run-status">queued<`, `<dt>Rerun of</dt>`)
-
-	for _, refused := range []struct {
-		id     string
-		status int
-		msg    string
-	}{
-		{b.legacy.ID, 400, "run " + b.legacy.ID + " tested /src/legacy " +
-			"without .stend/stend.yaml: only a run of a stand can be rerun"},
-		{"NOSUCHRUN2345678", 404, "no run NOSUCHRUN2345678"},
-	} {
-		a := postForm(b.s, "/runs/"+refused.id+"/rerun", nil)
-		wantPage(t, a, refused.status)
-		wantHas(t, a.body, `<div class="alert alert-error run-alert" `+
-			`role="alert">`+html.EscapeString(refused.msg))
-	}
-	wantHas(t, postForm(b.s, "/runs/"+b.legacy.ID+"/rerun", nil).body,
-		`data-sse-status>`, `hx-sse:connect="/events?run=`+b.legacy.ID)
-
-	req := httptest.NewRequest("POST", "http://localhost:7070/runs/"+
-		b.failed.ID+"/rerun", nil)
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	if a := serve(b.s.Handler(), req); a.status != 403 {
-		t.Errorf("a rerun of another site: %d %s, want 403", a.status,
-			a.body)
-	}
-	if n := count(); n != before+1 {
-		t.Errorf("%d runs, want %d: the refused reruns queued some", n,
-			before+1)
-	}
-}
-
-// TestRunPage_Cancel: the button Cancel ends a queued run at once and asks
-// the agent to stop its run, as the CLI and the API do, and goes back to
-// the page of the run; a run in a terminal and a run that has ended are
-// refused on their page with why.
-func TestRunPage_Cancel(t *testing.T) {
-	b := newRunBed(t)
-	ctx := t.Context()
-	for _, run := range []history.Run{b.queued, b.agent} {
-		a := postForm(b.s, "/runs/"+run.ID+"/cancel", nil)
-		if a.status != 303 || a.header.Get("Location") != "/runs/"+run.ID {
-			t.Fatalf("cancel of %s: %d to %q, want 303 to its page",
-				run.Status, a.status, a.header.Get("Location"))
-		}
-	}
-	queued, err := b.s.store.Run(ctx, b.queued.ID)
-	if err != nil || queued.Status != history.Canceled {
-		t.Errorf("the queued run after cancel: %+v, %v", queued, err)
-	}
-	agent, err := b.s.store.Run(ctx, b.agent.ID)
-	if err != nil || agent.Status != history.Running ||
-		!agent.CancelRequested {
-		t.Errorf("the run of the agent after cancel: %+v, %v", agent, err)
-	}
-	wantHas(t, page(t, b.s, "/runs/"+b.agent.ID, 200).body,
-		`run-status">canceling<`, "Cancel requested")
-
-	for _, refused := range []struct {
-		id     string
-		status int
-		msg    string
-	}{
-		{b.running.ID, 409, "run " + b.running.ID + " runs in a terminal: " +
-			"stop it with Ctrl-C in its terminal (pid " +
-			strconv.Itoa(os.Getpid()) + ")"},
-		{b.passed.ID, 409, "run " + b.passed.ID + " has ended: passed"},
-		{b.queued.ID, 409, "run " + b.queued.ID + " has ended: canceled"},
-		{"NOSUCHRUN2345678", 404, "no run NOSUCHRUN2345678"},
-	} {
-		a := postForm(b.s, "/runs/"+refused.id+"/cancel", nil)
-		wantPage(t, a, refused.status)
-		wantHas(t, a.body, `<div class="alert alert-error run-alert" `+
-			`role="alert">`+html.EscapeString(refused.msg))
-	}
-	running, err := b.s.store.Run(ctx, b.running.ID)
-	if err != nil || running.Status != history.Running ||
-		running.CancelRequested {
-		t.Errorf("the run in a terminal after a refused cancel: %+v, %v",
-			running, err)
-	}
-}
-
 // envsBed is a running server whose history holds a stand of each kind the
-// environments page shows: of the project orders, stend-orders, up, held
-// by a person, whose latest run passed; stend-orders_b, not up, held by
-// its failed run of the agent; stend-orders_c, not up, whose hold ended,
-// with a queued run; and stend-billing, of another checkout, without runs.
+// environments page shows: of the project orders, stend-orders, up, whose
+// latest run passed, and stend-orders_b, not up, with a failed one; and
+// stend-billing, of another checkout, without runs.
 type envsBed struct {
-	s     *Server
-	drv   *countingDriver
-	dir   string // the directory of orders
-	until time.Time
-	// passed ran on stend-orders, failed on stend-orders_b and holds it,
-	// queued waits for stend-orders_c.
-	passed, failed, queued history.Run
+	s   *Server
+	dir string // the directory of orders
+	// passed ran on stend-orders, failed on stend-orders_b.
+	passed, failed history.Run
 }
 
-// newEnvsBed returns an envsBed on a server that runs no agent.
+// newEnvsBed returns a new envsBed.
 func newEnvsBed(t *testing.T) *envsBed {
 	t.Helper()
 	ctx := t.Context()
-	drv := &countingDriver{calls: map[string]int{}}
-	drv.services = map[string][]environ.Service{"stend-orders": upServices}
-	drv.errs = map[string]error{"stend-billing": &compose.ForeignError{
-		ID: "stend-billing", Dir: "/elsewhere/billing"}}
-	b := &envsBed{drv: drv, dir: newProject(t, "orders")}
+	drv := &fakeDriver{
+		services: map[string][]environ.Service{"stend-orders": upServices},
+		errs: map[string]error{"stend-billing": &compose.ForeignError{
+			ID: "stend-billing", Dir: "/elsewhere/billing"}},
+	}
+	b := &envsBed{dir: newProject(t, "orders")}
 	var orders history.Project
 	b.s, orders = newEventsServer(t, drv, b.dir)
 	s := b.s
@@ -988,7 +797,6 @@ func newEnvsBed(t *testing.T) *envsBed {
 	}{
 		{"stend-orders", b.dir, "", orders.ID},
 		{"stend-orders_b", b.dir, "b", orders.ID},
-		{"stend-orders_c", b.dir, "c", orders.ID},
 		{"stend-billing", billingDir, "", billing.ID},
 	} {
 		if err := s.store.EnsureEnv(ctx, e.id, e.project, e.dir,
@@ -996,53 +804,10 @@ func newEnvsBed(t *testing.T) *envsBed {
 			t.Fatal(err)
 		}
 	}
-	must := func(r history.Run, err error) history.Run {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-
 	b.passed = finished(t, s, history.NewRun{ProjectID: orders.ID,
 		Dir: b.dir, Stand: "stend-orders"}, history.Passed, true)
-	b.until = time.Now().Add(time.Hour).Truncate(time.Millisecond)
-	if err := s.store.Hold(ctx, "stend-orders", b.until,
-		history.ByUser); err != nil {
-		t.Fatal(err)
-	}
-
-	b.failed = must(s.store.CreateRun(ctx, history.NewRun{
-		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_b",
-		Name: "b", Trigger: history.TriggerUI}))
-	if got, ok, err := s.store.Claim(ctx, 777); err != nil || !ok ||
-		got.ID != b.failed.ID {
-		t.Fatalf("Claim: %+v, %t, %v", got, ok, err)
-	}
-	if _, err := s.store.FinishRun(ctx, b.failed.ID, history.Failed,
-		""); err != nil {
-		t.Fatal(err)
-	}
-	b.failed = must(s.store.Run(ctx, b.failed.ID))
-	if err := s.store.Hold(ctx, "stend-orders_b",
-		time.Now().Add(30*time.Minute), b.failed.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	// A hold of a person that ended an hour ago, then a run that waits.
-	past := time.Now().Add(-2 * time.Hour)
-	st, err := history.Open(ctx, s.cfg.Home,
-		history.WithClock(func() time.Time { return past }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = st.Hold(ctx, "stend-orders_c", past.Add(time.Hour), history.ByUser)
-	if err := errors.Join(err, st.Close()); err != nil {
-		t.Fatal(err)
-	}
-	b.queued = must(s.store.CreateRun(ctx, history.NewRun{
-		ProjectID: orders.ID, Dir: b.dir, Stand: "stend-orders_c",
-		Name: "c", Trigger: history.TriggerUI}))
+	b.failed = finished(t, s, history.NewRun{ProjectID: orders.ID,
+		Dir: b.dir, Stand: "stend-orders_b", Name: "b"}, history.Failed)
 	return b
 }
 
@@ -1062,10 +827,8 @@ func envRows(body string) (map[string]string, []string) {
 }
 
 // TestEnvsPage: the stands of the history by id, each with its state and
-// why it is not up, its hold and who holds it, its latest run, the link to
-// its UI through the proxy and the buttons that hold it, and release it
-// while it is held; a hold that has ended is not shown. The page shows the
-// list its live events start with.
+// why it is not up, its latest run and the link to its UI through the
+// proxy. The page shows the list its live events start with.
 func TestEnvsPage(t *testing.T) {
 	b := newEnvsBed(t)
 	a := page(t, b.s, "/envs", 200)
@@ -1074,68 +837,41 @@ func TestEnvsPage(t *testing.T) {
 			`Environments</a>`,
 		`<div hidden hx-sse:connect="/events?page=envs" `+
 			`hx-config="sse.reconnectMaxDelay:5s"></div>`,
-		`<table class="table envs-table">`, "<th>Actions</th>")
-	wantHasNot(t, a.body, "alert-error", "envs-empty")
+		`<table class="table envs-table">`)
+	wantHasNot(t, a.body, "envs-empty", "<form")
 	rows, ids := envRows(a.body)
 	if got := strings.Join(ids, " "); got != "stend-billing stend-orders "+
-		"stend-orders_b stend-orders_c" {
+		"stend-orders_b" {
 		t.Errorf("stands %s, want all of them by id", got)
-	}
-	hold := func(id string) []string {
-		return []string{
-			`<form class="inline-form" method="post" action="/envs/` + id +
-				`/hold"><input type="hidden" name="for" value="30m">`,
-			`title="Keep the agent off the stand for 30 minutes from now">`,
-			"Hold 30 m</button>",
-			`<input type="hidden" name="for" value="2h">`,
-			`title="Keep the agent off the stand for 2 hours from now">`,
-			"Hold 2 h</button>",
-		}
-	}
-	release := func(id string) string {
-		return `<form class="inline-form" method="post" action="/envs/` +
-			id + `/release">`
 	}
 	tests := []struct {
 		id       string
 		has, not []string
 	}{
-		{id: "stend-orders", has: append(hold("stend-orders"),
+		{id: "stend-orders", has: []string{
 			`<tr id="env-stend-orders" class="env-row is-up">`,
-			`<a href="/envs/stend-orders/" title="Open its UI through `+
+			`<a href="/envs/stend-orders/" title="Open its UI through ` +
 				`stend server at orders.localhost">stend-orders<svg`,
-			`<td class="env-dir">`+html.EscapeString(b.dir)+`</td>`,
+			`<td class="env-dir">` + html.EscapeString(b.dir) + `</td>`,
 			`<span class="tag tag-success env-state">up</span></td>`,
-			`<td class="env-hold">held until `+timeHTML(b.until)+
-				` by a person</td>`,
-			`<td class="env-last"><a href="/runs/`+b.passed.ID+`">`+
-				b.passed.ID+`</a> <span class="tag tag-success `+
-				`run-status">passed</span></td>`,
-			release("stend-orders")),
+			`<td class="env-last"><a href="/runs/` + b.passed.ID + `">` +
+				b.passed.ID + `</a> <span class="tag tag-success ` +
+				`run-status">passed</span></td>`},
 			not: []string{"env-message"}},
-		{id: "stend-orders_b", has: append(hold("stend-orders_b"),
+		{id: "stend-orders_b", has: []string{
 			`<tr id="env-stend-orders_b" class="env-row is-down">`,
-			`title="Open its UI through stend server at `+
+			`title="Open its UI through stend server at ` +
 				`b.orders.localhost"`,
-			`<span class="tag tag-gray env-state">down</span>`+
+			`<span class="tag tag-gray env-state">down</span>` +
 				`<p class="env-message">the stand stend-orders_b is not up: `,
-			"by the failed run <a class=\"run-id\" href=\"/runs/"+
-				b.failed.ID+"\">"+b.failed.ID+"</a></td>",
-			`run-status">failed</span>`, release("stend-orders_b"))},
-		{id: "stend-orders_c", has: append(hold("stend-orders_c"),
-			`<tr id="env-stend-orders_c" class="env-row is-down">`,
-			`<td class="env-hold"><span class="text-muted">not held</span>`,
-			`<a href="/runs/`+b.queued.ID+`">`,
-			`<span class="tag tag-gray run-status">queued</span>`),
-			not: []string{"held until", "waiting", "/release"}},
-		{id: "stend-billing", has: append(hold("stend-billing"),
+			`<a href="/runs/` + b.failed.ID + `">`,
+			`run-status">failed</span>`}},
+		{id: "stend-billing", has: []string{
 			`<tr id="env-stend-billing" class="env-row is-foreign">`,
-			`<span class="tag tag-warning env-state">foreign</span>`+
+			`<span class="tag tag-warning env-state">foreign</span>` +
 				`<p class="env-message">`,
 			"belongs to /elsewhere/billing",
-			`<td class="env-hold"><span class="text-muted">not held</span>`,
-			`<td class="env-last"></td>`),
-			not: []string{"/release"}},
+			`<td class="env-last"></td>`}},
 	}
 	for _, tt := range tests {
 		wantHas(t, rows[tt.id], tt.has...)
@@ -1160,127 +896,7 @@ func TestEnvsPage_Empty(t *testing.T) {
 	wantHas(t, a.body,
 		`<div hidden hx-sse:connect="/events?page=envs" `+
 			`hx-config="sse.reconnectMaxDelay:5s"></div>`,
-		"<tbody id=\"envs-rows\">\n<tr class=\"envs-empty\"><td colspan=\"6\">"+
+		"<tbody id=\"envs-rows\">\n<tr class=\"envs-empty\"><td colspan=\"4\">"+
 			"No environments yet: stend suite records the stand of a "+
 			"project with .stend/stend.yaml here.</td></tr>\n</tbody>")
-}
-
-// TestEnvsPage_Hold: the buttons hold a stand for a person for 30 minutes
-// or 2 hours from now, over any hold, as stend env hold does, and go back
-// to the page; a hold the page cannot give is refused on the page with
-// why, and changes nothing.
-func TestEnvsPage_Hold(t *testing.T) {
-	b := newEnvsBed(t)
-	ctx := t.Context()
-	held := func(id string) history.Hold {
-		t.Helper()
-		h, ok, err := b.s.store.Held(ctx, id, time.Now())
-		if err != nil || !ok {
-			t.Fatalf("%s: %+v, %t, %v: want it held", id, h, ok, err)
-		}
-		return h
-	}
-	tests := []struct {
-		id, for_ string
-		d        time.Duration
-	}{
-		{"stend-orders_c", "30m", 30 * time.Minute}, // its hold ended
-		{"stend-billing", "2h", 2 * time.Hour},      // never held
-		{"stend-orders_b", "30m", 30 * time.Minute}, // held by its run
-		{"stend-orders", "2h", 2 * time.Hour},       // held by a person
-		{"stend-orders", "", 30 * time.Minute},      // the field missing
-		{"stend-orders", " 2h\n", 2 * time.Hour},
-	}
-	for _, tt := range tests {
-		before := time.Now()
-		values := url.Values{}
-		if tt.for_ != "" {
-			values.Set("for", tt.for_)
-		}
-		a := postForm(b.s, "/envs/"+tt.id+"/hold", values)
-		after := time.Now()
-		if a.status != 303 || a.header.Get("Location") != "/envs" {
-			t.Fatalf("hold %s for %q: %d to %q, want 303 to /envs", tt.id,
-				tt.for_, a.status, a.header.Get("Location"))
-		}
-		h := held(tt.id)
-		if h.By != history.ByUser ||
-			h.Until.Before(before.Add(tt.d).Truncate(time.Millisecond)) ||
-			h.Until.After(after.Add(tt.d)) {
-			t.Errorf("hold %s for %q: %+v, want a person's for %s", tt.id,
-				tt.for_, h, tt.d)
-		}
-	}
-	page := page(t, b.s, "/envs", 200)
-	rows, _ := envRows(page.body)
-	wantHas(t, rows["stend-orders_b"], "by a person", "/release")
-	wantHasNot(t, rows["stend-orders_b"], "failed run")
-
-	was := held("stend-orders")
-	for _, refused := range []struct {
-		id, for_ string
-		status   int
-		msg      string
-	}{
-		{"stend-orders", "soon", 400, "for soon: want how long to hold " +
-			"the environment, as 30m or 2h"},
-		{"stend-orders", "-5m", 400, "for -5m: want how long"},
-		{"stend-orders", "0s", 400, "for 0s: want how long"},
-		{"stend-nope", "30m", 404, "no environment stend-nope"},
-		{"<b>x</b>", "30m", 404, "no environment <b>x</b>"},
-	} {
-		a := postForm(b.s, "/envs/"+url.PathEscape(refused.id)+"/hold",
-			url.Values{"for": {refused.for_}})
-		wantPage(t, a, refused.status)
-		wantHas(t, a.body, `<div class="alert alert-error envs-alert" `+
-			`role="alert">`+html.EscapeString(refused.msg),
-			`<tr id="env-stend-orders" `, `hx-sse:connect="/events?page=envs"`)
-	}
-	if h := held("stend-orders"); h != was {
-		t.Errorf("the hold after the refused ones %+v, want %+v", h, was)
-	}
-
-	req := httptest.NewRequest("POST", "http://localhost:7070/envs/"+
-		"stend-billing/hold", strings.NewReader("for=30m"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	if a := serve(b.s.Handler(), req); a.status != 403 {
-		t.Errorf("a hold of another site: %d %s, want 403", a.status, a.body)
-	}
-}
-
-// TestEnvsPage_Release: the button Release ends the hold of a stand,
-// whoever holds it, as stend env hold --release does, and goes back to the
-// page; a stand that is not held stays so; one the history does not know
-// is refused on the page.
-func TestEnvsPage_Release(t *testing.T) {
-	b := newEnvsBed(t)
-	ctx := t.Context()
-	// held by a person, by a failed run, held no more, never held
-	for _, id := range []string{"stend-orders", "stend-orders_b",
-		"stend-orders_c", "stend-billing"} {
-		a := postForm(b.s, "/envs/"+id+"/release", nil)
-		if a.status != 303 || a.header.Get("Location") != "/envs" {
-			t.Fatalf("release of %s: %d to %q, want 303 to /envs", id,
-				a.status, a.header.Get("Location"))
-		}
-		if h, ok, err := b.s.store.Held(ctx, id, time.Now()); err != nil ||
-			ok {
-			t.Errorf("%s after the release: %+v, %t, %v", id, h, ok, err)
-		}
-	}
-	a := page(t, b.s, "/envs", 200)
-	wantHasNot(t, a.body, "held until", "/release")
-	wantHas(t, a.body, `<a href="/runs/`+b.failed.ID+`">`)
-
-	a = postForm(b.s, "/envs/stend-nope/release", nil)
-	wantPage(t, a, 404)
-	wantHas(t, a.body, `<div class="alert alert-error envs-alert" `+
-		`role="alert">no environment stend-nope</div>`)
-	if a := call(b.s, "GET", "/envs/stend-orders/release", ""); a.status !=
-		302 || a.header.Get("Location") !=
-		"http://orders.localhost:7070/release" {
-		t.Errorf("GET of a button: %d to %q, want the UI of the stand",
-			a.status, a.header.Get("Location"))
-	}
 }

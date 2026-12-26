@@ -1,7 +1,7 @@
 # History and the server
 
 stend records its runs on this machine. `stend runs` prints them, `stend server` shows them in a
-browser, and its agent can repeat them.
+browser.
 
 ## Look at past runs
 
@@ -16,19 +16,19 @@ report, coverage report and log.
 
 | Status | Meaning |
 |---|---|
-| `queued` | waits for the agent; `held until <time>` when its stand is [held](#hold-a-stand) |
-| `running` | a process executes it: `stend suite`, `stend test` or the agent |
+| `running` | `stend suite` or `stend test` executes it |
 | `passed` | every file passed |
 | `failed` | a file failed |
-| `aborted` | an error stopped it: no suites, a stand that is not up, Ctrl-C, a child of the agent that ended before the run |
-| `canceled` | `stend cancel` or the Cancel button stopped it |
+| `aborted` | an error stopped it: no suites, a stand that is not up, Ctrl-C |
 | `interrupted` | its process went away |
+| `canceled` | only of stend v0.7: `stend cancel` stopped it |
 
 The process that executes a run renews its heartbeat every 10 seconds. A run whose heartbeat is
 older than 60 seconds is marked interrupted by whoever notices first: a command of the history,
-`stend server`, its pages or its agent. The server never does that to the runs of its own agent,
-which renews their heartbeat before it looks for stale runs: a machine that wakes from sleep keeps
-them.
+`stend server` or its pages.
+
+stend v0.7 had a queue of runs and an agent that executed it. Their runs stay in the history. One
+that still waited in the queue never starts: it is marked interrupted too.
 
 ## What is recorded
 
@@ -49,7 +49,7 @@ matrix variant. Its id is the one the Hurl page of its stend shows.
   runs/<id>/
     report/              a copy of the report, with --report
     coverage/            a copy of the coverage report, when the run built one
-    log.txt              the output of the children of the agent, for its runs
+    log.txt              only of a run of the agent of stend v0.7: its output
 ```
 
 - The files are copied when the run ends, after its coverage report. Without a manifest hurl adds to
@@ -78,21 +78,19 @@ one stand.
 ## The server
 
 ```sh
-stend server --agent        # in the terminal, http://127.0.0.1:7070/
-stend server -d --agent     # in the background; returns once it answers
-stend server status         # address, process, agent, uptime, log; exit 1 when none runs
-stend server restart        # the last server again, in the background, with its address and flags
-stend server stop           # SIGTERM, then SIGKILL after 30 s
+stend server             # in the terminal, http://127.0.0.1:7070/
+stend server -d          # in the background; returns once it answers
+stend server status      # address, process, uptime, log; exit 1 when none runs
+stend server restart     # the last server again, in the background, with its address and flags
+stend server stop        # SIGTERM, then SIGKILL after 30 s
 ```
 
-`stend server` is not `stend serve`, the [sidecar](sidecar.md) of a stand.
+`stend server` shows the runs and starts none: `stend suite` and `stend test` do that, in a
+terminal or a CI job. It is not `stend serve`, the [sidecar](sidecar.md) of a stand.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--addr` | `127.0.0.1:7070`, `STEND_SERVER_ADDR` | a loopback address |
-| `--agent` | off | also execute the queue |
-| `--workers` | `2` | how many runs the agent executes at once |
-| `--hold-on-failure` | `30m` | how long a failed run of the agent holds its stand; `0` holds none |
 | `--retention` | `720h` | how long the files of a run stay; `0` keeps them |
 | `-d`, `--detach` | off | run in the background, with the log in `~/.stend/server.log`, which each start begins again |
 
@@ -107,8 +105,8 @@ The pages follow the history live, also a `stend suite` in a terminal:
 |---|---|
 | Projects | the projects with their last run, and a form that adds the project of a directory |
 | Runs | the runs, newest first, of a project or in a status |
-| a run | its status, inputs, results as a tree with the failed first, the log of a run of the agent as it comes, links to its report, coverage report and log, and the buttons Rerun and Cancel |
-| Environments | the stands, whether they are up, their hold and last run, buttons that hold or release a stand, and the link to its UI |
+| a run | its status, inputs, results as a tree with the failed first, links to its report and coverage report |
+| Environments | the stands, whether they are up, their last run and the link to their UI |
 
 The JSON API is in [API.md](API.md#11-stend-server).
 
@@ -121,73 +119,7 @@ stend project rm orders         # hide it; its runs stay, and its next run bring
 ```
 
 `add` takes the project of the directory or of one above it with `.stend/stend.yaml`. Without a
-manifest the project is one of the history only, which the agent cannot run. A project with a
-queued or running run is not removed.
-
-## Repeat and cancel runs
-
-```sh
-stend rerun jqc2     # queue a run that repeats it; prints the id of the new run
-stend cancel k7xm    # cancel a queued run, or ask the agent to stop a running one
-```
-
-`stend server --agent` executes the queue. Both commands also work while no server runs: the agent
-takes the queued run when it starts. `rerun` notes when no agent answers at `--addr` or when a
-person holds the stand.
-
-A rerun has the project, directory, stand and copy of the run it repeats. It tests the files and
-sources as they are when it starts, not the old revision. It runs every suite with their `vars.env`,
-also when the run it repeats had `--only` or `--vars`: these are not recorded. A run tested without a manifest has no
-stand and cannot be repeated.
-
-A run of `stend suite` in a terminal cannot be canceled: press Ctrl-C there.
-
-### How the agent works
-
-Every second it takes the oldest queued run whose stand has no running run and is not held, while
-fewer than `--workers` run. Runs of one stand go one after another, those of different stands at the
-same time. It starts:
-
-```sh
-stend -C <dir> up [--name N]                         # only when the stand does not run
-stend -C <dir> suite --run <id> --report [--name N]  # --run is internal
-```
-
-- `up` has its default flags, not those a person gave it before. When it fails, the run ends
-  aborted, without the suite.
-- The children get the environment `stend server` started with, without its `./.env`,
-  `STEND_HISTORY` and `STEND_MANIFEST`, and with `STEND_HOME` as an absolute path and
-  `STEND_AGENT_RUN=<id>`. `${VAR}` of the manifest comes from there and from `env_files`.
-- Their output and the lines of the agent, `[AGENT] ...`, go to `runs/<id>/log.txt`.
-- A run ends aborted, with the reason, when its directory has no manifest any more or names another
-  stand, when the stand is of another checkout, when Docker does not answer, or when a child ends
-  before the run does.
-
-| Event | What happens to the children |
-|---|---|
-| a run is canceled | SIGTERM, SIGKILL after 10 s; the run ends canceled |
-| the server stops | SIGTERM, SIGKILL after 5 s; the runs end interrupted |
-| the server is killed, Linux | they die with it; what they started is stopped once an agent runs again and finds the run stale |
-| the server is killed, other systems | they go on until then, and the agent stops their process group if it still runs the command of that run; not on Windows |
-| a cancel or a stop on Windows | the child is killed at once; what it started, `docker exec` and hurl, goes on |
-
-## Hold a stand
-
-```sh
-stend env hold orders --for 2h       # the agent runs nothing on it; default 30m, from now
-stend env hold orders/b --release    # end the hold of the copy b, whoever holds it
-```
-
-The stand is `stend-<project>[_<name>]` or `<project>[/<name>]`, one that a recorded run used.
-`stend suite` in a terminal still runs on a held stand.
-
-- When a run of the agent fails, the agent holds its stand for `--hold-on-failure`, so that you can
-  look at it. That hold names the run and does not replace a person's hold. A rerun of a run of
-  that stand ends it.
-- A person's hold replaces any other. A rerun waits for it.
-- A rerun queued while its run still runs keeps that run from holding the stand.
-- `stend down` ends the hold of the stand it removes. `stend prune` lists held stands and leaves
-  them alone.
+manifest the project is one of the history only. A project with a running run is not removed.
 
 ## The UI of a stand through the server
 
@@ -203,7 +135,7 @@ this machine; Safari may not, and then needs the name in `/etc/hosts`.
 The path, query and `Host` of a request go to the sidecar untouched, with `X-Forwarded-For`, `-Host`
 and `-Proto`. Answers stream back, so live pages work. The proxy looks the sidecar up again after 5
 seconds. When a stand is not up, is of another checkout, or its sidecar does not answer, you get a
-page that says so, with its hold and the command that starts it; it reloads every 5 seconds.
+page that says so, with the command that starts it; it reloads every 5 seconds.
 
 ## Security of the server
 

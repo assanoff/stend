@@ -2,8 +2,8 @@ package ui
 
 import "github.com/assanoff/stend/internal/ui/shell"
 
-// RunPage is the page of a run: its status, its buttons Rerun and Cancel,
-// its inputs, the links to its files, its results and its log. The parts
+// RunPage is the page of a run: its status, its inputs, the links to its
+// files, its results and its log. The parts
 // are those the live events of the run fill (the contract of
 // internal/server/events.go): the section connects to them, they swap a
 // part into the element marked data-sse-<part> and add the new lines of
@@ -34,9 +34,6 @@ templ RunPage(v RunView) {
 						<div class="run-state" data-sse-status>
 							@templ.Raw(v.StatusHTML)
 						</div>
-						<div class="run-actions" data-sse-actions>
-							@templ.Raw(v.ActionsHTML)
-						</div>
 					</div>
 					<div data-sse-inputs>
 						@templ.Raw(v.InputsHTML)
@@ -53,7 +50,7 @@ templ RunPage(v RunView) {
 				<div class="code-block code-scroll run-log" data-sse-log>
 					@templ.Raw(v.LogHTML)
 				</div>
-				<p class="run-log-note">{ v.LogNote }</p>
+				<p class="run-log-note">No log is kept for this run: stend suite prints its output in its terminal.</p>
 			</section>
 		}
 	}

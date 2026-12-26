@@ -26,15 +26,12 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/stand"
-	"github.com/assanoff/stend/internal/version"
 )
 
 // Defaults and bounds of the API.
 const (
 	// defaultLimit is how many runs GET /api/runs returns without ?limit=.
 	defaultLimit = 100
-	// defaultHold is how long a hold without "for" holds an environment.
-	defaultHold = 30 * time.Minute
 	// maxLookups is how many lookups of the states of stands go at once:
 	// each runs docker compose.
 	maxLookups = 4
@@ -63,19 +60,14 @@ func (s *Server) apiRoutes(r *router.Router) {
 	r.HandleFunc("DELETE /api/projects/{name}", s.removeProject)
 	r.HandleFunc("GET /api/runs", s.listRuns)
 	r.HandleFunc("GET /api/runs/{id}", s.getRun)
-	r.HandleFunc("POST /api/runs/{id}/rerun", s.rerun)
-	r.HandleFunc("POST /api/runs/{id}/cancel", s.cancel)
 	r.HandleFunc("GET /api/envs", s.listEnvs)
-	r.HandleFunc("POST /api/envs/{id}/hold", s.hold)
-	r.HandleFunc("DELETE /api/envs/{id}/hold", s.release)
 }
 
 // projectJSON is a project in the API.
 type projectJSON struct {
 	Name string `json:"name"`
 	Dir  string `json:"dir"`
-	// Manifest tells whether Dir has .stend/stend.yaml: the agent can run
-	// the project.
+	// Manifest tells whether Dir has .stend/stend.yaml.
 	Manifest bool      `json:"manifest"`
 	AddedAt  time.Time `json:"added_at"`
 }
@@ -89,28 +81,27 @@ func toProject(p history.Project) projectJSON {
 // runJSON is a run in the API; see history.Run. Results are only those of
 // GET /api/runs/{id}.
 type runJSON struct {
-	ID              string          `json:"id"`
-	Project         string          `json:"project"`
-	Dir             string          `json:"dir"`
-	Stand           string          `json:"stand"`
-	Name            string          `json:"name"`
-	Status          history.Status  `json:"status"`
-	Trigger         history.Trigger `json:"trigger"`
-	RerunOf         string          `json:"rerun_of,omitzero"`
-	Revision        string          `json:"revision"`
-	Dirty           bool            `json:"dirty"`
-	StendVersion    string          `json:"stend_version"`
-	Total           int             `json:"total"`
-	Passed          int             `json:"passed"`
-	Failed          int             `json:"failed"`
-	PID             int             `json:"pid,omitzero"`
-	CancelRequested bool            `json:"cancel_requested"`
-	Error           string          `json:"error,omitzero"`
-	CreatedAt       time.Time       `json:"created_at"`
-	StartedAt       time.Time       `json:"started_at,omitzero"`
-	FinishedAt      time.Time       `json:"finished_at,omitzero"`
-	UpdatedAt       time.Time       `json:"updated_at"`
-	Results         []resultJSON    `json:"results,omitzero"`
+	ID           string          `json:"id"`
+	Project      string          `json:"project"`
+	Dir          string          `json:"dir"`
+	Stand        string          `json:"stand"`
+	Name         string          `json:"name"`
+	Status       history.Status  `json:"status"`
+	Trigger      history.Trigger `json:"trigger"`
+	RerunOf      string          `json:"rerun_of,omitzero"`
+	Revision     string          `json:"revision"`
+	Dirty        bool            `json:"dirty"`
+	StendVersion string          `json:"stend_version"`
+	Total        int             `json:"total"`
+	Passed       int             `json:"passed"`
+	Failed       int             `json:"failed"`
+	PID          int             `json:"pid,omitzero"`
+	Error        string          `json:"error,omitzero"`
+	CreatedAt    time.Time       `json:"created_at"`
+	StartedAt    time.Time       `json:"started_at,omitzero"`
+	FinishedAt   time.Time       `json:"finished_at,omitzero"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+	Results      []resultJSON    `json:"results,omitzero"`
 }
 
 // resultJSON is the result of a file run in the API; see history.Result.
@@ -129,27 +120,26 @@ type resultJSON struct {
 // an empty list for a run that has none yet.
 func toRun(r history.Run, withResults bool) runJSON {
 	out := runJSON{
-		ID:              r.ID,
-		Project:         r.Project,
-		Dir:             r.Dir,
-		Stand:           r.Stand,
-		Name:            r.Name,
-		Status:          r.Status,
-		Trigger:         r.Trigger,
-		RerunOf:         r.RerunOf,
-		Revision:        r.Revision,
-		Dirty:           r.Dirty,
-		StendVersion:    r.StendVersion,
-		Total:           r.Total,
-		Passed:          r.Passed,
-		Failed:          r.Failed,
-		PID:             r.PID,
-		CancelRequested: r.CancelRequested,
-		Error:           r.Error,
-		CreatedAt:       r.CreatedAt,
-		StartedAt:       r.StartedAt,
-		FinishedAt:      r.FinishedAt,
-		UpdatedAt:       r.UpdatedAt,
+		ID:           r.ID,
+		Project:      r.Project,
+		Dir:          r.Dir,
+		Stand:        r.Stand,
+		Name:         r.Name,
+		Status:       r.Status,
+		Trigger:      r.Trigger,
+		RerunOf:      r.RerunOf,
+		Revision:     r.Revision,
+		Dirty:        r.Dirty,
+		StendVersion: r.StendVersion,
+		Total:        r.Total,
+		Passed:       r.Passed,
+		Failed:       r.Failed,
+		PID:          r.PID,
+		Error:        r.Error,
+		CreatedAt:    r.CreatedAt,
+		StartedAt:    r.StartedAt,
+		FinishedAt:   r.FinishedAt,
+		UpdatedAt:    r.UpdatedAt,
 	}
 	if withResults {
 		out.Results = make([]resultJSON, len(r.Results))
@@ -167,17 +157,10 @@ type envJSON struct {
 	Dir  string `json:"dir"`  // the project directory of its last run
 	Name string `json:"name"` // copy name, "" for the default stand
 	// State is up, down, foreign or error; Message says why it is not up.
-	State   string    `json:"state"`
-	Message string    `json:"message,omitzero"`
-	Hold    *holdJSON `json:"hold"` // null: not held now
+	State   string `json:"state"`
+	Message string `json:"message,omitzero"`
 	// UpdatedAt is the time of the latest write of its row.
 	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// holdJSON is a hold of an environment in the API.
-type holdJSON struct {
-	Until time.Time `json:"until"`
-	By    string    `json:"by"` // "user", or the id of the failed run
 }
 
 // listProjects answers the projects that are not removed, by name.
@@ -270,7 +253,7 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	}{out})
 }
 
-// statusList lists statuses for a person: queued, running, … or
+// statusList lists statuses for a person: running, passed, … or
 // interrupted.
 func statusList() string {
 	words := make([]string, len(statuses))
@@ -329,44 +312,10 @@ func (s *Server) interruptStale(w http.ResponseWriter,
 	return true
 }
 
-// sweep marks the runs whose process went away interrupted, but those the
-// agent of this process executes: they are alive, though the machine may
-// have slept since their last heartbeat.
+// sweep marks the runs whose process went away interrupted.
 func (s *Server) sweep(ctx context.Context) error {
-	_, err := s.store.InterruptStale(ctx, s.agentRuns()...)
+	_, err := s.store.InterruptStale(ctx)
 	return err
-}
-
-// agentRuns returns the ids of the runs the agent of this process
-// executes; none without one.
-func (s *Server) agentRuns() []string {
-	if s.agent == nil {
-		return nil
-	}
-	return s.agent.Running()
-}
-
-// rerun queues a run of the agent that repeats the run {id}, and answers
-// it.
-func (s *Server) rerun(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.Rerun(r.Context(), r.PathValue("id"),
-		history.TriggerUI, version.String())
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	respond(w, r, http.StatusCreated, toRun(run, false))
-}
-
-// cancel cancels the run {id}, or asks the agent to, and answers the run
-// as the request left it.
-func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.RequestCancel(r.Context(), r.PathValue("id"))
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	respond(w, r, http.StatusOK, toRun(run, false))
 }
 
 // listEnvs answers the environments of the history, by id, with the state
@@ -377,11 +326,10 @@ func (s *Server) listEnvs(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	now := time.Now()
 	out := make([]envJSON, len(envs))
 	var wg sync.WaitGroup
 	for i, e := range envs {
-		wg.Go(func() { out[i] = s.toEnv(r.Context(), e, now) })
+		wg.Go(func() { out[i] = s.toEnv(r.Context(), e) })
 	}
 	wg.Wait()
 	respond(w, r, http.StatusOK, struct {
@@ -389,74 +337,10 @@ func (s *Server) listEnvs(w http.ResponseWriter, r *http.Request) {
 	}{out})
 }
 
-// hold holds the environment {id} for a person, for "for" of the body (a
-// duration: 30m, 2h; 30m without it), and answers the environment.
-func (s *Server) hold(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		For string `json:"for"`
-	}
-	if !decode(w, r, &req) {
-		return
-	}
-	d, err := holdFor(req.For)
-	if err != nil {
-		badRequest(w, r, err.Error())
-		return
-	}
-	id := r.PathValue("id")
-	err = s.store.Hold(r.Context(), id, time.Now().Add(d), history.ByUser)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.respondEnv(w, r, id)
-}
-
-// holdFor returns how long the hold of a person that "for" asks holds an
-// environment: a duration above 0, as 30m or 2h; defaultHold for "".
-func holdFor(v string) (time.Duration, error) {
-	if v == "" {
-		return defaultHold, nil
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("for %s: want how long to hold the "+
-			"environment, as 30m or 2h", v)
-	}
-	return d, nil
-}
-
-// release ends the hold of the environment {id}, whoever holds it, and
-// answers the environment.
-func (s *Server) release(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, err := s.store.Release(r.Context(), id, ""); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.respondEnv(w, r, id)
-}
-
-// respondEnv answers the environment id with the state of its stand.
-func (s *Server) respondEnv(w http.ResponseWriter, r *http.Request,
-	id string) {
-	e, err := s.store.Env(r.Context(), id)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	respond(w, r, http.StatusOK, s.toEnv(r.Context(), e, time.Now()))
-}
-
-// toEnv returns the environment e in the API, with its hold at now and the
-// state of its stand.
-func (s *Server) toEnv(ctx context.Context, e history.Env,
-	now time.Time) envJSON {
+// toEnv returns the environment e in the API, with the state of its stand.
+func (s *Server) toEnv(ctx context.Context, e history.Env) envJSON {
 	out := envJSON{ID: e.ID, Dir: e.Dir, Name: e.Name,
 		UpdatedAt: e.UpdatedAt}
-	if e.Hold.Active(now) {
-		out.Hold = &holdJSON{Until: e.Hold.Until, By: e.Hold.By}
-	}
 	out.State, out.Message = s.envState(ctx, e)
 	return out
 }

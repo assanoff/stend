@@ -13,12 +13,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
-	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/manifest"
 	"github.com/assanoff/stend/internal/stand"
 	"github.com/assanoff/stend/internal/version"
@@ -143,66 +141,6 @@ func (s *stands) find(name string) (*environ.Env, error) {
 		return nil, notFound(err)
 	}
 	return env, err
-}
-
-// openHistory opens the history of stend's home, which holds the holds of
-// the stands; nil when no run was ever recorded there, so that a command
-// that only looks at holds makes no history.
-func (s *stands) openHistory(ctx context.Context) (*history.Store, error) {
-	if !history.Exists(s.Home) {
-		return nil, nil
-	}
-	return history.Open(ctx, s.Home)
-}
-
-// holds returns the holds at now of the stands ids that are held: the
-// agent runs nothing on them, and a person may be looking at them.
-func (s *stands) holds(ctx context.Context, ids []string,
-	now time.Time) (held map[string]history.Hold, err error) {
-	h, err := s.openHistory(ctx)
-	if h == nil || err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, h.Close()) }()
-	all, err := h.Holds(ctx)
-	if err != nil {
-		return nil, err
-	}
-	held = map[string]history.Hold{}
-	for _, id := range ids {
-		if hold := all[id]; hold.Active(now) {
-			held[id] = hold
-		}
-	}
-	return held, nil
-}
-
-// release ends the hold of the stand id, which is gone: there is nothing
-// left to look at. The history is not what the command is for: its error
-// is a warning.
-func (s *stands) release(ctx context.Context, id string) {
-	err := func() (err error) {
-		h, err := s.openHistory(ctx)
-		if h == nil || err != nil {
-			return err
-		}
-		defer func() { err = errors.Join(err, h.Close()) }()
-		now := time.Now()
-		hold, held, err := h.Held(ctx, id, now)
-		if err != nil || !held {
-			return err
-		}
-		if _, err := h.Release(ctx, id, ""); err != nil {
-			return err
-		}
-		fmt.Fprintf(s.stdout, "its hold is released: it was held until %s "+
-			"by %s\n", longTime(hold.Until, now), hold.Holder())
-		return nil
-	}()
-	if err != nil {
-		fmt.Fprintf(s.stderr, "[WARN] history: %s; a hold of %s stays\n",
-			err, id)
-	}
 }
 
 // exists tells whether the stand env is here: it has a state directory or

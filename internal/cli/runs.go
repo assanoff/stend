@@ -113,31 +113,24 @@ func (c *runsListCmd) run(ctx context.Context, s *history.Store,
 		fmt.Fprintln(w, "no runs")
 		return nil
 	}
-	holds, err := s.Holds(ctx)
-	if err != nil {
-		return err
-	}
 	rows := [][]string{
 		{"ID", "PROJECT", "STATUS", "PASS", "FAIL", "STARTED", "TIME"},
 	}
 	for _, r := range runs {
-		rows = append(rows, listRow(r, holds[r.Stand], now))
+		rows = append(rows, listRow(r, now))
 	}
 	printTable(w, rows)
 	return nil
 }
 
-// listRow returns the cells of the run r in runs list, at now: its stand
-// has the hold hold. A run that has not started ends with its state.
-func listRow(r history.Run, hold history.Hold, now time.Time) []string {
-	state := r.Label(hold, now, func(t time.Time) string {
-		return shortTime(t, now)
-	})
+// listRow returns the cells of the run r in runs list, at now. A run that
+// never started ends with its status.
+func listRow(r history.Run, now time.Time) []string {
 	project := r.Project
 	if r.Name != "" {
 		project += "/" + r.Name
 	}
-	row := []string{r.ID, project, state}
+	row := []string{r.ID, project, string(r.Status)}
 	if r.StartedAt.IsZero() {
 		return row
 	}
@@ -169,7 +162,7 @@ func longTime(t, now time.Time) string {
 
 // printTable prints the rows of runs list to w in columns two spaces
 // apart, each as wide as its widest cell. A row may have fewer cells than
-// the others, a run that has not started: its last cell then runs on over
+// the others, a run that never started: its last cell then runs on over
 // the columns after it and widens none. When a line would be wider than
 // listWidth, the cells of the column listFit are cut, down to the width of
 // its first cell, the head.
@@ -239,12 +232,8 @@ func (c *runsShowCmd) run(ctx context.Context, s *history.Store,
 	if err != nil {
 		return err
 	}
-	hold, _, err := s.Held(ctx, r.Stand, now)
-	if err != nil {
-		return err
-	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, f := range runFields(r, hold, now) {
+	for _, f := range runFields(r, now) {
 		fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
 	}
 	if err := tw.Flush(); err != nil {
@@ -259,8 +248,8 @@ func (c *runsShowCmd) run(ctx context.Context, s *history.Store,
 }
 
 // runFields returns the inputs of the run r and its state at now, as runs
-// show prints them; hold is the hold of its stand at now.
-func runFields(r history.Run, hold history.Hold, now time.Time) []row {
+// show prints them.
+func runFields(r history.Run, now time.Time) []row {
 	stand := "none: tested without .stend/stend.yaml"
 	if r.Stand != "" {
 		stand = r.Stand
@@ -286,7 +275,7 @@ func runFields(r history.Run, hold history.Hold, now time.Time) []row {
 		f = append(f, row{"rerun of", r.RerunOf})
 	}
 	f = append(f, row{"revision", rev}, row{"stend", r.StendVersion},
-		row{"status", runStatusText(r, hold, now)})
+		row{"status", runStatusText(r)})
 	if !r.StartedAt.IsZero() {
 		f = append(f, row{"files", fmt.Sprintf("%d passed, %d failed of %d",
 			r.Passed, r.Failed, r.Total)})
@@ -308,16 +297,9 @@ func runFields(r history.Run, hold history.Hold, now time.Time) []row {
 	return f
 }
 
-// runStatusText returns the state of the run r at now as runs show prints
-// it; hold is the hold of its stand at now.
-func runStatusText(r history.Run, hold history.Hold, now time.Time) string {
-	switch {
-	case r.Waiting(hold, now):
-		return fmt.Sprintf("queued, waiting: the stand is held until %s "+
-			"by %s", longTime(hold.Until, now), hold.Holder())
-	case r.Canceling():
-		return fmt.Sprintf("running (pid %d), cancel requested", r.PID)
-	case r.Status == history.Running:
+// runStatusText returns the state of the run r as runs show prints it.
+func runStatusText(r history.Run) string {
+	if r.Status == history.Running {
 		return fmt.Sprintf("running (pid %d)", r.PID)
 	}
 	return string(r.Status)

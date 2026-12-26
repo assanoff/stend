@@ -2280,8 +2280,8 @@ summary.case-head::-webkit-details-marker {
   text-align: center;
 }
 
-/* the page of a run: its status and buttons over its inputs and files, then
- * its results as a tree and its log */
+/* the page of a run: its status over its inputs and files, then its results
+ * as a tree and its log */
 .run-alert {
   margin-bottom: var(--space-4);
 }
@@ -2306,30 +2306,11 @@ summary.case-head::-webkit-details-marker {
   flex-basis: 100%;
 }
 
-.run-waiting {
-  color: var(--warning);
-  font-size: var(--text-sm);
-}
-
 .run-error {
   color: var(--destructive);
   font-size: var(--text-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.run-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-2);
-}
-
-.run-actions-note {
-  max-width: 24rem;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  text-align: right;
 }
 
 .run-inputs {
@@ -2467,12 +2448,7 @@ summary.case-head::-webkit-details-marker {
   display: none;
 }
 
-/* the environments: a row a stand, its state and why it is not up, its hold
- * and the buttons that hold and release it */
-.envs-alert {
-  margin-bottom: var(--space-4);
-}
-
+/* the environments: a row a stand, its state and why it is not up */
 .envs-table .env-id {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -2500,18 +2476,8 @@ summary.case-head::-webkit-details-marker {
   overflow-wrap: anywhere;
 }
 
-.env-hold,
 .env-last {
   font-size: var(--text-xs);
-}
-
-.env-actions {
-  white-space: nowrap;
-}
-
-.env-actions .btn-group {
-  flex-wrap: nowrap;
-  gap: var(--space-1);
 }
 
 .envs-empty td {

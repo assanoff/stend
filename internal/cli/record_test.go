@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -192,6 +191,32 @@ func TestRecord_Suites(t *testing.T) {
 				t.Errorf("envs %+v, want %q", envs, stand)
 			}
 		})
+	}
+}
+
+// TestRecord_Revision: a run in a git repository keeps the revision of its
+// sources and that a tracked file had changed.
+func TestRecord_Revision(t *testing.T) {
+	ev := newEvents(t)
+	srv := newSidecar(t, ev, http.StatusOK)
+	root := t.TempDir()
+	writeTests(t, root, map[string]string{
+		"01.m/01.a.hurl":  "",
+		"01.m/suite.conf": "before = none\n",
+	})
+	tb := manifestBed(t, root, ev, srv)
+	head := commitAll(t, root)
+	writeTests(t, root, map[string]string{"01.m/01.a.hurl": "#"})
+	home := bedHome(t, tb)
+	tb.open(t, "")
+
+	if err := (&suiteCommand{}).run(t.Context(), tb.tg); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := onlyRun(t, home); r.Revision != head || !r.Dirty {
+		t.Errorf("run of the revision %q, dirty %t; want %q, dirty",
+			r.Revision, r.Dirty, head)
 	}
 }
 
@@ -600,7 +625,7 @@ func TestRecord_BusyStand(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, err := s.CreateRun(t.Context(), history.NewRun{ProjectID: p.ID,
-			Dir: dir, Stand: stand, Trigger: history.TriggerCLI, PID: other})
+			Dir: dir, Stand: stand, PID: other})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -894,7 +919,7 @@ func TestRecord_HeartbeatAfterError(t *testing.T) {
 	}
 	pid := os.Getpid()
 	run, err := s.CreateRun(t.Context(), history.NewRun{ProjectID: p.ID,
-		Dir: p.Dir, Trigger: history.TriggerCLI, PID: pid})
+		Dir: p.Dir, PID: pid})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,203 +942,6 @@ func TestRecord_HeartbeatAfterError(t *testing.T) {
 				"stopped at the error", got.AliveAt, run.AliveAt)
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// TestRecord_Attach: --run records into the run the agent claimed and
-// keeps alive; a run that is not running is refused as it is, and one of
-// another directory or stand, or a project that is not found, ends
-// aborted.
-func TestRecord_Attach(t *testing.T) {
-	const agent = 777 // the pid of the agent
-	notFound := errors.New("no .stend/stend.yaml here or above")
-	tests := []struct {
-		name   string
-		dir    string // of the run; "" is the project's
-		copy   string // the copy of the run
-		finish bool   // the run has ended passed
-		off    bool   // STEND_HISTORY=0
-		id     string // --run; "" is the run
-		find   error  // the error of finding the target
-		git    bool   // the project is a git repository with a change
-		err    string // %s is the run, %d the project's directory
-		status history.Status
-	}{
-		{name: "attaches", status: history.Passed},
-		{name: "revision", git: true, status: history.Passed},
-		{name: "ended", finish: true,
-			err: "--run %s: the run is passed, not running", status: history.Passed},
-		{name: "unknown", id: "AAAAAAAAAAAAAAAA",
-			err: "--run AAAAAAAAAAAAAAAA: no run AAAAAAAAAAAAAAAA", status: history.Running},
-		{name: "history off", off: true,
-			err:    "--run %s: STEND_HISTORY=0 turns the history off",
-			status: history.Running},
-		{name: "other directory", dir: "/elsewhere",
-			err:    "--run %s: the run is of /elsewhere, not of %d",
-			status: history.Aborted},
-		{name: "other stand", copy: "b",
-			err: "--run %s: the run is on the stand stend-orders-api_b, " +
-				"not on the stand stend-orders-api",
-			status: history.Aborted},
-		{name: "no project", find: notFound, err: notFound.Error(),
-			status: history.Aborted},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			defer func(d time.Duration) { heartbeatEvery = d }(heartbeatEvery)
-			heartbeatEvery = 10 * time.Millisecond
-			ev := newEvents(t)
-			srv := newSidecar(t, ev, http.StatusOK)
-			root := t.TempDir()
-			writeTests(t, root, map[string]string{
-				"01.m/01.a.hurl":  "",
-				"01.m/suite.conf": "before = none\n[matrix]\nlocale = en\n",
-			})
-			tb := manifestBed(t, root, ev, srv)
-			tb.d.exec = func(string, []string, environ.Stdio) int {
-				time.Sleep(50 * time.Millisecond)
-				return 0
-			}
-			head := ""
-			if tt.git {
-				head = commitAll(t, root)
-				writeTests(t, root, map[string]string{"01.m/01.a.hurl": "#"})
-			}
-			home := bedHome(t, tb)
-			s := openHistory(t, home)
-			p, err := s.EnsureProject(t.Context(), "orders-api", root, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir, stand := root, "stend-orders-api"
-			if tt.dir != "" {
-				dir = tt.dir
-			}
-			if tt.copy != "" {
-				stand += "_" + tt.copy
-			}
-			queued, err := s.CreateRun(t.Context(), history.NewRun{
-				ProjectID: p.ID, Dir: dir, Stand: stand, Name: tt.copy,
-				Trigger: history.TriggerRerun})
-			if err != nil {
-				t.Fatal(err)
-			}
-			claimed, ok, err := s.Claim(t.Context(), agent)
-			if err != nil || !ok || claimed.ID != queued.ID {
-				t.Fatalf("claim: %+v, %v, %v", claimed, ok, err)
-			}
-			if tt.finish {
-				if _, err := s.FinishRun(t.Context(), claimed.ID,
-					history.Passed, ""); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tt.off {
-				t.Setenv(manifest.HistoryVar, "0")
-			}
-			tb.open(t, "")
-			id := cmp.Or(tt.id, claimed.ID)
-
-			err = (&suiteCommand{Run: id}).attached(context.Background(),
-				func() (*target, error) { return tb.tg, tt.find })
-
-			want := strings.ReplaceAll(strings.ReplaceAll(tt.err, "%s",
-				claimed.ID), "%d", root)
-			if tt.err == "" && err != nil || tt.err != "" &&
-				(err == nil || err.Error() != want) {
-				t.Fatalf("err = %v, want %q", err, want)
-			}
-			r, err := s.Run(t.Context(), claimed.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r.Status != tt.status {
-				t.Errorf("run %s (%q), want %s", r.Status, r.Error,
-					tt.status)
-			}
-			if tt.status == history.Aborted && r.Error != want {
-				t.Errorf("run aborted with %q, want %q", r.Error, want)
-			}
-			if r.Revision != head || r.Dirty != tt.git {
-				t.Errorf("run of the revision %q, dirty %t; want %q, %t",
-					r.Revision, r.Dirty, head, tt.git)
-			}
-			if r.PID != agent || !r.AliveAt.Equal(claimed.AliveAt) {
-				t.Errorf("run of pid %d alive at %v, want the agent's "+
-					"%d at %v", r.PID, r.AliveAt, agent, claimed.AliveAt)
-			}
-			if tt.err != "" {
-				if got := ev.list(t, root); len(got) != 0 {
-					t.Errorf("events %q: want nothing run", got)
-				}
-				return
-			}
-			if got, want := results(r), []string{
-				"1 tests/01.m/01.a.hurl m/a[locale=en] [locale=en] true",
-			}; !slices.Equal(got, want) || r.Total != 1 {
-				t.Errorf("results %q of %d, want %q", got, r.Total, want)
-			}
-			if p := srv.progress(); len(p) == 0 || p[0].Run != r.ID {
-				t.Errorf("progress %+v: want the run %s", p, r.ID)
-			}
-		})
-	}
-}
-
-// TestRecord_RunFlag: stend suite --run records into the run the agent
-// claimed, and its help does not show the flag, which is the agent's.
-func TestRecord_RunFlag(t *testing.T) {
-	srv, path := fakeStend(t)
-	root := filepath.Join(t.TempDir(), "orders-api")
-	writeProject(t, root, map[string]string{
-		".stend/stend.yaml":     minimal,
-		"docker-compose.yml":    "services: {}\n",
-		"tests/01.s/01.a.hurl":  "",
-		"tests/01.s/suite.conf": "before = none\n",
-	})
-	home := t.TempDir()
-	s := openHistory(t, home)
-	p, err := s.EnsureProject(t.Context(), "orders-api", root, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.CreateRun(t.Context(), history.NewRun{ProjectID: p.ID,
-		Dir: root, Stand: "stend-orders-api", Trigger: history.TriggerUI})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, ok, err := s.Claim(t.Context(), os.Getpid())
-	if err != nil || !ok {
-		t.Fatalf("claim: %v, %v", ok, err)
-	}
-	env := []string{path, "STEND_TEST_ROOT=" + root, "STEND_HOME=" + home}
-
-	r := runStend(t, root, env, "suite", "--run", claimed.ID, "--report")
-
-	if r.code != 0 {
-		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout,
-			r.stderr)
-	}
-	got, err := s.Run(t.Context(), claimed.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != history.Passed || len(got.Results) != 1 ||
-		got.PID != os.Getpid() {
-		t.Errorf("run %s with %d results by %d, want passed with 1 by the "+
-			"agent", got.Status, len(got.Results), got.PID)
-	}
-	if steps := srv.posted(); len(steps) == 0 || steps[0].Run != got.ID {
-		t.Errorf("progress %+v: want the run %s", steps, got.ID)
-	}
-	if list := runs(t, home); len(list) != 1 {
-		t.Errorf("%d runs, want the claimed one alone", len(list))
-	}
-
-	help := runStend(t, root, env, "suite", "--help")
-	if help.code != 0 || !strings.Contains(help.stdout, "--report") ||
-		strings.Contains(help.stdout, "--run") {
-		t.Errorf("help of suite:\n%s\nwant no --run", help.stdout)
 	}
 }
 

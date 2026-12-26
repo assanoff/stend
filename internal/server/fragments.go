@@ -52,15 +52,13 @@ func esc(s string) string {
 	return strings.ReplaceAll(html.EscapeString(s), "\r", "&#13;")
 }
 
-// runsBody is the body of the runs list: a row for each of runs, whose
-// stands have the holds of holds, at now, or a row that says there is
-// none; an out-of-band swap if oob.
-func runsBody(runs []history.Run, holds map[string]history.Hold,
-	now time.Time, oob bool) string {
+// runsBody is the body of the runs list: a row for each of runs, or a row
+// that says there is none; an out-of-band swap if oob.
+func runsBody(runs []history.Run, oob bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<tbody id="%s"%s>`+"\n", runsBodyID, oobAttr(oob))
 	for _, r := range runs {
-		b.WriteString(runRow(r, holds[r.Stand], now, false))
+		b.WriteString(runRow(r, false))
 	}
 	if len(runs) == 0 {
 		b.WriteString(`<tr class="runs-empty"><td colspan="7">No runs to ` +
@@ -73,10 +71,8 @@ func runsBody(runs []history.Run, holds map[string]history.Hold,
 
 // runRow is the row of the run r in the runs list, as stend runs list
 // shows it: id, project (and copy), status, passed and failed, started and
-// how long it took. hold is the hold of its stand, now the time it is
-// shown at; an out-of-band swap if oob.
-func runRow(r history.Run, hold history.Hold, now time.Time,
-	oob bool) string {
+// how long it took; an out-of-band swap if oob.
+func runRow(r history.Run, oob bool) string {
 	project := r.Project
 	if r.Name != "" {
 		project += "/" + r.Name
@@ -88,7 +84,7 @@ func runRow(r history.Run, hold history.Hold, now time.Time,
 		esc(ui.RunPath(r.ID)), esc(r.ID))
 	fmt.Fprintf(&b, `<td class="run-project" title="%s">%s</td>`,
 		esc(r.Dir), esc(project))
-	fmt.Fprintf(&b, `<td>%s</td>`, statusTag(r, hold, now))
+	fmt.Fprintf(&b, `<td>%s</td>`, statusTag(r))
 	if r.StartedAt.IsZero() {
 		b.WriteString(`<td></td><td></td><td></td><td></td>`)
 	} else {
@@ -102,7 +98,6 @@ func runRow(r history.Run, hold history.Hold, now time.Time,
 
 // statusClasses are the classes of the tag of a status.
 var statusClasses = map[history.Status]string{
-	history.Queued:      "tag-gray",
 	history.Running:     "tag-info",
 	history.Passed:      "tag-success",
 	history.Failed:      "tag-error",
@@ -111,23 +106,10 @@ var statusClasses = map[history.Status]string{
 	history.Interrupted: "tag-warning",
 }
 
-// statusTag is the tag of the status of the run r: a queued run whose
-// stand hold holds at now is waiting, a running one whose cancel was
-// requested is canceling.
-func statusTag(r history.Run, hold history.Hold, now time.Time) string {
+// statusTag is the tag of the status of the run r.
+func statusTag(r history.Run) string {
 	return fmt.Sprintf(`<span class="tag %s run-status">%s</span>`,
-		statusClasses[r.Status], esc(r.Label(hold, now, clock)))
-}
-
-// runView is a run as its page shows it: the run with its results, the
-// hold of its stand and the files the history keeps of it, at now; agent
-// tells whether the server executes the queue.
-type runView struct {
-	run   history.Run
-	hold  history.Hold
-	files history.RunFiles
-	agent bool
-	now   time.Time
+		statusClasses[r.Status], esc(string(r.Status)))
 }
 
 // runPart is a part of the run page that its live events fill: the inner
@@ -136,25 +118,23 @@ type runPart struct {
 	name, markup string
 }
 
-// parts returns the parts of the run page of v, in the order the page
-// shows them and its stream sends them: the status, the buttons, the
-// inputs, the files and the results of the run.
-func (v runView) parts() []runPart {
+// runParts returns the parts of the page of the run r, of which the history
+// keeps files, in the order the page shows them and its stream sends them:
+// the status, the inputs, the files and the results of the run.
+func runParts(r history.Run, files history.RunFiles) []runPart {
 	return []runPart{
-		{partStatus, runStatus(v)},
-		{partActions, runActions(v.run)},
-		{partInputs, runInputs(v.run)},
-		{partFiles, runFileLinks(v.run, v.files)},
-		{partResults, runResults(v.run.Results)},
+		{partStatus, runStatus(r)},
+		{partInputs, runInputs(r)},
+		{partFiles, runFileLinks(r, files)},
+		{partResults, runResults(r.Results)},
 	}
 }
 
-// runStatus is the part status of the run page of v: its status, counts
-// and times, why it waits and the error it ended with.
-func runStatus(v runView) string {
-	r, hold, now := v.run, v.hold, v.now
+// runStatus is the part status of the page of the run r: its status,
+// counts and times and the error it ended with.
+func runStatus(r history.Run) string {
 	var b strings.Builder
-	b.WriteString(statusTag(r, hold, now))
+	b.WriteString(statusTag(r))
 	if !r.StartedAt.IsZero() {
 		fmt.Fprintf(&b, ` <span class="run-counts"><b>%d</b> passed, `+
 			`<b>%d</b> failed`, r.Passed, r.Failed)
@@ -168,68 +148,8 @@ func runStatus(v runView) string {
 		}
 		b.WriteString(`</span>`)
 	}
-	if r.Waiting(hold, now) {
-		fmt.Fprintf(&b, `<p class="run-waiting">the stand is held until `+
-			`%s by %s</p>`, timeHTML(hold.Until), esc(hold.Holder()))
-	}
-	if r.Status == history.Queued && !v.agent {
-		b.WriteString(`<p class="run-waiting">this stend server runs no ` +
-			`agent: the run waits in the queue until stend server --agent ` +
-			`runs</p>`)
-	}
 	if r.Error != "" {
 		fmt.Fprintf(&b, `<p class="run-error">%s</p>`, esc(r.Error))
-	}
-	b.WriteString("\n")
-	return b.String()
-}
-
-// runActions is the part actions of the run page of r: its buttons Rerun
-// and Cancel, as stend rerun and stend cancel allow them, with why one
-// cannot be used. A rerun needs the stand of a run; a cancel, a run that
-// waits in the queue or that the agent runs: a run of stend suite in a
-// terminal is stopped there.
-func runActions(r history.Run) string {
-	page := esc(ui.RunPath(r.ID))
-	var b, note strings.Builder
-	b.WriteString(`<div class="btn-group">`)
-	rerun := shell.IconHTML("rotate-ccw", false, "") + "Rerun"
-	if r.Stand != "" {
-		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
-			`action="%s/rerun"><button type="submit" `+
-			`class="btn btn-outline" title="Queue a run of the same stand">`+
-			`%s</button></form>`, page, rerun)
-	} else {
-		fmt.Fprintf(&b, `<button type="button" class="btn btn-outline" `+
-			`disabled>%s</button>`, rerun)
-		note.WriteString("Tested without .stend/stend.yaml: only a run of " +
-			"a stand can be rerun.")
-	}
-	cancel := shell.IconHTML("x", false, "") + "Cancel"
-	switch {
-	case r.Status == history.Queued ||
-		r.Status == history.Running && r.Agent() && !r.CancelRequested:
-		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
-			`action="%s/cancel"><button type="submit" `+
-			`class="btn btn-danger">%s</button></form>`, page, cancel)
-	case r.Status == history.Running:
-		fmt.Fprintf(&b, `<button type="button" class="btn btn-danger" `+
-			`disabled>%s</button>`, cancel)
-		if note.Len() > 0 {
-			note.WriteString(" ")
-		}
-		if r.Agent() {
-			note.WriteString("Cancel requested: the agent stops the run, " +
-				"and it ends canceled.")
-		} else {
-			fmt.Fprintf(&note, "It runs in a terminal: stop it with Ctrl-C "+
-				"in its terminal (pid %d).", r.PID)
-		}
-	}
-	b.WriteString(`</div>`)
-	if note.Len() > 0 {
-		fmt.Fprintf(&b, `<p class="run-actions-note">%s</p>`,
-			esc(note.String()))
 	}
 	b.WriteString("\n")
 	return b.String()
@@ -238,8 +158,8 @@ func runActions(r history.Run) string {
 // triggers say, for a person, what made a run.
 var triggers = map[history.Trigger]string{
 	history.TriggerCLI:   "stend suite in a terminal",
-	history.TriggerRerun: "stend rerun",
-	history.TriggerUI:    "the button Rerun of a page",
+	history.TriggerRerun: "stend rerun of stend v0.7",
+	history.TriggerUI:    "the button Rerun of stend server v0.7",
 }
 
 // runInputs is the part inputs of the run page of r: what it ran, from
@@ -292,24 +212,18 @@ func standHTML(r history.Run) string {
 const shortRevision = 12
 
 // revisionHTML is the revision of the sources of the run r among its
-// inputs, and whether they had uncommitted changes. A run of the agent
-// learns it when its suites start.
+// inputs, and whether they had uncommitted changes.
 func revisionHTML(r history.Run) string {
-	switch {
-	case r.Revision != "":
-		s := fmt.Sprintf(`<span class="code" title="%s">%s</span>`,
-			esc(r.Revision), esc(r.Revision[:min(len(r.Revision),
-				shortRevision)]))
-		if r.Dirty {
-			s += " with uncommitted changes"
-		}
-		return s
-	case !r.Agent():
+	if r.Revision == "" {
 		return "unknown: not in git"
-	case !r.Status.Final():
-		return "not known yet: stend suite records it when it starts"
 	}
-	return "unknown: not in git, or the suites did not start"
+	s := fmt.Sprintf(`<span class="code" title="%s">%s</span>`,
+		esc(r.Revision), esc(r.Revision[:min(len(r.Revision),
+			shortRevision)]))
+	if r.Dirty {
+		s += " with uncommitted changes"
+	}
+	return s
 }
 
 // runFileLinks is the part files of the run page of r: the links to the
@@ -432,16 +346,16 @@ func variantOf(res history.Result) string {
 	return res.Variant
 }
 
-// envsBody is the body of the environments list: a row for each of views
-// at now, or a row that says there is none; an out-of-band swap if oob.
-func envsBody(views []envView, now time.Time, oob bool) string {
+// envsBody is the body of the environments list: a row for each of views,
+// or a row that says there is none; an out-of-band swap if oob.
+func envsBody(views []envView, oob bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<tbody id="%s"%s>`+"\n", envsBodyID, oobAttr(oob))
 	for _, v := range views {
-		b.WriteString(envRow(v, now, false))
+		b.WriteString(envRow(v, false))
 	}
 	if len(views) == 0 {
-		b.WriteString(`<tr class="envs-empty"><td colspan="6">No ` +
+		b.WriteString(`<tr class="envs-empty"><td colspan="4">No ` +
 			`environments yet: stend suite records the stand of a project ` +
 			`with .stend/stend.yaml here.</td></tr>` + "\n")
 	}
@@ -459,10 +373,9 @@ var stateClasses = map[string]string{
 
 // envRow is the row of the environment of v in the environments list:
 // its id, which opens its UI through the proxy (/envs/<id>/), its
-// directory, the state of its stand and why it is not up, its hold at now,
-// its latest run and the buttons that hold and release it; an out-of-band
-// swap if oob. A hold that ended by now is not shown.
-func envRow(v envView, now time.Time, oob bool) string {
+// directory, the state of its stand and why it is not up, and its latest
+// run; an out-of-band swap if oob.
+func envRow(v envView, oob bool) string {
 	e := v.env
 	id := esc(e.ID)
 	var b strings.Builder
@@ -481,60 +394,12 @@ func envRow(v envView, now time.Time, oob bool) string {
 	if v.message != "" {
 		fmt.Fprintf(&b, `<p class="env-message">%s</p>`, esc(v.message))
 	}
-	b.WriteString(`</td><td class="env-hold">`)
-	held := e.Hold.Active(now)
-	switch {
-	case held && e.Hold.By == history.ByUser:
-		fmt.Fprintf(&b, `held until %s by a person`, timeHTML(e.Hold.Until))
-	case held:
-		fmt.Fprintf(&b, `held until %s by the failed run <a class="run-id" `+
-			`href="%s">%s</a>`, timeHTML(e.Hold.Until),
-			esc(ui.RunPath(e.Hold.By)), esc(e.Hold.By))
-	default:
-		b.WriteString(`<span class="text-muted">not held</span>`)
-	}
 	b.WriteString(`</td><td class="env-last">`)
 	if v.last.ID != "" {
 		fmt.Fprintf(&b, `<a href="%s">%s</a> %s`, esc(ui.RunPath(v.last.ID)),
-			esc(v.last.ID), statusTag(v.last, e.Hold, now))
+			esc(v.last.ID), statusTag(v.last))
 	}
-	b.WriteString(`</td><td class="env-actions">`)
-	b.WriteString(holdButtons(e.ID, held))
 	b.WriteString("</td></tr>\n")
-	return b.String()
-}
-
-// holdFors are the holds the buttons of an environment offer: the value of
-// the field for, as POST /envs/{id}/hold takes it, the text of the button
-// and how long it holds, in words.
-var holdFors = []struct{ value, text, long string }{
-	{"30m", "30 m", "30 minutes"},
-	{"2h", "2 h", "2 hours"},
-}
-
-// holdButtons are the buttons that hold the environment id for a person,
-// as stend env hold --for does, and, when it is held, the one that ends
-// its hold, whoever holds it, as stend env hold --release does.
-func holdButtons(id string, held bool) string {
-	id = esc(id)
-	var b strings.Builder
-	b.WriteString(`<div class="btn-group">`)
-	for _, f := range holdFors {
-		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
-			`action="/envs/%s/hold"><input type="hidden" name="for" `+
-			`value="%s"><button type="submit" class="btn btn-outline btn-xs" `+
-			`title="Keep the agent off the stand for %s from now">%sHold %s`+
-			`</button></form>`, id, f.value, f.long,
-			shell.IconHTML("lock", false, ""), f.text)
-	}
-	if held {
-		fmt.Fprintf(&b, `<form class="inline-form" method="post" `+
-			`action="/envs/%s/release"><button type="submit" `+
-			`class="btn btn-ghost btn-xs" title="End the hold: the agent `+
-			`runs the queue on the stand again">%sRelease</button></form>`,
-			id, shell.IconHTML("lock-open", false, ""))
-	}
-	b.WriteString(`</div>`)
 	return b.String()
 }
 

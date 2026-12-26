@@ -166,26 +166,6 @@ func TestSeed_Problems(t *testing.T) {
 	}
 }
 
-// TestSeed_AttachedRun: a run of the agent, which is recorded before stend
-// suite starts, ends on such a suite without touching the stand.
-func TestSeed_AttachedRun(t *testing.T) {
-	tb := seedBed(t, newEvents(t), seedManifest, map[string]string{
-		"01.s/01.a.hurl": "", "01.s/suite.conf": "seed = c\n"})
-	bedHome(t, tb)
-	rec, err := startRecord(t.Context(), tb.tg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = (&suiteCommand{}).recorded(t.Context(), tb.tg, rec)
-	const want = "01.s: no file seeds/c.sql: add it"
-	if err == nil || err.Error() != want {
-		t.Errorf("err = %v, want %s", err, want)
-	}
-	if len(tb.d.calls) != 0 {
-		t.Errorf("calls %q, want none", tb.d.calls)
-	}
-}
-
 // TestSeed_NoManifest: without a manifest a seed is an error, of stend suite
 // before it records a run, and of stend seed.
 func TestSeed_NoManifest(t *testing.T) {

@@ -42,7 +42,7 @@ templ Projects(v ProjectsView) {
 					Add
 				</button>
 			</div>
-			<p class="project-add-hint">An absolute path: the directory of <span class="code">.stend/stend.yaml</span> or one below it. A directory without one is recorded under its name, and the agent cannot run it.</p>
+			<p class="project-add-hint">An absolute path: the directory of <span class="code">.stend/stend.yaml</span> or one below it. A directory without one is recorded under its name.</p>
 		</form>
 		if v.Error != "" {
 			<div class="alert alert-error" role="alert">{ v.Error }</div>
@@ -80,7 +80,7 @@ templ projectRow(p ProjectRow) {
 		<td class="project-name">
 			<a href={ runsURL(p.Name) }>{ p.Name }</a>
 			if !p.Manifest {
-				<span class="tag tag-gray" title="No .stend/stend.yaml: stend suite records its runs, the agent cannot run it">no manifest</span>
+				<span class="tag tag-gray" title="No .stend/stend.yaml: stend suite records its runs">no manifest</span>
 			}
 		</td>
 		<td class="project-dir">{ p.Dir }</td>

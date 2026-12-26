@@ -57,8 +57,7 @@ type serverState struct {
 
 // serverHealth is the answer of GET /health of stend server.
 type serverHealth struct {
-	Agent bool `json:"agent"`
-	PID   int  `json:"pid"`
+	PID int `json:"pid"`
 }
 
 // selfCommand returns the program that runs stend and the arguments that
@@ -127,18 +126,18 @@ func health(addr string) (h serverHealth, ok bool) {
 	return h, h.PID != 0
 }
 
-// findServer returns the server of server.json of the home and its health
-// when it runs: it answers at its address as the process that recorded it.
-func findServer(home string) (*serverState, serverHealth, bool) {
+// findServer returns the server of server.json of the home when it runs:
+// it answers at its address as the process that recorded it.
+func findServer(home string) (*serverState, bool) {
 	st, err := readState(home)
 	if err != nil {
-		return nil, serverHealth{}, false
+		return nil, false
 	}
 	h, ok := health(st.Addr)
 	if !ok || h.PID != st.PID {
-		return nil, serverHealth{}, false
+		return nil, false
 	}
-	return st, h, true
+	return st, true
 }
 
 // recordServer writes st into server.json of the home once the server of
@@ -205,7 +204,7 @@ func startDetached(home string, args []string) (*serverState, error) {
 	}()
 	deadline := time.Now().Add(startWait)
 	for {
-		if st, _, ok := findServer(home); ok && st.PID == cmd.Process.Pid {
+		if st, ok := findServer(home); ok && st.PID == cmd.Process.Pid {
 			return st, nil
 		}
 		select {
@@ -225,7 +224,7 @@ func startDetached(home string, args []string) (*serverState, error) {
 // SIGKILL when it has not ended in stopWait. It returns the state of the
 // server it stopped; nil when none runs.
 func stopServer(home string) (*serverState, error) {
-	st, _, ok := findServer(home)
+	st, ok := findServer(home)
 	if !ok {
 		return nil, nil
 	}

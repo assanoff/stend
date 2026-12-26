@@ -34,8 +34,8 @@ const (
 	// follow a Ctrl-C.
 	closeTimeout = 10 * time.Second
 	// reportTimeout bounds the copy of the report out of the sidecar, and
-	// stoppedTimeout that of a run that was stopped: its user, or the agent
-	// that kills it later, waits.
+	// stoppedTimeout that of a run that was stopped: its user
+	// waits.
 	reportTimeout  = 2 * time.Minute
 	stoppedTimeout = 5 * time.Second
 	// reportAttempts is how many times that copy is tried, reportPause
