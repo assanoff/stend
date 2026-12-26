@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // varFileArgs returns the paths from "--variables-file <path>" pairs in args order.
@@ -186,11 +185,11 @@ type fakeRemote struct {
 	err            error
 	stdout, stderr string
 	cancel         context.CancelFunc
-	copyErr        error
+	report         string // report.json of a run with a report
 
-	args   []string
-	runs   int
-	copied []string
+	args []string
+	last RemoteRun
+	runs int
 }
 
 func (r *fakeRemote) Path(p string) (string, error) {
@@ -201,23 +200,19 @@ func (r *fakeRemote) Path(p string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
-func (r *fakeRemote) ReportDir() string { return "/tmp/run/report" }
-
-func (r *fakeRemote) Run(ctx context.Context, args []string, stdout,
-	stderr io.Writer) (int, error) {
-	r.args, r.runs = args, r.runs+1
-	_, _ = io.WriteString(stdout, r.stdout)
-	_, _ = io.WriteString(stderr, r.stderr)
+func (r *fakeRemote) Run(ctx context.Context,
+	run RemoteRun) (int, []byte, error) {
+	r.args, r.last, r.runs = run.Args, run, r.runs+1
+	_, _ = io.WriteString(run.Stdout, r.stdout)
+	_, _ = io.WriteString(run.Stderr, r.stderr)
 	if r.cancel != nil {
 		r.cancel()
-		return -1, ctx.Err()
+		return -1, nil, ctx.Err()
 	}
-	return r.code, r.err
-}
-
-func (r *fakeRemote) CopyReport(_ context.Context, dir string) error {
-	r.copied = append(r.copied, dir)
-	return r.copyErr
+	if !run.Report {
+		return r.code, nil, r.err
+	}
+	return r.code, []byte(r.report), r.err
 }
 
 // remoteProject returns a project with the file tests/01.s/01.a.hurl and its
@@ -238,8 +233,8 @@ func terminal(t *testing.T, is bool) {
 	t.Cleanup(func() { stderrIsTerminal = old })
 }
 
-// TestRun_RemoteArgs: hurl gets the paths as the remote sees them, the
-// remote's report directory, and the options as a local hurl gets them.
+// TestRun_RemoteArgs: hurl gets the paths as the remote sees them and the
+// options as a local hurl gets them; the report is the remote's.
 func TestRun_RemoteArgs(t *testing.T) {
 	terminal(t, false)
 	root, file := remoteProject(t)
@@ -264,11 +259,9 @@ func TestRun_RemoteArgs(t *testing.T) {
 				VarFiles:  []string{filepath.Join(root, "tests", "01.s", "vars.env"), missing, overlay},
 				ExtraVars: []string{"host=app:8080"},
 				ToEntry:   2, IgnoreAsserts: true, VeryVerbose: true,
+				Variant: "locale=en",
 			},
-			want: []string{"--test", "--jobs", "1",
-				"--report-html", "/tmp/run/report",
-				"--report-json", "/tmp/run/report",
-				"--no-assert", "--very-verbose", "--to-entry", "2",
+			want: []string{"--test", "--jobs", "1", "--no-assert", "--very-verbose", "--to-entry", "2",
 				"tests/01.s/01.a.hurl",
 				"--variables-file", "tests/01.s/vars.env",
 				"--variables-file", "tests/vars.ci.env",
@@ -291,6 +284,10 @@ func TestRun_RemoteArgs(t *testing.T) {
 			}
 			if !slices.Equal(r.args, tt.want) {
 				t.Errorf("args:\n got %q\nwant %q", r.args, tt.want)
+			}
+			if r.last.Report != (tt.opts.Mode == ModeReport) ||
+				r.last.Variant != tt.opts.Variant {
+				t.Errorf("run %+v of %+v", r.last, tt.opts)
 			}
 		})
 	}
@@ -369,49 +366,52 @@ func TestRun_RemotePaths(t *testing.T) {
 	}
 }
 
-// TestRun_RemoteExitCodes: exit code 0 passes, any other fails, and a hurl
-// that could not run is an error; the report comes back after a run that
-// wrote one.
-func TestRun_RemoteExitCodes(t *testing.T) {
+// TestRunFile_Remote: exit code 0 passes, any other fails, and a hurl that
+// could not run is an error; the asserts and requests are those of the
+// report of the run, when there is one.
+func TestRunFile_Remote(t *testing.T) {
 	root, file := remoteProject(t)
 	boom := errors.New("sidecar not running")
+	const passed = `[{"filename": "tests/01.s/01.a.hurl", "success": true,
+		"time": 42000, "entries": [{"index": 1, "asserts": [{"success": true}]}]}]`
+	failed := strings.Replace(passed, "[{\"success\": true}]",
+		"[{\"success\": true}, {\"success\": false}]", 1)
 	tests := []struct {
-		name     string
-		mode     Mode
-		code     int
-		err      error
-		copyErr  error
-		wantOK   bool
-		wantErr  error
-		wantCopy bool
+		name   string
+		mode   Mode
+		code   int
+		err    error
+		report string
+		want   Outcome // without TimeMS, but for that of the report
 	}{
-		{name: "passed", code: 0, wantOK: true},
+		{name: "passed", want: Outcome{OK: true}},
 		{name: "asserts failed", code: 4},
 		{name: "runtime error", code: 3},
-		{name: "bad options", code: 1},
-		{name: "could not run", code: -1, err: boom, wantErr: boom},
-		{name: "report", mode: ModeReport, wantOK: true, wantCopy: true},
-		{name: "report of a failure", mode: ModeReport, code: 4, wantCopy: true},
-		{name: "no report without a run", mode: ModeReport, code: -1, err: boom,
-			wantErr: boom},
-		{name: "report not copied", mode: ModeReport, copyErr: boom,
-			wantOK: true, wantErr: boom, wantCopy: true},
+		{name: "could not run", code: -1, err: boom},
+		{name: "report", mode: ModeReport, report: passed,
+			want: Outcome{OK: true, TimeMS: 42000, AssertsOK: 1,
+				AssertsTotal: 1, Requests: 1, Counted: true}},
+		{name: "report of a failure", mode: ModeReport, code: 4,
+			report: failed, want: Outcome{TimeMS: 42000, AssertsOK: 1,
+				AssertsTotal: 2, Requests: 1, Counted: true}},
+		{name: "file hurl cannot parse", mode: ModeReport, code: 2},
+		{name: "report cut short", mode: ModeReport, report: passed[:20],
+			want: Outcome{OK: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &fakeRemote{root: root, code: tt.code, err: tt.err,
-				copyErr: tt.copyErr}
-			opts := Options{Mode: tt.mode, Remote: r}
-			ok, err := Run(context.Background(), file, opts, nil)
-			if ok != tt.wantOK || !errors.Is(err, tt.wantErr) {
-				t.Fatalf("Run = %v, %v; want %v, %v", ok, err, tt.wantOK, tt.wantErr)
+				report: tt.report}
+			got, err := RunFile(t.Context(), file, Options{Mode: tt.mode,
+				Remote: r})
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("RunFile = %v, want %v", err, tt.err)
 			}
-			var want []string
-			if tt.wantCopy {
-				want = []string{"report"} // the default report directory
+			if !tt.want.Counted {
+				got.TimeMS = 0 // what this run took
 			}
-			if !slices.Equal(r.copied, want) {
-				t.Errorf("report copied to %q, want %q", r.copied, want)
+			if got != tt.want {
+				t.Errorf("RunFile = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -433,8 +433,7 @@ func TestRun_RemoteLines(t *testing.T) {
 }
 
 // TestRun_RemoteCancel: a run stopped by its context fails without an error,
-// as a local hurl killed by it, and brings back no report; a hurl that could
-// not be stopped is an error.
+// as a local hurl killed by it; a hurl that could not be stopped is an error.
 func TestRun_RemoteCancel(t *testing.T) {
 	root, file := remoteProject(t)
 
@@ -444,9 +443,6 @@ func TestRun_RemoteCancel(t *testing.T) {
 	ok, err := Run(ctx, file, Options{Mode: ModeReport, Remote: r}, nil)
 	if ok || err != nil {
 		t.Fatalf("Run = %v, %v; want false, nil", ok, err)
-	}
-	if len(r.copied) != 0 {
-		t.Errorf("the report of a stopped run was copied")
 	}
 
 	ctx, cancel = context.WithCancel(context.Background())
@@ -462,34 +458,8 @@ func TestRun_RemoteCancel(t *testing.T) {
 	// a run that ended before its context did
 	r = &fakeRemote{root: root}
 	ok, err = Run(ctx, file, Options{Mode: ModeReport, Remote: r}, nil)
-	if !ok || err != nil || len(r.copied) != 0 {
-		t.Fatalf("Run = %v, %v, report copied %q; want true, nil, none",
-			ok, err, r.copied)
-	}
-}
-
-// TestRunOutcome_Remote: the report of a remote run names the file as hurl
-// saw it there.
-func TestRunOutcome_Remote(t *testing.T) {
-	root, file := remoteProject(t)
-	dir := filepath.Join(root, "report")
-	writeFile(t, filepath.Join(dir, "report.json"), `[{"filename":
-		"tests/01.s/01.a.hurl", "success": true, "time": 42, "entries":
-		[{"index": 1, "asserts": [{"success": true}]}]}]`)
-	opts := Options{Mode: ModeReport, ReportDir: dir,
-		Remote: &fakeRemote{root: root}}
-	got := RunOutcome(file, opts, true, time.Second)
-	want := Outcome{OK: true, TimeMS: 42, AssertsOK: 1, AssertsTotal: 1,
-		Requests: 1, Counted: true}
-	if got != want {
-		t.Errorf("RunOutcome = %+v, want %+v", got, want)
-	}
-
-	// a file the remote does not see is not in its report
-	opts.Remote = &fakeRemote{root: t.TempDir()}
-	got = RunOutcome(file, opts, false, time.Second)
-	if want := (Outcome{TimeMS: 1000}); got != want {
-		t.Errorf("RunOutcome of a file outside = %+v, want %+v", got, want)
+	if !ok || err != nil {
+		t.Fatalf("Run = %v, %v; want true, nil", ok, err)
 	}
 }
 

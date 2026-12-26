@@ -63,7 +63,8 @@ func comparableReport(t *testing.T, dir, name string) string {
 // TestMergeReports: the report of two hurls is the one a single hurl leaves,
 // in the order of the suites, whatever the order of the parts.
 func TestMergeReports(t *testing.T) {
-	parts := []string{copyPart(t, "part1"), copyPart(t, "part2")}
+	parts := []ReportPart{{Dir: copyPart(t, "part1")},
+		{Dir: copyPart(t, "part2")}}
 	whole := filepath.Join("testdata", "merge", "whole")
 	for range 2 {
 		dir := t.TempDir()
@@ -109,7 +110,7 @@ func TestMergeReports_Unknown(t *testing.T) {
 			tt.old, tt.text)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err = MergeReports(t.TempDir(), []string{part}, mergeSuites)
+		err = MergeReports(t.TempDir(), []ReportPart{{Dir: part}}, mergeSuites)
 		if err == nil || !strings.Contains(err.Error(), tt.err) {
 			t.Errorf("err = %v, want %q", err, tt.err)
 		}

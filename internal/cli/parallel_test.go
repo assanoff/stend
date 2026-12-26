@@ -631,12 +631,11 @@ func TestParallel_ResetFails(t *testing.T) {
 	}
 }
 
-// fakeReports are the reports of the sidecars of a parallel run: every run of
-// hurl adds its file to the report of its copy, as hurl does, and tar writes
-// that report out.
+// fakeReports are the reports in the sidecars of a run: every run of hurl
+// leaves one of its file, and tar writes those of a sidecar out.
 type fakeReports struct {
 	mu    sync.Mutex
-	files map[string][]string // of a report directory in a sidecar
+	files map[string]string // of a report directory in a sidecar
 }
 
 // run is a run of hurl with the arguments cmd; it returns the exit code.
@@ -648,30 +647,31 @@ func (r *fakeReports) run(cmd []string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.files == nil {
-		r.files = map[string][]string{}
+		r.files = map[string]string{}
 	}
-	r.files[dir] = append(r.files[dir], cmd[i])
+	r.files[dir] = cmd[i]
 	if badFile(cmd) {
 		return 4
 	}
 	return 0
 }
 
-// tar writes the report that cmd, tar -c -f - -C <dir> ., asks for to w.
+// tar writes the reports that cmd, tar -c -f - -C <dir> ., asks for to w.
 func (r *fakeReports) tar(cmd []string, w io.Writer) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var results, rows []string
 	files := map[string]string{}
-	for _, f := range r.files[cmd[5]] {
-		results = append(results, fmt.Sprintf(`{"filename":%q,"success":%t}`,
-			f, !badFile([]string{f})))
-		rows = append(rows, "<tr><td>"+f+"</td></tr>")
-		files["store/"+strings.ReplaceAll(f, "/", "_")+".html"] = f
+	for dir, f := range r.files {
+		run, ok := strings.CutPrefix(dir, cmd[5]+"/")
+		if !ok {
+			continue
+		}
+		files[run+"/store/"+strings.ReplaceAll(f, "/", "_")+".html"] = f
+		files[run+"/report.json"] = fmt.Sprintf(
+			`[{"filename":%q,"success":%t}]`, f, !badFile([]string{f}))
+		files[run+"/index.html"] = "<table><tbody>\n<tr><td>" + f +
+			"</td></tr>\n</tbody></table>"
 	}
-	files["report.json"] = "[" + strings.Join(results, ",") + "]\n"
-	files["index.html"] = "<table><tbody>\n" + strings.Join(rows, "\n") +
-		"\n</tbody></table>"
 	tw := tar.NewWriter(w)
 	for name, body := range files {
 		_ = tw.WriteHeader(&tar.Header{Name: "./" + name, Mode: 0o644,

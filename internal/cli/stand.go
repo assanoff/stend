@@ -29,9 +29,16 @@ import (
 	"github.com/assanoff/stend/internal/stand"
 )
 
-// closeTimeout bounds the cleanup in the sidecar after a run, which may
-// follow a Ctrl-C.
-const closeTimeout = 10 * time.Second
+const (
+	// closeTimeout bounds the cleanup in the sidecar after a run, which may
+	// follow a Ctrl-C.
+	closeTimeout = 10 * time.Second
+	// reportTimeout bounds the copy of the report out of the sidecar, and
+	// stoppedTimeout that of a run that was stopped: its user, or the agent
+	// that kills it later, waits.
+	reportTimeout  = 2 * time.Minute
+	stoppedTimeout = 5 * time.Second
+)
 
 // testedStand is what the loop of stend suite and stend run does to the
 // stand it tests: the resets of suite.conf, the application env of the
@@ -46,6 +53,9 @@ type testedStand interface {
 	// options returns opts as the files of the stand run with them: where
 	// hurl runs, its variables and the report directory.
 	options(opts hurl.Options) hurl.Options
+	// saveReport puts the report of the files that ran into the report
+	// directory, also when ctx has ended.
+	saveReport(ctx context.Context) error
 }
 
 // target is what stend suite and stend run test, and where report and
@@ -333,6 +343,18 @@ func (s *manifestStand) options(opts hurl.Options) hurl.Options {
 	opts.ReportDir = s.report
 	opts.ExtraVars = slices.Concat(s.vars, opts.ExtraVars)
 	return opts
+}
+
+// saveReport copies the report out of the sidecar, once for all files: hurl
+// left one there for each.
+func (s *manifestStand) saveReport(ctx context.Context) error {
+	timeout := reportTimeout
+	if ctx.Err() != nil {
+		timeout = stoppedTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	return s.hurl.CopyReport(ctx, s.report)
 }
 
 // close removes what the runs left in the sidecar.

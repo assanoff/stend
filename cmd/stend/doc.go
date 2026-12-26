@@ -531,8 +531,9 @@
 //
 // --report leaves one report of a parallel run, in the report directory of the
 // first stand, with the files and the last lines of a run on one stand. Its
-// report.json and index.html list the files in the order of stend suite,
-// whichever copy ran them and when, so that the reports of two runs compare.
+// report.json, index.html and junit.xml list the files in the order of stend
+// suite, whichever copy ran them and when, so that the reports of two runs
+// compare.
 // Every copy restarts its application, and their counters add up to one
 // coverage report; when one of them does not write its counters, there is a
 // warning and no coverage report. After an error the report has the files that
@@ -781,6 +782,27 @@
 // mounts read-only at host-report/. Without a manifest the project mounts its
 // report/ there itself. The runs before the latest are in the history, on the
 // pages of stend server (see Server).
+//
+// # Report
+//
+// With --report stend suite, stend test and stend run leave three forms of
+// one report in the report directory (report of the manifest, or report/
+// without one), those of hurl:
+//
+//	index.html     the page of the run, with the requests and responses in store/
+//	report.json    the same for programs
+//	junit.xml      JUnit, for CI systems, as artifacts:reports:junit of GitLab
+//
+// junit.xml has a testsuite for every suite, tests/01.orders, and in it a
+// testcase for every run of a file, with its time and its failure or error as
+// hurl words it. The name of a testcase is the path of the file, and the matrix
+// variant when the suite has one: tests/01.orders/01.create.hurl [locale=en].
+// hurl reports nothing of a file it cannot parse: such a file fails the run,
+// but it is in none of the three.
+//
+// In a stand the report comes to this machine at the end of the run, also after
+// an error or a Ctrl-C, with the files that ran. Without a manifest every
+// run adds to the report that is there: remove report/ to start a new one.
 //
 // # Coverage
 //

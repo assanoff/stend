@@ -17,6 +17,7 @@ import (
 const (
 	reportJSON  = "report.json"
 	reportHTML  = "index.html"
+	reportJUnit = "junit.xml"
 	reportStore = "store" // the pages of the files and the bodies of responses
 )
 
@@ -26,45 +27,67 @@ func HasReport(dir string) bool {
 	return FileExists(filepath.Join(dir, reportJSON))
 }
 
-// MergeReports writes into the directory dir one report of the reports in
-// parts, the directories of hurls that shared suites between them, each
-// suite run whole by one hurl. It is the report one hurl would have left: the
-// files of dir/store have unique names, report.json has the entries of all
-// parts as they are, and index.html is the page of the first part with the
-// rows of all of them. The entries come in the order of suites, and in the
-// order they ran in a suite, whichever part ran it and when it did. dir holds
-// no report yet; parts, at least one, all have one (see HasReport).
-func MergeReports(dir string, parts []string, suites []Suite) error {
-	rank := make(map[string]int, len(suites))
+// ReportPart is a report that MergeReports puts together with others.
+type ReportPart struct {
+	Dir string
+	// Variant is the matrix variant all files of the report ran in, which
+	// the report does not name yet; "" is none.
+	Variant string
+}
+
+// MergeReports writes into the directory dir one report of parts, in the
+// order they ran: reports of one file each, or of copies of a stand that
+// shared suites between them, each suite run whole by one copy. It is the
+// report one hurl would have left: the files of dir/store have unique names,
+// report.json has the entries of all parts as they are, and index.html is
+// the page of the first part with the rows of all of them. junit.xml has the
+// test cases of all parts, a testsuite for every suite. The entries come in the
+// order of suites, and in the order they ran in a suite, whichever part ran it
+// and when it did; without suites, in the order of parts. dir holds no
+// report yet; parts, at least one, all have one (see HasReport).
+func MergeReports(dir string, parts []ReportPart, suites []Suite) error {
+	ranks := make(map[string]int, len(suites))
 	for i, s := range suites {
-		rank[path.Join("tests", s.Name)] = i
+		ranks[path.Join("tests", s.Name)] = i
+	}
+	rank := func(suiteDir string) int {
+		if r, ok := ranks[suiteDir]; ok {
+			return r
+		}
+		return len(suites)
 	}
 	var page []byte
 	var entries []reportEntry
+	var cases junitReport
 	for _, part := range parts {
-		p, es, err := readReport(part)
+		p, es, err := readReport(part.Dir)
 		if err != nil {
-			return fmt.Errorf("read the report %s: %w", part, err)
+			return fmt.Errorf("read the report %s: %w", part.Dir, err)
 		}
+		junit, err := readJUnit(filepath.Join(part.Dir, reportJUnit))
+		if err != nil {
+			return err
+		}
+		junit.variant(part.Variant)
+		cases.add(junit)
 		if page == nil {
 			page = p
 		}
 		for i := range es {
-			r, ok := rank[path.Dir(es[i].filename)]
-			if !ok {
-				r = len(suites)
-			}
-			es[i].rank = r
+			es[i].rank = rank(path.Dir(es[i].filename))
 		}
 		entries = append(entries, es...)
 		err = os.CopyFS(filepath.Join(dir, reportStore),
-			os.DirFS(filepath.Join(part, reportStore)))
+			os.DirFS(filepath.Join(part.Dir, reportStore)))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("copy the report %s: %w", part, err)
+			return fmt.Errorf("copy the report %s: %w", part.Dir, err)
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b reportEntry) int {
 		return a.rank - b.rank
+	})
+	slices.SortStableFunc(cases.Suites, func(a, b junitSuite) int {
+		return rank(a.Name) - rank(b.Name)
 	})
 	index, err := mergedPage(page, entries)
 	if err != nil {
@@ -78,6 +101,9 @@ func MergeReports(dir string, parts []string, suites []Suite) error {
 		[]byte("]\n"))
 	if err := os.WriteFile(filepath.Join(dir, reportJSON), data,
 		0o644); err != nil {
+		return err
+	}
+	if err := cases.write(filepath.Join(dir, reportJUnit)); err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, reportHTML), index, 0o644)

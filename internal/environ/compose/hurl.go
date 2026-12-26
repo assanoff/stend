@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/assanoff/stend/internal/environ"
@@ -41,15 +41,26 @@ var _ hurl.Remote = (*Hurl)(nil)
 // manifest's dir are mounted, and reaches the services by their names, the
 // same in every copy of the stand. This machine needs no hurl.
 //
-// Each Hurl has a directory of its own in the sidecar, with the report of
-// its runs: hurl adds every run to the report it finds, so a report
-// directory shared with other runs would mix them. Close removes it.
+// Each Hurl has a directory of its own in the sidecar, with a report of each
+// of its runs: hurl reads and writes the whole report it adds a run to, and
+// to copy that report after every file costs more with every file. The
+// reports stay there until CopyReport makes one of them on this machine;
+// Close removes the directory.
 type Hurl struct {
 	driver  environ.Driver
 	env     *environ.Env
 	dir     string // of this Hurl in the sidecar
 	workDir string // of hurl in the sidecar
-	runs    atomic.Int64
+
+	mu      sync.Mutex
+	runs    int
+	reports []runReport // of the runs that ended, in their order
+}
+
+// runReport is the report of the run n of a Hurl, in a matrix variant.
+type runReport struct {
+	n       int
+	variant string
 }
 
 // NewHurl returns a Hurl that runs hurl in the sidecar of the stand env,
@@ -109,28 +120,50 @@ func within(dir, p string) (string, bool) {
 	return rel, true
 }
 
-// ReportDir returns the directory in the sidecar that hurl writes the report
-// of the runs of h into.
-func (h *Hurl) ReportDir() string {
+// reportsDir returns the directory in the sidecar with the reports of the
+// runs of h, each in a directory named by the number of the run.
+func (h *Hurl) reportsDir() string {
 	return h.dir + "/report"
 }
 
-// Run runs hurl with args in the sidecar and returns its exit code. When ctx
-// ends, Run also stops hurl in the sidecar: the end of docker exec
-// leaves the command running in the container. The error is ctx.Err() then,
+// Run runs hurl in the sidecar and returns its exit code and, with r.Report,
+// the report.json of the run: one exec does both. When ctx ends, Run also
+// stops hurl in the sidecar: the end of docker exec leaves the command
+// running in the container. The error is ctx.Err() then,
 // or the error of the stop when hurl could not be stopped. A sidecar that
 // is not running is environ.ErrNotRunning.
-func (h *Hurl) Run(ctx context.Context, args []string, stdout,
-	stderr io.Writer) (int, error) {
-	n := h.runs.Add(1)
-	cmd := append([]string{"sh", "-c", h.runScript(n), "hurl"}, args...)
+func (h *Hurl) Run(ctx context.Context,
+	r hurl.RemoteRun) (int, []byte, error) {
+	h.mu.Lock()
+	h.runs++
+	n := h.runs
+	h.mu.Unlock()
+	script, args := h.runScript(n), r.Args
+	var report bytes.Buffer
+	if r.Report {
+		script = h.reportScript(n)
+		args = append(hurl.ReportArgs(h.report(n)), args...)
+		r.Stdout = &report
+	}
+	code, err := h.run(ctx, n, append([]string{"sh", "-c", script, "hurl"},
+		args...), environ.Stdio{Stdout: r.Stdout, Stderr: r.Stderr})
+	if err != nil || !r.Report {
+		return code, nil, err
+	}
+	h.mu.Lock()
+	h.reports = append(h.reports, runReport{n: n, variant: r.Variant})
+	h.mu.Unlock()
+	return code, report.Bytes(), nil
+}
 
+// run runs cmd, the script of the run n with its arguments, as Run says.
+func (h *Hurl) run(ctx context.Context, n int, cmd []string,
+	s environ.Stdio) (int, error) {
 	// The end of ctx during the run stops it at once; after the run the
 	// stop is decided here: a run that ends with its context is stopped too.
 	stopped := make(chan error, 1)
 	cancelStop := context.AfterFunc(ctx, func() { stopped <- h.stop(ctx, n) })
-	code, err := h.driver.Exec(ctx, h.env, h.service(), cmd,
-		environ.Stdio{Stdout: stdout, Stderr: stderr})
+	code, err := h.driver.Exec(ctx, h.env, h.service(), cmd, s)
 	stopErr := error(nil)
 	switch {
 	case !cancelStop():
@@ -162,33 +195,55 @@ func (h *Hurl) Run(ctx context.Context, args []string, stdout,
 // stop writes the mark before it reads the pid. So either the stop finds the
 // pid and kills the run, hurl or the shell before it, or the run finds the
 // mark and does not start hurl: the exec of a run may reach the container
-// after its stop.
+// after its stop. docker exec starts every command as the leader of a process
+// group, and the stop kills the group: a run with a report has a shell that
+// waits for hurl.
 
 // runScript returns the shell script of the run n: its arguments are those
 // of hurl.
-func (h *Hurl) runScript(n int64) string {
-	return "mkdir -p " + h.ReportDir() + " && echo $$ >" + h.file(n, "pid") +
+func (h *Hurl) runScript(n int) string {
+	return h.startScript(n, h.dir) + "exec hurl \"$@\""
+}
+
+// reportScript is runScript of a run that writes its report into h.report(n)
+// (see hurl.ReportArgs). Then it writes report.json to stdout, where hurl
+// --test writes nothing.
+func (h *Hurl) reportScript(n int) string {
+	return h.startScript(n, h.report(n)) + "hurl \"$@\" >&2\ncode=$?\n" +
+		"cat " + h.report(n) + "/report.json 2>/dev/null\nexit $code"
+}
+
+// startScript returns the start of the script of the run n, which makes the
+// directory dir.
+func (h *Hurl) startScript(n int, dir string) string {
+	return "mkdir -p " + dir + " && echo $$ >" + h.file(n, "pid") +
 		" || exit 126\n" +
 		"[ -e " + h.file(n, "stop") + " ] && exit 130\n" +
-		"cd " + h.workDir + " && exec hurl \"$@\""
+		"cd " + h.workDir + " || exit 126\n"
 }
 
 // stopScript returns the shell script that stops the run n.
-func (h *Hurl) stopScript(n int64) string {
+func (h *Hurl) stopScript(n int) string {
 	pid := h.file(n, "pid")
 	return "mkdir -p " + h.dir + " && touch " + h.file(n, "stop") +
 		" || exit 1\n" +
-		"[ -f " + pid + " ] && kill -KILL \"$(cat " + pid + ")\" 2>/dev/null\n" +
+		"[ -f " + pid + " ] && kill -KILL -\"$(cat " + pid +
+		")\" 2>/dev/null\n" +
 		"exit 0"
 }
 
+// report returns the directory of the report of the run n.
+func (h *Hurl) report(n int) string {
+	return h.reportsDir() + "/" + strconv.Itoa(n)
+}
+
 // file returns the file of the run n with the extension ext.
-func (h *Hurl) file(n int64, ext string) string {
-	return h.dir + "/" + strconv.FormatInt(n, 10) + "." + ext
+func (h *Hurl) file(n int, ext string) string {
+	return h.dir + "/" + strconv.Itoa(n) + "." + ext
 }
 
 // stop stops the run n of hurl, which ctx ended, in the sidecar.
-func (h *Hurl) stop(ctx context.Context, n int64) error {
+func (h *Hurl) stop(ctx context.Context, n int) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
 	var stderr bytes.Buffer
@@ -206,15 +261,38 @@ func (h *Hurl) stop(ctx context.Context, n int64) error {
 	return nil
 }
 
-// CopyReport copies the report of the runs of h out of the sidecar into dir,
-// in place of the report there (see replace). It comes as a tar stream that
-// stend writes out, so its files belong to the user, not to root of the
-// container. The coverage report dir/coverage stays as it is, and coverage/
-// of the stream is left out. The entries of dir change, not dir itself: the
-// sidecar of a stand mounts it.
+// CopyReport puts one report of the runs of h (see hurl.MergeReports) into
+// dir, in place of the report there (see replace); dir stays as it is when no
+// run left a report. The reports come out of the sidecar as one tar stream
+// that stend writes out, so the files belong to the user, not to root of the
+// container. The coverage report dir/coverage stays as it is. The entries of
+// dir change, not dir itself: the sidecar of a stand mounts it.
 func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
+	h.mu.Lock()
+	reports := slices.Clone(h.reports)
+	h.mu.Unlock()
+	if len(reports) == 0 {
+		return nil
+	}
 	return ReplaceReport(dir, func(tmp string) error {
-		return h.untarReport(ctx, tmp)
+		runs := filepath.Join(tmp, "runs")
+		if err := h.untarReports(ctx, runs); err != nil {
+			return err
+		}
+		var parts []hurl.ReportPart
+		for _, r := range reports {
+			part := filepath.Join(runs, strconv.Itoa(r.n))
+			if hurl.HasReport(part) {
+				parts = append(parts, hurl.ReportPart{Dir: part,
+					Variant: r.variant})
+			}
+		}
+		if len(parts) > 0 {
+			if err := hurl.MergeReports(tmp, parts, nil); err != nil {
+				return err
+			}
+		}
+		return os.RemoveAll(runs)
 	})
 }
 
@@ -236,8 +314,8 @@ func ReplaceReport(dir string, write func(tmp string) error) error {
 	return replace(dir, tmp)
 }
 
-// untarReport writes the report of the runs of h in the sidecar into dir.
-func (h *Hurl) untarReport(ctx context.Context, dir string) error {
+// untarReports writes the reports of the runs of h in the sidecar into dir.
+func (h *Hurl) untarReports(ctx context.Context, dir string) error {
 	pr, pw := io.Pipe()
 	untarred := make(chan error, 1)
 	go func() {
@@ -251,7 +329,7 @@ func (h *Hurl) untarReport(ctx context.Context, dir string) error {
 	}()
 	var stderr bytes.Buffer
 	code, err := h.driver.Exec(ctx, h.env, h.service(),
-		[]string{"tar", "-c", "-f", "-", "-C", h.ReportDir(), "."},
+		[]string{"tar", "-c", "-f", "-", "-C", h.reportsDir(), "."},
 		environ.Stdio{Stdout: pw, Stderr: &stderr})
 	pw.Close()
 	errUntar := <-untarred
@@ -268,8 +346,8 @@ func (h *Hurl) untarReport(ctx context.Context, dir string) error {
 }
 
 // untar writes the directories and regular files of the tar stream r into
-// dir, without coverage/ at its top; a report has no other kinds of entries,
-// and they are left out too. An entry outside dir is an error.
+// dir; a report has no other kinds of entries, and they are left out. An
+// entry outside dir is an error.
 func untar(r io.Reader, dir string) error {
 	tr := tar.NewReader(r)
 	for {
@@ -286,9 +364,6 @@ func untar(r io.Reader, dir string) error {
 		}
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("tar: %q is outside the report", hdr.Name)
-		}
-		if top, _, _ := strings.Cut(name, "/"); top == environ.CoverReport {
-			continue
 		}
 		target := filepath.Join(dir, filepath.FromSlash(name))
 		switch hdr.Typeflag {

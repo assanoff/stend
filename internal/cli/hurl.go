@@ -44,6 +44,12 @@ func (makeStand) options(opts hurl.Options) hurl.Options {
 	return opts
 }
 
+// saveReport does nothing: hurl on this machine writes the report where it
+// belongs.
+func (makeStand) saveReport(context.Context) error {
+	return nil
+}
+
 // reset resets the DB before or between suites by spec: "", none and the
 // truncates go to the querier of the stend at base; remigrate, and an
 // unknown spec after a warning on w, run remigrate.

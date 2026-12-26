@@ -20,12 +20,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -501,6 +503,32 @@ func (p *project) report(t *testing.T, args ...string) runReport {
 	}
 	for _, f := range results {
 		r.files = append(r.files, f.Filename)
+	}
+	var junit struct {
+		Suites []struct {
+			Name  string `xml:"name,attr"`
+			Cases []struct {
+				Name string `xml:"name,attr"`
+				Time string `xml:"time,attr"`
+			} `xml:"testcase"`
+		} `xml:"testsuite"`
+	}
+	if err := xml.Unmarshal([]byte(read("junit.xml")), &junit); err != nil {
+		t.Fatal(err)
+	}
+	var cases []string
+	for _, s := range junit.Suites {
+		for _, c := range s.Cases {
+			// in a matrix variant: tests/01.s/01.a.hurl [name=value]
+			file, _, _ := strings.Cut(c.Name, " [")
+			if path.Dir(file) != s.Name || c.Time == "" {
+				t.Errorf("junit.xml: testcase %+v in %q", c, s.Name)
+			}
+			cases = append(cases, file)
+		}
+	}
+	if !slices.Equal(cases, r.files) {
+		t.Errorf("junit.xml has %q, report.json %q", cases, r.files)
 	}
 	// every link of the page leads to a file
 	for i, link := range strings.Split(read("index.html"), `<a href="`) {

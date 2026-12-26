@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/assanoff/stend/internal/hurl"
 )
@@ -34,7 +33,7 @@ type suiteCommand struct {
 // suiteOpts are the flags of stend suite that stend test takes too.
 type suiteOpts struct {
 	Verbose bool   `long:"verbose" short:"v" description:"verbose hurl output"`
-	Report  bool   `long:"report"  short:"r" description:"HTML report in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
+	Report  bool   `long:"report"  short:"r" description:"HTML, JSON and JUnit (junit.xml) reports in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
 	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
 }
 
@@ -198,10 +197,21 @@ func suiteQueue(suites []hurl.Suite) <-chan hurl.Suite {
 
 // runSuites runs the suites it takes from queue on the stand st, each whole
 // and in order, until the queue is empty; rep reports them. It returns how
-// many file runs passed and failed; the error is for a run that stopped.
+// many file runs passed and failed; the error is for a run that stopped, or
+// whose report could not be saved.
 func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 	st testedStand, rep *reporter,
 	queue <-chan hurl.Suite) (passed, failed int, err error) {
+	if c.Report {
+		// also after an error or a Ctrl-C: the report has the files that ran
+		defer func() {
+			if errSave := st.saveReport(ctx); err == nil {
+				err = errSave
+			} else if errSave != nil {
+				_, _ = fmt.Fprintf(t.stderr, "[WARN] report: %v\n", errSave)
+			}
+		}()
+	}
 	opts := hurl.Options{Mode: hurl.ModeTest}
 	if c.Verbose {
 		opts.Mode = hurl.ModeVerbose
@@ -218,7 +228,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 			return fmt.Errorf("reset before=%q (%s): %w", s.Before, s.Name, err)
 		}
 		o := opts
-		o.ExtraVars = extra
+		o.ExtraVars, o.Variant = extra, variant
 		o = st.options(o)
 		for i, f := range s.Files {
 			if i > 0 && s.Between != "none" && s.Between != "" {
@@ -228,16 +238,15 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 			}
 			fmt.Fprintf(t.stderr, "[INFO] Running %s\n", f)
 			rep.running(f)
-			began := time.Now()
-			ok, err := hurl.Run(ctx, f, o, nil)
+			outcome, err := hurl.RunFile(ctx, f, o)
 			if err != nil {
 				return err
 			}
 			if ctx.Err() != nil {
 				return fmt.Errorf("interrupted at %s", f)
 			}
-			rep.done(f, variant, hurl.RunOutcome(f, o, ok, time.Since(began)))
-			if ok {
+			rep.done(f, variant, outcome)
+			if outcome.OK {
 				passed++
 			} else {
 				failed++

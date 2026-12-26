@@ -15,7 +15,7 @@ import (
 // With .stend/stend.yaml hurl runs inside the stand of the manifest.
 type runCommand struct {
 	Verbose bool     `long:"verbose" short:"v" description:"verbose hurl output"`
-	Report  bool     `long:"report"  short:"r" description:"HTML report in report/; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
+	Report  bool     `long:"report"  short:"r" description:"HTML, JSON and JUnit (junit.xml) reports in report/; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
 	Vars    []string `long:"vars" description:"path to --variables-file (repeatable — overlay stack, later wins; otherwise <dir>/vars.env)"`
 	Name    string   `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: run in the copy of the stand named NAME"`
 	Args    struct {
@@ -63,9 +63,9 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 	// with the UI run). Values are injected as --variable.
 	variants, dropped := hurl.ExpandMatrix(hurl.LoadMatrix(suiteDir))
 
-	runFiles := func(extra []string) int {
+	runFiles := func(variant string, extra []string) int {
 		o := opts
-		o.ExtraVars = extra
+		o.ExtraVars, o.Variant = extra, variant
 		o = st.options(o)
 		var failed int
 		for _, f := range files {
@@ -89,7 +89,7 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 
 	var failed, total int
 	if len(variants) == 0 {
-		failed = runFiles(nil)
+		failed = runFiles("", nil)
 		total = len(files)
 	} else {
 		if dropped > 0 {
@@ -101,8 +101,13 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 				break
 			}
 			fmt.Fprintf(t.stderr, "[INFO] ── variant: %s ──\n", v.Label)
-			failed += runFiles(v.Vars)
+			failed += runFiles(v.Label, v.Vars)
 			total += len(files)
+		}
+	}
+	if c.Report { // also after a Ctrl-C: the files that ran
+		if err := st.saveReport(ctx); err != nil {
+			return fmt.Errorf("save the report: %w", err)
 		}
 	}
 	if ctx.Err() != nil {

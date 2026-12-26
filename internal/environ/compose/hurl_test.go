@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -15,10 +16,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/hurl"
 )
 
 // sidecarRunning answers the ps of the sidecar with a running container and
@@ -46,9 +49,6 @@ func TestNewHurl(t *testing.T) {
 	if !strings.HasPrefix(a.dir, hurlDir+"/") || a.dir == b.dir {
 		t.Errorf("directories %q and %q: want two under %s", a.dir, b.dir,
 			hurlDir)
-	}
-	if a.ReportDir() != a.dir+"/report" {
-		t.Errorf("ReportDir = %q", a.ReportDir())
 	}
 	if a.workDir != "/opt/stend" {
 		t.Errorf("workDir = %q", a.workDir)
@@ -117,16 +117,16 @@ func TestHurl_Run(t *testing.T) {
 		stderr: "error: assert\n", code: 4})}
 	h := NewHurl(&Driver{Runner: s.run}, env)
 	var stdout, stderr bytes.Buffer
-	code, err := h.Run(context.Background(), []string{"--test",
-		"tests/01.s/01.a.hurl"}, &stdout, &stderr)
+	code, _, err := h.Run(t.Context(), hurl.RemoteRun{Args: []string{
+		"--test", "tests/01.s/01.a.hurl"}, Stdout: &stdout, Stderr: &stderr})
 	if err != nil || code != 4 {
 		t.Fatalf("Run = %d, %v; want 4, nil", code, err)
 	}
 	if stdout.String() != "out\n" || stderr.String() != "error: assert\n" {
 		t.Errorf("stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
-	if _, err := h.Run(context.Background(), []string{"b.hurl"}, nil,
-		nil); err != nil {
+	if _, _, err := h.Run(t.Context(), hurl.RemoteRun{
+		Args: []string{"b.hurl"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,9 +143,9 @@ func TestHurl_Run(t *testing.T) {
 	if i := slices.Index(args, "sh"); i < 0 || args[i+2] != h.runScript(1) {
 		t.Errorf("the script is not one argument: %q", args)
 	}
-	wantScript := "mkdir -p " + h.dir + "/report && echo $$ >" + h.dir +
+	wantScript := "mkdir -p " + h.dir + " && echo $$ >" + h.dir +
 		"/1.pid || exit 126\n[ -e " + h.dir + "/1.stop ] && exit 130\n" +
-		"cd /opt/stend && exec hurl \"$@\""
+		"cd /opt/stend || exit 126\nexec hurl \"$@\""
 	if h.runScript(1) != wantScript {
 		t.Errorf("script:\n got %q\nwant %q", h.runScript(1), wantScript)
 	}
@@ -198,8 +198,8 @@ func TestHurl_Run_Fails(t *testing.T) {
 			}
 			s := &script{answer: tt.answer}
 			h := NewHurl(&Driver{Runner: s.run}, env)
-			code, err := h.Run(context.Background(), []string{"a.hurl"}, nil,
-				nil)
+			code, _, err := h.Run(t.Context(), hurl.RemoteRun{
+				Args: []string{"a.hurl"}})
 			if code != tt.code || err == nil ||
 				!strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("Run = %d, %v; want %d, %q", code, err, tt.code,
@@ -273,7 +273,7 @@ func TestHurl_Run_Cancel(t *testing.T) {
 				<-started
 				cancel()
 			}()
-			code, err := h.Run(ctx, []string{"a.hurl"}, nil, nil)
+			code, _, err := h.Run(ctx, hurl.RemoteRun{Args: []string{"a.hurl"}})
 			if code != -1 {
 				t.Errorf("code = %d, want -1", code)
 			}
@@ -318,7 +318,7 @@ func TestHurl_Run_EndsWithContext(t *testing.T) {
 			return code, err
 		}
 		h := NewHurl(&Driver{Runner: run}, env)
-		code, err := h.Run(ctx, []string{"a.hurl"}, nil, nil)
+		code, _, err := h.Run(ctx, hurl.RemoteRun{Args: []string{"a.hurl"}})
 		if code != -1 || !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run = %d, %v; want -1, context.Canceled", code, err)
 		}
@@ -357,13 +357,15 @@ func goneAfterRun() func(line string) reply {
 }
 
 // fakeHurl puts a hurl on PATH that writes its working directory and
-// arguments into out, then sleeps with FAKE_HURL_SLEEP=1 or exits with
-// FAKE_HURL_CODE.
+// arguments into out, and report.json where they ask for it, then sleeps with
+// FAKE_HURL_SLEEP=1 or exits with FAKE_HURL_CODE.
 func fakeHurl(t *testing.T, out string) {
 	t.Helper()
 	bin := t.TempDir()
 	writeFile(t, filepath.Join(bin, "hurl"), "#!/bin/sh\n"+
 		"pwd >"+out+"/pwd\nprintf '%s\\n' \"$@\" >"+out+"/args\n"+
+		"[ \"$1\" = --report-html ] && echo out && printf '[]' "+
+		">\"$2/report.json\"\n"+
 		"[ \"$FAKE_HURL_SLEEP\" = 1 ] && exec sleep 30\n"+
 		"exit \"${FAKE_HURL_CODE:-0}\"\n")
 	if err := os.Chmod(filepath.Join(bin, "hurl"), 0o755); err != nil {
@@ -410,12 +412,24 @@ func TestHurl_Scripts(t *testing.T) {
 			filepath.Join(out, "pwd")))); got != h.workDir {
 			t.Errorf("working directory %q, want %q", got, h.workDir)
 		}
-		if fi, err := os.Stat(h.ReportDir()); err != nil || !fi.IsDir() {
-			t.Errorf("report directory not made: %v", err)
-		}
 		pid := strings.TrimSpace(string(mustRead(t, h.file(1, "pid"))))
 		if _, err := strconv.Atoi(pid); err != nil {
 			t.Errorf("pid file holds %q", pid)
+		}
+	})
+
+	t.Run("run with a report", func(t *testing.T) {
+		t.Setenv("FAKE_HURL_CODE", "4")
+		var stdout, stderr bytes.Buffer
+		cmd := exec.Command("sh", append([]string{"-c", h.reportScript(4),
+			"hurl"}, hurl.ReportArgs(h.report(4))...)...)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); cmd.ProcessState.ExitCode() != 4 {
+			t.Fatalf("run = %v, want the exit code 4 of hurl", err)
+		}
+		if stdout.String() != "[]" || stderr.String() != "out\n" {
+			t.Errorf("stdout %q, stderr %q; want report.json, and what hurl "+
+				"writes", stdout.String(), stderr.String())
 		}
 	})
 
@@ -438,6 +452,7 @@ func TestHurl_Scripts(t *testing.T) {
 	t.Run("stop of a running hurl", func(t *testing.T) {
 		t.Setenv("FAKE_HURL_SLEEP", "1")
 		cmd := exec.Command("sh", "-c", h.runScript(3), "hurl", "a.hurl")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -490,6 +505,7 @@ func (d *localDriver) Exec(ctx context.Context, _ *environ.Env, _ string,
 	cmd []string, s environ.Stdio) (int, error) {
 	c := exec.Command(cmd[0], cmd[1:]...)
 	c.Stdout, c.Stderr = s.Stdout, s.Stderr
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
 		return -1, err
 	}
@@ -513,6 +529,15 @@ func (d *localDriver) Exec(ctx context.Context, _ *environ.Env, _ string,
 // TestHurl_Run_StopsHurl: the end of the context of a run stops the hurl
 // that the end of its exec left running in the sidecar.
 func TestHurl_Run_StopsHurl(t *testing.T) {
+	for _, withReport := range []bool{false, true} {
+		t.Run(fmt.Sprintf("report %t", withReport), func(t *testing.T) {
+			stopsHurl(t, withReport)
+		})
+	}
+}
+
+func stopsHurl(t *testing.T, withReport bool) {
+	t.Helper()
 	out := t.TempDir()
 	fakeHurl(t, out)
 	t.Setenv("FAKE_HURL_SLEEP", "1")
@@ -524,7 +549,7 @@ func TestHurl_Run_StopsHurl(t *testing.T) {
 	go func() {
 		// once hurl runs, or soon anyway
 		for range 500 {
-			if fi, err := os.Stat(h.file(1, "pid")); err == nil &&
+			if fi, err := os.Stat(filepath.Join(out, "args")); err == nil &&
 				fi.Size() > 0 {
 				break
 			}
@@ -533,7 +558,8 @@ func TestHurl_Run_StopsHurl(t *testing.T) {
 		cancel()
 	}()
 	began := time.Now()
-	code, err := h.Run(ctx, []string{"a.hurl"}, io.Discard, io.Discard)
+	code, _, err := h.Run(ctx, hurl.RemoteRun{Args: []string{"a.hurl"},
+		Report: withReport})
 	if code != -1 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %d, %v; want -1, context.Canceled", code, err)
 	}
@@ -627,58 +653,113 @@ func oldReport(t *testing.T, dir string) map[string]string {
 	return old
 }
 
+// runReportEntries are the entries of a tar stream with the report of the run
+// n, of file, as hurl leaves it in the sidecar.
+func runReportEntries(n, file string) []tarEntry {
+	return []tarEntry{
+		{name: "./" + n + "/", kind: tar.TypeDir},
+		{name: "./" + n + "/index.html", body: "<table><tbody><tr><td>" + file +
+			"</td></tr></tbody></table>"},
+		{name: "./" + n + "/report.json", body: `[{"filename":"` + file +
+			`","success":true}]`},
+		{name: "./" + n + "/junit.xml", body: `<testsuites><testsuite tests="1" ` +
+			`errors="0" failures="0"><testcase id="` + file + `" name="` + file +
+			`" time="0.001"></testcase></testsuite></testsuites>`},
+		{name: "./" + n + "/store/", kind: tar.TypeDir},
+		{name: "./" + n + "/store/" + n + ".html", body: "page " + n},
+	}
+}
+
+// runWithReports makes h run hurl n times with a report, in the matrix
+// variant v<number>.
+func runWithReports(t *testing.T, h *Hurl, n int) {
+	t.Helper()
+	for i := range n {
+		_, _, err := h.Run(t.Context(), hurl.RemoteRun{Report: true,
+			Args: []string{"a.hurl"}, Variant: "v" + strconv.Itoa(i+1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestHurl_CopyReport: the runs leave a report each in the sidecar, and one
+// tar brings them all, however many there are: one report in the order of
+// the runs.
 func TestHurl_CopyReport(t *testing.T) {
 	root := t.TempDir()
 	env := driverStand(root)
 	dir := filepath.Join(root, "report")
 	oldReport(t, dir)
 	writeFile(t, filepath.Join(dir, ".copy-123", "x"), "stopped copy")
-	stream := report(t,
-		tarEntry{name: "./", kind: tar.TypeDir},
-		tarEntry{name: "./index.html", body: "new index"},
-		tarEntry{name: "./report.json", body: "[]"},
-		tarEntry{name: "./store/", kind: tar.TypeDir},
-		tarEntry{name: "./store/a.html", body: "page a"},
-		tarEntry{name: "./empty/", kind: tar.TypeDir},
-		tarEntry{name: "./coverage/", kind: tar.TypeDir},
-		tarEntry{name: "./coverage/index.html", body: "coverage of the sidecar"},
-		tarEntry{name: "./link", kind: tar.TypeSymlink, link: "/etc/passwd"},
-	)
-	s := &script{answer: sidecarRunning(reply{stdout: stream})}
+	// the order of tar is not that of the runs, and the run 3 left no report
+	stream := report(t, slices.Concat([]tarEntry{{name: "./", kind: tar.TypeDir}},
+		runReportEntries("10", "tests/02.s/b.hurl"),
+		runReportEntries("2", "tests/01.s/a.hurl"),
+		[]tarEntry{
+			{name: "./3/", kind: tar.TypeDir},
+			{name: "./link", kind: tar.TypeSymlink, link: "/etc/passwd"},
+		})...)
+	s := &script{answer: func(line string) reply {
+		if strings.HasPrefix(line, "exec id-stend tar ") {
+			return reply{stdout: stream}
+		}
+		return sidecarRunning(reply{stdout: "[]"})(line)
+	}}
 	h := NewHurl(&Driver{Runner: s.run}, env)
-	if err := h.CopyReport(context.Background(), dir); err != nil {
+	if err := h.CopyReport(t.Context(), dir); err != nil ||
+		len(s.lines()) != 0 {
+		t.Fatalf("CopyReport without runs = %v, commands %q", err, s.lines())
+	}
+	runWithReports(t, h, 10)
+	if err := h.CopyReport(t.Context(), dir); err != nil {
 		t.Fatal(err)
 	}
 
+	junit := func(file, variant string) string {
+		return `<testsuite name="` + filepath.Dir(file) + `" tests="1" ` +
+			`errors="0" failures="0" time="0.001"><testcase id="` + file +
+			`" name="` + file + " [" + variant +
+			`]" time="0.001"></testcase></testsuite>`
+	}
 	// old.html is not stend's: a report has no such entry
 	want := map[string]string{
-		"index.html":          "new index",
-		"report.json":         "[]",
-		"store/a.html":        "page a",
+		"index.html": "<table><tbody>\n        " +
+			"<tr><td>tests/01.s/a.hurl</td></tr>\n" +
+			"<tr><td>tests/02.s/b.hurl</td></tr>\n\n        " +
+			"</tbody></table>",
+		"report.json": `[{"filename":"tests/01.s/a.hurl","success":true},` +
+			`{"filename":"tests/02.s/b.hurl","success":true}]` + "\n",
+		"junit.xml": `<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
+			"<testsuites>" + junit("tests/01.s/a.hurl", "v2") +
+			junit("tests/02.s/b.hurl", "v10") + "</testsuites>",
+		"store/2.html":        "page 2",
+		"store/10.html":       "page 10",
 		"coverage/index.html": "coverage",
 		"old.html":            "old page",
 	}
 	if got := files(t, dir); !maps.Equal(got, want) {
 		t.Errorf("report:\n got %q\nwant %q", got, want)
 	}
-	if fi, err := os.Stat(filepath.Join(dir, "empty")); err != nil || !fi.IsDir() {
-		t.Errorf("empty directory not copied: %v", err)
-	}
-	fi, err := os.Stat(filepath.Join(dir, "store", "a.html"))
+	fi, err := os.Stat(filepath.Join(dir, "store", "2.html"))
 	if err != nil || fi.Mode().Perm() != 0o644&^umask(t) {
 		t.Errorf("mode of a file: %v, %v", fi.Mode(), err)
 	}
-	wantLines := []string{
-		"compose ps --all --format json stend",
-		"exec id-stend tar -c -f - -C " + h.ReportDir() + " .",
+	// one exec for a file, and one for the report of all of them
+	lines := s.lines()
+	if len(lines) != 1+10+1 || lines[0] != "compose ps --all --format json stend" ||
+		lines[11] != "exec id-stend tar -c -f - -C "+h.dir+"/report ." {
+		t.Fatalf("commands: %q", lines)
 	}
-	if got := s.lines(); !slices.Equal(got, wantLines) {
-		t.Errorf("commands:\n got %q\nwant %q", got, wantLines)
+	if want := "exec id-stend sh -c " + h.reportScript(10) + " hurl " +
+		strings.Join(hurl.ReportArgs(h.dir+"/report/10"), " ") +
+		" a.hurl"; lines[10] != want {
+		t.Errorf("the last run:\n got %q\nwant %q", lines[10], want)
 	}
 
 	// the first report, into a directory that is not there yet
 	dir = filepath.Join(root, "new", "report")
-	if err := h.CopyReport(context.Background(), dir); err != nil {
+	if err := h.CopyReport(t.Context(), dir); err != nil {
 		t.Fatal(err)
 	}
 	delete(want, "coverage/index.html")
@@ -742,6 +823,11 @@ func TestHurl_CopyReport_Fails(t *testing.T) {
 			is:     environ.ErrNotRunning,
 			want:   "stend of the stand stend-orders-api is not running",
 		},
+		{
+			name: "runs without a report",
+			answer: sidecarRunning(reply{stdout: report(t,
+				tarEntry{name: "./1/", kind: tar.TypeDir})}),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -750,8 +836,10 @@ func TestHurl_CopyReport_Fails(t *testing.T) {
 			old := oldReport(t, dir)
 			s := &script{answer: tt.answer}
 			h := NewHurl(&Driver{Runner: s.run}, driverStand(root))
-			err := h.CopyReport(context.Background(), dir)
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
+			h.reports = []runReport{{n: 1}}
+			err := h.CopyReport(t.Context(), dir)
+			if (err == nil) != (tt.want == "") ||
+				err != nil && !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("CopyReport = %v, want %q", err, tt.want)
 			}
 			if tt.is != nil && !errors.Is(err, tt.is) {

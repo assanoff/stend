@@ -9,14 +9,18 @@ package hurl
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -27,7 +31,7 @@ type Mode int
 const (
 	ModeTest    Mode = iota // --test
 	ModeVerbose             // --test --verbose
-	ModeReport              // --test --report-html <dir> --report-json <dir>
+	ModeReport              // --test with the HTML, JSON and JUnit reports in <dir>
 )
 
 // Options are the parameters for running a single file.
@@ -43,6 +47,9 @@ type Options struct {
 	IgnoreAsserts bool     // --no-assert: don't fail on asserts ("plain HTTP" mode)
 	VeryVerbose   bool     // --very-verbose: show request/response (bodies) in the log
 	ToEntry       int      // --to-entry N (1-based): run the file up to entry N; 0 runs it all
+	// Variant is the label of the matrix variant of the run, which names it
+	// in junit.xml (ModeReport); "" without a matrix.
+	Variant string
 	// Remote starts hurl elsewhere, as in the sidecar of a stand; nil runs
 	// the hurl of this machine.
 	Remote Remote
@@ -53,21 +60,27 @@ type Options struct {
 }
 
 // Remote runs hurl elsewhere than on this machine: in the sidecar of a stand,
-// which sees the files of the project at other paths and writes the report
-// into a directory of its own.
+// which sees the files of the project at other paths and keeps the reports
+// until the caller of the runs copies them to this machine.
 type Remote interface {
 	// Path returns the path at which hurl finds the file p of this machine.
 	Path(p string) (string, error)
-	// ReportDir returns the directory hurl writes the report into (ModeReport).
-	ReportDir() string
-	// Run runs hurl with args, its output to stdout and stderr, and returns
-	// its exit code. The error is for a hurl that could not run, or that the
-	// end of ctx stopped: ctx.Err(), or another error when hurl could not be
-	// stopped.
-	Run(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
-	// CopyReport puts the report hurl wrote into dir of this machine, in
-	// place of the report there; dir/coverage stays as it is.
-	CopyReport(ctx context.Context, dir string) error
+	// Run runs hurl and returns its exit code and, with r.Report, the
+	// report.json of this run, empty when hurl wrote none. The error is for a
+	// hurl that could not run, or that the end of ctx stopped: ctx.Err(), or
+	// another error when hurl could not be stopped.
+	Run(ctx context.Context, r RemoteRun) (code int, report []byte, err error)
+}
+
+// RemoteRun is a run of hurl by a Remote.
+type RemoteRun struct {
+	Args []string
+	// Report makes hurl write a report (see ReportArgs) into a directory of
+	// this run alone: hurl reads and writes the whole report it adds a run to.
+	Report bool
+	// Variant is that of Options.
+	Variant        string
+	Stdout, Stderr io.Writer
 }
 
 // Suite is one suite: files (sorted by name) plus reset strategies from suite.conf.
@@ -121,13 +134,63 @@ func Run(ctx context.Context, file string, opts Options, onLine func(string)) (b
 		if onLine != nil {
 			return false, errRemoteLines
 		}
-		return runRemote(ctx, file, opts)
+		ok, _, err := runRemote(ctx, file, opts)
+		return ok, err
 	}
-	if opts.Mode == ModeReport {
-		// the report directory must exist before hurl starts.
-		_ = os.MkdirAll(reportDir(opts), 0o755)
+	args := buildArgs(file, opts)
+	if opts.Mode != ModeReport {
+		return runLocal(ctx, args, onLine)
 	}
-	cmd := exec.CommandContext(ctx, "hurl", buildArgs(file, opts)...)
+	dir := reportDir(opts)
+	// the report directory must exist before hurl starts.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, fmt.Errorf("make the report directory: %w", err)
+	}
+	junit, err := os.MkdirTemp("", "stend-junit-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.RemoveAll(junit) }()
+	part := filepath.Join(junit, reportJUnit)
+	ok, err := runLocal(ctx, append([]string{"--report-junit", part},
+		args...), onLine)
+	if err != nil || ctx.Err() != nil {
+		return ok, err
+	}
+	return ok, addJUnit(dir, part, file, opts.Variant)
+}
+
+// RunFile runs file as Run does, its output on the terminal, and returns how
+// it went (see RunOutcome); with opts.Remote from the report of this run
+// alone. The outcome of a run that ctx stopped is not OK.
+func RunFile(ctx context.Context, file string, opts Options) (Outcome, error) {
+	began := time.Now()
+	if opts.Remote == nil {
+		ok, err := Run(ctx, file, opts, nil)
+		if err != nil || ctx.Err() != nil {
+			return Outcome{}, err
+		}
+		o := RunOutcome(file, opts, ok, time.Since(began))
+		o.OK = ok // the report may only have an earlier run of the file
+		return o, nil
+	}
+	ok, report, err := runRemote(ctx, file, opts)
+	if err != nil {
+		return Outcome{}, err
+	}
+	o := Outcome{TimeMS: int(time.Since(began).Milliseconds())}
+	var rep Report
+	if json.Unmarshal(report, &rep) == nil && len(rep) == 1 {
+		o = rep[0].Outcome()
+	}
+	o.OK = ok
+	return o, nil
+}
+
+// runLocal runs the hurl of this machine with args, as Run says.
+func runLocal(ctx context.Context, args []string,
+	onLine func(string)) (bool, error) {
+	cmd := exec.CommandContext(ctx, "hurl", args...)
 
 	if onLine == nil {
 		cmd.Stdout = os.Stdout
@@ -177,7 +240,22 @@ func reportDir(opts Options) string {
 // (these override the files). Empty VarFiles → the default <dir>/vars.env next
 // to the file. Missing vars files are skipped silently.
 func buildArgs(file string, opts Options) []string {
-	return hurlArgs(file, varFiles(file, opts), reportDir(opts), opts)
+	args := hurlArgs(file, varFiles(file, opts), opts)
+	if opts.Mode == ModeReport {
+		// html for the UI iframe; json for the detailed summary (ParseReport).
+		// Both go to the same directory; hurl accumulates consecutive runs.
+		dir := reportDir(opts)
+		args = append([]string{"--report-html", dir, "--report-json", dir},
+			args...)
+	}
+	return args
+}
+
+// ReportArgs returns the arguments with which hurl writes the report of a
+// run into dir, which has no report yet.
+func ReportArgs(dir string) []string {
+	return []string{"--report-html", dir, "--report-json", dir,
+		"--report-junit", path.Join(dir, reportJUnit)}
 }
 
 // varFiles returns the vars files of the run of file that exist: VarFiles,
@@ -197,17 +275,12 @@ func varFiles(file string, opts Options) []string {
 	return out
 }
 
-// hurlArgs builds the hurl command line of file with the vars files varFiles
-// and the report directory report (ModeReport).
-func hurlArgs(file string, varFiles []string, report string, opts Options) []string {
+// hurlArgs builds the hurl command line of file with the vars files varFiles,
+// without the report of ModeReport.
+func hurlArgs(file string, varFiles []string, opts Options) []string {
 	args := []string{"--test", "--jobs", "1"}
-	switch opts.Mode {
-	case ModeVerbose:
+	if opts.Mode == ModeVerbose {
 		args = append(args, "--verbose")
-	case ModeReport:
-		// html for the UI iframe; json for the detailed summary (ParseReport).
-		// Both go to the same directory; hurl accumulates consecutive runs.
-		args = append(args, "--report-html", report, "--report-json", report)
 	}
 	if opts.IgnoreAsserts {
 		args = append(args, "--no-assert")
@@ -234,44 +307,39 @@ var errRemoteLines = errors.New("hurl: a run in a stand writes to the " +
 	"terminal: it takes no callback of lines")
 
 // runRemote runs file with opts.Remote, its output on the terminal unless
-// opts.Stdout and opts.Stderr say otherwise. hurl
-// gets the paths of this machine as the remote sees them and writes the
-// report into the remote's directory; in ModeReport the report then comes
-// back to the report directory of Options, so that it is there after every
-// file, as with a local hurl. A run stopped by the end of ctx is
-// (false, nil), as a local hurl killed by it.
-func runRemote(ctx context.Context, file string, opts Options) (bool, error) {
-	r := opts.Remote
-	args, err := remoteArgs(r, file, opts)
+// opts.Stdout and opts.Stderr say otherwise. hurl gets the paths of this
+// machine as the remote sees them. In ModeReport the remote keeps the report
+// of the run, and report is its report.json. A run stopped by the end of ctx
+// is not ok and no error, as a local hurl killed by it.
+func runRemote(ctx context.Context, file string,
+	opts Options) (ok bool, report []byte, err error) {
+	args, err := remoteArgs(opts.Remote, file, opts)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if colored() {
 		args = append([]string{"--color"}, args...)
 	}
-	stdout, stderr := opts.Stdout, opts.Stderr
-	if stdout == nil {
-		stdout = os.Stdout
+	run := RemoteRun{Args: args, Report: opts.Mode == ModeReport,
+		Variant: opts.Variant, Stdout: opts.Stdout, Stderr: opts.Stderr}
+	if run.Stdout == nil {
+		run.Stdout = os.Stdout
 	}
-	if stderr == nil {
-		stderr = os.Stderr
+	if run.Stderr == nil {
+		run.Stderr = os.Stderr
 	}
-	code, err := r.Run(ctx, args, stdout, stderr)
-	switch {
-	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return false, nil
-	case err != nil:
-		return false, err
-	case opts.Mode == ModeReport && ctx.Err() == nil:
-		if err := r.CopyReport(ctx, reportDir(opts)); err != nil {
-			return code == 0, err
+	code, report, err := opts.Remote.Run(ctx, run)
+	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			err = nil
 		}
+		return false, nil, err
 	}
-	return code == 0, nil
+	return code == 0, report, nil
 }
 
 // remoteArgs returns the arguments of hurl run by r: those of buildArgs, with
-// the paths of this machine as r sees them and r's report directory.
+// the paths of this machine as r sees them and without the report.
 func remoteArgs(r Remote, file string, opts Options) ([]string, error) {
 	path, err := r.Path(file)
 	if err != nil {
@@ -285,7 +353,7 @@ func remoteArgs(r Remote, file string, opts Options) ([]string, error) {
 		}
 		vars = append(vars, p)
 	}
-	return hurlArgs(path, vars, r.ReportDir(), opts), nil
+	return hurlArgs(path, vars, opts), nil
 }
 
 // colored tells whether a hurl that runs elsewhere, without a terminal,

@@ -235,10 +235,10 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 // it did: without a file that ran, dir stays as it is.
 func mergeReports(dir string, copies []*standCopy,
 	suites []hurl.Suite) (bool, error) {
-	var parts []string
+	var parts []hurl.ReportPart
 	for _, sc := range copies {
 		if hurl.HasReport(sc.t.report) {
-			parts = append(parts, sc.t.report)
+			parts = append(parts, hurl.ReportPart{Dir: sc.t.report})
 		}
 	}
 	if len(parts) == 0 {

@@ -99,7 +99,8 @@ func hurlEvent(args []string, root string) string {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
 		case "--test", "--verbose", "--color":
-		case "--jobs", "--variables-file", "--report-html", "--report-json":
+		case "--jobs", "--variables-file", "--report-html", "--report-json",
+			"--report-junit":
 			i++
 		case "--variable":
 			i++
@@ -749,21 +750,30 @@ func TestSuite_NoRemigrate(t *testing.T) {
 	}
 }
 
-// reportTar returns a tar stream of the report hurl wrote in the sidecar.
+// reportPage is the index.html that stend makes of the report of reportTar.
+const reportPage = "<html><tbody>\n        <tr>a</tr>\n\n        " +
+	"</tbody></html>"
+
+// reportTar returns a tar stream of the report that the first run of hurl
+// wrote in the sidecar.
 func reportTar(t *testing.T) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
-	body := []byte("<html>report</html>")
-	err := tw.WriteHeader(&tar.Header{Name: "./index.html", Mode: 0o644,
-		Size: int64(len(body)), Typeflag: tar.TypeReg})
-	if err == nil {
-		_, err = tw.Write(body)
+	for name, body := range map[string]string{
+		"./1/index.html":  "<html><tbody><tr>a</tr></tbody></html>",
+		"./1/report.json": `[{"filename":"a"}]`,
+	} {
+		err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644,
+			Size: int64(len(body)), Typeflag: tar.TypeReg})
+		if err == nil {
+			_, err = io.WriteString(tw, body)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err == nil {
-		err = tw.Close()
-	}
-	if err != nil {
+	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return b.Bytes()
@@ -1696,5 +1706,93 @@ func TestRemigrates(t *testing.T) {
 		if got := remigrates(spec); got != want {
 			t.Errorf("remigrates(%q) = %v, want %v", spec, got, want)
 		}
+	}
+}
+
+// TestSuite_ReportOnce: hurl costs one exec for a file, whatever the number
+// of files, and the report is copied out of the sidecar once, at the end of the
+// run, also when a reset stops it; a report that cannot be copied fails the
+// run.
+func TestSuite_ReportOnce(t *testing.T) {
+	tests := []struct {
+		name, conf string
+		tarCode    int
+		files      int // that ran
+		err, warn  string
+	}{
+		{name: "all files", conf: "before = none\n", files: 8,
+			err: "1 file(s) failed"},
+		{name: "failed reset", conf: "before = none\nbetween = remigrate\n",
+			files: 1, err: `reset between="remigrate" (01.s): `},
+		{name: "report not copied", conf: "before = none\n", tarCode: 1,
+			files: 8, err: "copy the report out of the sidecar: tar: exit " +
+				"status 1"},
+		{name: "failed reset, report not copied", tarCode: 1, files: 1,
+			conf: "before = none\nbetween = remigrate\n",
+			err:  `reset between="remigrate" (01.s): `,
+			warn: "[WARN] report: copy the report out of the sidecar: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := newEvents(t)
+			srv := newSidecar(t, ev, http.StatusOK)
+			root := t.TempDir()
+			tree := map[string]string{"01.s/suite.conf": tt.conf}
+			var want []string
+			for i := range 8 {
+				name := fmt.Sprintf("01.s/%02d.a.hurl", i+1)
+				if i == 7 {
+					name = "01.s/08.bad.hurl"
+				}
+				tree[name] = ""
+				if i < tt.files {
+					want = append(want, name)
+				}
+			}
+			writeTests(t, root, tree)
+			tb := manifestBed(t, root, ev, srv)
+			var reports fakeReports
+			hurls, tars, others := 0, 0, 0
+			tb.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+				switch {
+				case isHurl(cmd):
+					hurls++
+					return reports.run(cmd)
+				case cmd[0] == "tar":
+					tars++
+					if tt.tarCode != 0 {
+						return tt.tarCode
+					}
+					return reports.tar(cmd, s.Stdout)
+				case slices.Contains(cmd, "-e"): // remigrate
+					return 1
+				}
+				others++
+				return 0
+			}
+			tb.open(t, "")
+
+			c := &suiteCommand{Report: true}
+			err := c.run(t.Context(), tb.tg)
+
+			if err == nil || !strings.HasPrefix(err.Error(), tt.err) {
+				t.Fatalf("err = %v, want %q", err, tt.err)
+			}
+			if !strings.Contains(tb.err.String(), tt.warn) ||
+				tt.warn == "" && strings.Contains(tb.err.String(), "[WARN]") {
+				t.Errorf("stderr:\n%s\nwant %q", tb.err, tt.warn)
+			}
+			if hurls != tt.files || tars != 1 || others != 1 {
+				t.Errorf("%d runs of hurl, %d copies of the report and %d "+
+					"other commands for %d files; want one run a file, one "+
+					"copy and the cleanup", hurls, tars, others, tt.files)
+			}
+			if tt.tarCode != 0 {
+				return
+			}
+			if got := reported(t, tb.tg.report); !slices.Equal(got, want) {
+				t.Errorf("report of %q, want %q", got, want)
+			}
+		})
 	}
 }

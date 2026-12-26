@@ -216,12 +216,15 @@ exit 0
 
 // standDocker is a docker of a stand that is up, whose sidecar's API is
 // published on the port %d of this machine: hurl in the sidecar says what
-// it runs and fails a file named *bad.hurl; $STEND_TEST_ROOT started the
-// stand.
+// it runs, on stderr for a run with a report as stend asks it to, and fails
+// a file named *bad.hurl; $STEND_TEST_ROOT started the stand.
 const standDocker = `#!/bin/sh
 case " $* " in
 *" exec "*" hurl "*)
-	echo "ran in the sidecar"
+	case " $* " in
+	*" --report-json "*) echo "ran in the sidecar" >&2 ;;
+	*) echo "ran in the sidecar" ;;
+	esac
 	echo "progress in the sidecar" >&2
 	case " $* " in *bad.hurl*) exit 4 ;; esac ;;
 *" compose "*" ps "*)
@@ -329,7 +332,8 @@ func TestRecord_SameOutput(t *testing.T) {
 					strings.Join(got, "\n"), strings.Join(tree, "\n"))
 			}
 
-			if off.code != tt.code || !strings.Contains(off.stdout, "ran ") {
+			if off.code != tt.code || !strings.Contains(off.stdout+
+				off.stderr, "ran ") {
 				t.Fatalf("exit %d, want %d\nstdout:\n%s\nstderr:\n%s",
 					off.code, tt.code, off.stdout, off.stderr)
 			}
@@ -713,7 +717,7 @@ func TestRecord_Copies(t *testing.T) {
 	first := onlyRun(t, home)
 	dir := filepath.Join(home, "runs", first.ID)
 	for file, want := range map[string]string{
-		"report/index.html":     "<html>report</html>",
+		"report/index.html":     reportPage,
 		"coverage/index.html":   "new",
 		"coverage/coverage.out": "mode: set\n",
 	} {
