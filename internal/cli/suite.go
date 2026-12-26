@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -80,7 +81,7 @@ func (c *suiteCommand) run(ctx context.Context, t *target) error {
 	if err := checkVars(c.Vars); err != nil {
 		return err
 	}
-	if err := c.checkOnly(t.root); err != nil {
+	if err := c.check(t); err != nil {
 		return err
 	}
 	rec, err := startRecord(ctx, t)
@@ -137,7 +138,8 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 		names[i] = s.Name
 	}
 	fmt.Fprintf(t.stderr, "[INFO] Suites: %v\n", names)
-	if err := t.checkResets(suites); err != nil {
+	// a run of the agent has had no check of its seeds yet
+	if err := errors.Join(t.checkSeeds(suites), t.checkResets(suites)); err != nil {
 		return err
 	}
 
@@ -249,7 +251,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 	// injecting the variant's extra variables (extra) as --variable; variant
 	// is the label of the matrix variant, "" without a matrix.
 	runFiles := func(s hurl.Suite, variant string, extra []string) error {
-		if err := st.reset(ctx, s.Before); err != nil {
+		if err := resetAndSeed(ctx, st, s.Before, s.Seed); err != nil {
 			return fmt.Errorf("reset before=%q (%s): %w", s.Before, s.Name, err)
 		}
 		o := opts
@@ -257,7 +259,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 		o = st.options(o)
 		for i, f := range s.Files {
 			if i > 0 && s.Between != "none" && s.Between != "" {
-				if err := st.reset(ctx, s.Between); err != nil {
+				if err := resetAndSeed(ctx, st, s.Between, s.Seed); err != nil {
 					return fmt.Errorf("reset between=%q (%s): %w", s.Between, s.Name, err)
 				}
 			}

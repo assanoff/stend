@@ -106,7 +106,7 @@ func TestDiscover_DirsWithConfAndIgnore(t *testing.T) {
 	writeFile(t, filepath.Join(root, "tests", "01.foo", "02.b.hurl"), "")
 	writeFile(t, filepath.Join(root, "tests", "01.foo", "01.a.hurl"), "")
 	writeFile(t, filepath.Join(root, "tests", "02.bar", "01.c.hurl"), "")
-	writeFile(t, filepath.Join(root, "tests", "02.bar", "suite.conf"), "before = none\nbetween = truncate:orders,items # comment\n")
+	writeFile(t, filepath.Join(root, "tests", "02.bar", "suite.conf"), "before = none\nbetween = truncate:orders,items # comment\nseed = catalog, orders-10k,\n")
 	writeFile(t, filepath.Join(root, "tests", "03.skip", "01.d.hurl"), "")
 	writeFile(t, filepath.Join(root, "tests", ".suiteignore"), "03.skip\n")
 	// a directory without *.hurl is ignored
@@ -133,6 +133,9 @@ func TestDiscover_DirsWithConfAndIgnore(t *testing.T) {
 	bar := col.Suites[1]
 	if bar.Name != "02.bar" || bar.Before != "none" || bar.Between != "truncate:orders,items" {
 		t.Errorf("02.bar: suite.conf not parsed: %+v", bar)
+	}
+	if want := []string{"catalog", "orders-10k"}; foo.Seed != nil || !slices.Equal(bar.Seed, want) {
+		t.Errorf("seeds %q and %q, want none and %q", foo.Seed, bar.Seed, want)
 	}
 }
 

@@ -29,14 +29,15 @@ func (o suiteOpts) suites(root string) ([]hurl.Suite, error) {
 	return selectSuites(root, col.Suites, o.Only)
 }
 
-// checkOnly returns an error when --only names something that is not there,
-// so that such a command ends before it records a run or starts a stand.
-func (o suiteOpts) checkOnly(root string) error {
-	if len(o.Only) == 0 {
-		return nil
+// check returns an error when --only names something that is not there, or
+// a suite a seed that cannot be loaded, so that such a command ends before it
+// records a run or starts a stand. No suites at all is an error of the run.
+func (o suiteOpts) check(t *target) error {
+	suites, err := o.suites(t.root)
+	if err != nil && len(o.Only) > 0 {
+		return err
 	}
-	_, err := o.suites(root)
-	return err
+	return t.checkSeeds(suites)
 }
 
 // selectSuites returns those of suites that only names, in the order of

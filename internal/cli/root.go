@@ -51,6 +51,7 @@ type Opts struct {
 	Server   serverCommand   `command:"server"   subcommands-optional:"true" description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/, in the terminal or with -d in the background, and with --agent runs the queued runs; it listens on a loopback address only and has no authentication: stop|status|restart"`
 
 	Remigrate remigrateCommand `command:"remigrate" description:"recreate the database of the stand of the project, the remigrate reset of suite.conf" long-description:"stend remigrate runs the steps of reset.remigrate of .stend/stend.yaml in the services of the stand, which has to be up, as stend suite does before a suite whose reset is remigrate. Without .stend/stend.yaml (or with STEND_MANIFEST=0) it runs make remigrate in the working directory, as stend suite does."`
+	Seed      seedCommand      `command:"seed"      description:"load seeds, ready data, into the database of the stand of the project: seeds/NAME.sql in their order" long-description:"stend seed pipes seeds/NAME.sql to the command of reset.seed of .stend/stend.yaml in its service of the stand, which has to be up, as stend suite does after the resets of a suite with seed in suite.conf. It does not reset the database first."`
 }
 
 // startEnviron is the environment stend was started with, before it loaded

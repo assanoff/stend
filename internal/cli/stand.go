@@ -51,6 +51,8 @@ type testedStand interface {
 	// reset applies a reset strategy of suite.conf: "", none,
 	// truncate:<tables>, truncate-restart:<tables> or remigrate.
 	reset(ctx context.Context, spec string) error
+	// seed loads the seeds names of suite.conf, in their order.
+	seed(ctx context.Context, names []string) error
 	// appEnv recreates the application with vars, NAME=value, added to its
 	// environment; no vars give it back the environment it started with.
 	appEnv(ctx context.Context, vars []string) error

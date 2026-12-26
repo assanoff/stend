@@ -51,10 +51,10 @@ func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
 	if err != nil {
 		return err
 	}
-	suites, err := c.suites(t.root)
-	if err != nil && len(c.Only) > 0 {
+	if err := c.check(t); err != nil {
 		return err
 	}
+	suites, _ := c.suites(t.root) // its error is one of the run below
 	if err := c.findSource(s, t); err != nil {
 		return err
 	}

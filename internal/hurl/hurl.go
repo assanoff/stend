@@ -90,6 +90,7 @@ type Suite struct {
 	Between string      // none (default) | remigrate | truncate:t1,t2
 	Matrix  []MatrixVar // [matrix] section: run the suite once per variant
 	AppEnv  []string    // matrix keys applied as application env
+	Seed    []string    // seeds/<name>.sql to load after a reset, in order
 	Files   []string
 }
 
@@ -392,7 +393,7 @@ func Discover(root string) (*Collection, error) {
 	for _, name := range names {
 		files, _ := SortedHurlFiles(filepath.Join(root, "tests", name))
 		cf := readConf(root, name)
-		c.Suites = append(c.Suites, Suite{Name: name, Before: cf.Before, Between: cf.Between, Matrix: cf.Matrix, AppEnv: cf.AppEnv, Files: files})
+		c.Suites = append(c.Suites, Suite{Name: name, Before: cf.Before, Between: cf.Between, Matrix: cf.Matrix, AppEnv: cf.AppEnv, Seed: cf.Seed, Files: files})
 	}
 	return c, nil
 }
@@ -458,6 +459,7 @@ type suiteConf struct {
 	Between string
 	Matrix  []MatrixVar // [matrix] section
 	AppEnv  []string    // application env keys: `env = FLAG_X, …`
+	Seed    []string    // names of seeds: `seed = catalog, …`
 }
 
 // readConf reads tests/<suite>/suite.conf (defaults: before=remigrate, between=none).
@@ -474,7 +476,7 @@ func LoadMatrix(suiteDir string) []MatrixVar {
 	return parseConf(filepath.Join(suiteDir, "suite.conf")).Matrix
 }
 
-// parseConf parses suite.conf: before/between and `env =` (outside sections)
+// parseConf parses suite.conf: before/between, `env =` and `seed =` (outside sections)
 // plus the [matrix] section (lines `name = v1, v2, …`, see matrixValues).
 func parseConf(path string) suiteConf {
 	c := suiteConf{Before: "remigrate", Between: "none"}
@@ -509,6 +511,10 @@ func parseConf(path string) suiteConf {
 
 		if key == "env" { // comma-separated application env keys
 			c.AppEnv = splitTrim(val, ",")
+			continue
+		}
+		if key == "seed" {
+			c.Seed = splitTrim(val, ",")
 			continue
 		}
 

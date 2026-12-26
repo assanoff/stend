@@ -108,7 +108,7 @@ vars:
 |---|---|---|
 | `version` | `1` | the version of this format, not of stend (see [below](#the-format-version)) |
 | `project` | | lowercase letters, digits and hyphens, not a hyphen first; names the stands |
-| `dir` | `.` | holds `tests/`, `mocks/` and `scenarios/` |
+| `dir` | `.` | holds `tests/`, `mocks/`, `scenarios/` and `seeds/` |
 | `source` | | the sources of the application: a path or `{ git: <url> }` (see [Sources](#sources)) |
 | `env_files` | none | files with the variables for `${VAR}` here and in the compose files |
 | `build.run`, `build.env` | none | commands that build on this machine, and their variables (see [Build](#build)) |
@@ -120,6 +120,7 @@ vars:
 | `stend.*` | | the sidecar (see [below](#the-sidecar)) |
 | `vars` | none | variables of the hurl files (see [Variables](tests.md#variables)) |
 | `reset.remigrate` | none | the steps that recreate the database, `[{ service, run }]` (see [Resets](tests.md#resets)) |
+| `reset.seed` | none | the command that loads a file of `seeds/` from its stdin, `{ service, run }` (see [Seeds](tests.md#seeds)) |
 | `coverage.packages`, `coverage.dir` | off; `/covdata` | coverage of the application (see [Coverage](reports.md#coverage)) |
 | `report` | `.stend/state/report` | the directory of the latest report |
 | `parallel` | `1` | copies of the stand `stend test` uses, 1 to 8 (see [Parallel runs](tests.md#parallel-runs)) |
@@ -167,7 +168,8 @@ where a later file wins. So a secret stays in `.env` and the manifest names it.
 - An unset variable without a default is an error. The default also replaces an empty value.
 - `$$` is a `$`.
 - `${VAR}` expands only in strings: `app.port: ${PORT}` is an error.
-- `build.run` and the `run` of `reset.remigrate` are left as written: a shell runs them.
+- `build.run` and the `run` of `reset.remigrate` and `reset.seed` are left as written: a shell runs
+  them.
 - Without `env_files` compose reads no `.env` either.
 - Every file of `env_files` must exist. Git often ignores `.env`: a fresh clone needs its own, or
   `env_files: []` in `local.yaml`.

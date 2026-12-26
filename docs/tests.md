@@ -67,12 +67,13 @@ tests/
   .suiteignore            optional: suites to skip, unless suite.list exists
   02.orders/
     vars.env              optional: hurl variables of every file of the suite
-    suite.conf            optional: resets and matrix
+    suite.conf            optional: resets, seeds and matrix
     doc.md                optional: a description shown in the UI
     suite.json            optional: the case of the suite
     01.create.hurl        files run one by one, in name order
     01.create.json        optional: the case of 01.create.hurl
 mocks/mocks.yml           optional: the mocks the sidecar starts with
+seeds/orders-10k.sql      optional: data a suite.conf names (see Seeds)
 scenarios/
   checkout.scenario.yaml
 ```
@@ -159,6 +160,36 @@ Without `suite.conf` a suite uses `before = remigrate`. When a suite needs `remi
 manifest has no `reset.remigrate`, the run stops before anything runs. An unknown reset falls back
 to `remigrate` with a warning.
 
+## Seeds
+
+A seed is data that exists before a test: `seeds/<name>.sql`, beside `tests/`. `suite.conf` names
+the seeds of a suite, without `.sql`:
+
+```ini
+before = truncate-restart:orders
+seed   = catalog, orders-10k      # loaded in this order after every reset
+```
+
+They are loaded after `before`, and after every `between` that is not `none`; with a matrix, for
+each combination. The manifest says how:
+
+```yaml
+reset:
+  seed: { service: postgres, run: psql -v ON_ERROR_STOP=1 -U shop -d shop }
+```
+
+The command gets the file on its stdin and runs with `sh -e` in the container of the service.
+stend does not read the SQL. Without `ON_ERROR_STOP=1` psql exits 0 after an error in the file, and
+the suite would run on half of the data.
+
+- A seed that fails stops the run, as a reset does.
+- `seed` with `before = none`, a file that is not there and a manifest without `reset.seed` are
+  errors before anything runs.
+- `stend seed catalog orders-10k` loads seeds by hand, without a reset before them.
+- For many rows use `COPY`, `generate_series` or one transaction (`BEGIN; ... COMMIT;`): 10 000 rows
+  took 0.2 s by `COPY`, 0.7 s as `INSERT`s in one transaction and over 29 s as ones that each commit.
+- Only `stend suite` and `stend test` load seeds: `stend run` and runs started in the UI do not.
+
 ## Matrix
 
 A matrix runs the suite once for every combination, 64 at most, each with the resets:
@@ -243,6 +274,7 @@ stend suite --url http://localhost:18081 --only 01.smoke --vars staging.env
 - hurl runs on this machine and must be on `PATH`; `vars.env` holds the addresses.
 - `stend suite` talks to the stend at `--url`, `STEND_URL` or `http://localhost:8081`, for its
   `truncate` resets and its live progress. With a manifest it ignores `--url`.
+- `seed` in `suite.conf` is an error: seeds need the stand of a manifest.
 - `remigrate` runs `make -C <project> remigrate`. The matrix keys of `env` run
   `make -C <project> app-env-set ENV="FEATURE_X=on"`, then `app-env-reset`.
 - The report goes to `report/`.

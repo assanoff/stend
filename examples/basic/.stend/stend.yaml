@@ -16,6 +16,10 @@ stend:
     DB_USER: shop
     DB_PASS: shop
     DB_NAME: shop
+reset:
+  seed:  # loads the files of seeds/ that a suite.conf names
+    service: postgres
+    run: psql -v ON_ERROR_STOP=1 -U shop -d shop
 vars:  # of the hurl files; hurl runs inside the stand
   host: app:8080
   stend_host: localhost:8081

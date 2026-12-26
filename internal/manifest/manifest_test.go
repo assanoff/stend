@@ -410,6 +410,22 @@ func TestLoad_Errors(t *testing.T) {
 			},
 		},
 		{
+			name: "seed without run",
+			files: map[string]string{
+				".stend/stend.yaml": "project: orders-api\n" + app +
+					"reset:\n  seed: { service: postgres }\n",
+			},
+			want: []string{".stend/stend.yaml: reset.seed: needs service and run"},
+		},
+		{
+			name: "seed without service",
+			files: map[string]string{
+				".stend/stend.yaml": "project: orders-api\n" + app +
+					"reset:\n  seed: { run: psql }\n",
+			},
+			want: []string{".stend/stend.yaml: reset.seed: needs service and run"},
+		},
+		{
 			name: "unknown key in stend.yaml",
 			files: map[string]string{
 				".stend/stend.yaml": "project: orders-api\n" + app + "imgae: x\n",

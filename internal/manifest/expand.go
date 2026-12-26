@@ -47,13 +47,14 @@ func (e *Env) Expand(s string) (string, error) {
 
 // notExpanded are keys whose values are left as written. Commands are run
 // by a shell, which expands their variables itself: build.run sees
-// STEND_COVER_FLAGS, which stend sets for the build, and remigrate runs in
-// a container with the environment of its service. env_files expand before
+// STEND_COVER_FLAGS, which stend sets for the build, and those of reset run
+// in a container with the environment of its service. env_files expand before
 // the env files are read, from the process environment only.
 var notExpanded = map[string]bool{
 	"env_files":           true,
 	"build.run":           true,
 	"reset.remigrate.run": true,
+	"reset.seed.run":      true,
 }
 
 // Expand reads the env files of the manifest and replaces ${NAME} and

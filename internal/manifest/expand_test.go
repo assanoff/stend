@@ -257,6 +257,7 @@ stend:
 vars: { host: "app:8080", token: "pa$$word" }
 reset:
   remigrate: [{ service: "${APP:-app}", run: "psql -d ${DB_NAME}" }]
+  seed: { service: "${APP:-app}", run: "psql -U ${DB_USER}" }
 coverage: { packages: ./..., dir: "${COVER_DIR}" }
 `,
 		".env": "DB_PASS=from env\nDOCKERFILE=Dockerfile\nSTEND_VERSION=1.0.0\n" +
@@ -291,6 +292,8 @@ coverage: { packages: ./..., dir: "${COVER_DIR}" }
 		{"vars.token", m.Vars["token"], "pa$word"},
 		{"reset.remigrate[0].service", m.Reset.Remigrate[0].Service, "app"},
 		{"reset.remigrate[0].run", m.Reset.Remigrate[0].Run, "psql -d ${DB_NAME}"},
+		{"reset.seed.service", m.Reset.Seed.Service, "app"},
+		{"reset.seed.run", m.Reset.Seed.Run, "psql -U ${DB_USER}"},
 		{"coverage.dir", m.Coverage.Dir, "/app/covdata"},
 	}
 	for _, c := range checks {

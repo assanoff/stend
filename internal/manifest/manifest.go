@@ -131,6 +131,7 @@ type Consumer struct {
 // Reset holds the commands of the reset strategies of suite.conf.
 type Reset struct {
 	Remigrate []Step `yaml:"remigrate"`
+	Seed      Step   `yaml:"seed"` // reads a seed from its stdin
 }
 
 // Step is a command run in a service of the stand.
@@ -557,6 +558,9 @@ func (m *Manifest) validate() error {
 		if s.Run == "" {
 			errs = append(errs, m.Problem(key+".run", "required"))
 		}
+	}
+	if s := m.Reset.Seed; (s.Service == "") != (s.Run == "") {
+		errs = append(errs, m.Problem("reset.seed", "needs service and run"))
 	}
 	return errors.Join(errs...)
 }
