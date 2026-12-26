@@ -77,6 +77,9 @@ func (c *suiteCommand) Execute(args []string) error {
 // run runs the suites of the target t until ctx ends, recorded in the
 // history as a new run.
 func (c *suiteCommand) run(ctx context.Context, t *target) error {
+	if err := checkVars(c.Vars); err != nil {
+		return err
+	}
 	if err := c.checkOnly(t.root); err != nil {
 		return err
 	}

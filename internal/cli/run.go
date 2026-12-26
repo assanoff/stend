@@ -41,6 +41,9 @@ func (c *runCommand) Execute(args []string) error {
 // run runs the file or suite of the arguments on the target t until ctx
 // ends.
 func (c *runCommand) run(ctx context.Context, t *target) error {
+	if err := checkVars(c.Vars); err != nil {
+		return err
+	}
 	files, suiteDir, err := resolveHurlPath(c.Args.Path, t.testsRoot())
 	if err != nil {
 		return err

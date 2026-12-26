@@ -130,8 +130,8 @@ hurl --test --jobs 1 <file> --variables-file vars.env --variable <name>=<value>.
 
 `--vars FILE` of `stend test`, `suite` and `run` replaces the `vars.env` of every suite; repeat it
 to overlay files, the later wins. `vars` of the manifest and the matrix still win over it. A file
-that does not exist is skipped. With a manifest the files must be in `tests/`, `mocks/` or
-`scenarios/`, which the sidecar sees.
+that does not exist is an error, before anything runs. With a manifest the files must be in
+`tests/`, `mocks/` or `scenarios/`, which the sidecar sees.
 
 ## Resets
 

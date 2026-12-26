@@ -107,3 +107,15 @@ func unknownOnly(root string, suites []hurl.Suite, value string) error {
 	return fmt.Errorf("--only %s: %s; the suites are %s", value, why,
 		strings.Join(names, ", "))
 }
+
+// checkVars returns an error for the first file of --vars that does not
+// exist: hurl would run without it, on the variables of another
+// environment.
+func checkVars(files []string) error {
+	for _, f := range files {
+		if !hurl.FileExists(f) {
+			return fmt.Errorf("--vars %s: no such file", f)
+		}
+	}
+	return nil
+}

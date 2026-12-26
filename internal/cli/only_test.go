@@ -270,3 +270,24 @@ func TestVars_Precedence(t *testing.T) {
 		}
 	}
 }
+
+// TestVars_Missing: a file of --vars that is not there stops stend suite,
+// stend test and stend run before a run is recorded or a file runs.
+func TestVars_Missing(t *testing.T) {
+	const want = "--vars tests/nope.env: no such file"
+	vars := []string{"tests/nope.env"}
+	tc := newTestCase(t, standManifest, "01.a.hurl", "", true)
+	run := &runCommand{Vars: vars}
+	run.Args.Path = "01.a.hurl"
+	for name, err := range map[string]error{
+		"suite": (&suiteCommand{suiteOpts: suiteOpts{Vars: vars}}).
+			run(t.Context(), tc.tb.tg),
+		"test": (&testCommand{suiteOpts: suiteOpts{Vars: vars}}).
+			run(t.Context(), tc.tb.s),
+		"run": run.run(t.Context(), tc.tb.tg),
+	} {
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %q", name, err, want)
+		}
+	}
+}

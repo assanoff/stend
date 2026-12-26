@@ -40,6 +40,9 @@ func (c *testCommand) Execute(args []string) error {
 // The run is recorded before the stand is touched: a stand on which another
 // recorded run is running is refused, not rebuilt under that run.
 func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
+	if err := checkVars(c.Vars); err != nil {
+		return err
+	}
 	t, err := c.target(s)
 	if err != nil {
 		return err
