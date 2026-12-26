@@ -2281,17 +2281,8 @@ summary.case-head::-webkit-details-marker {
 }
 
 /* the page of a run: its status over its inputs and files, then its results
- * as a tree and its log */
+ * as a tree */
 .run-alert {
-  margin-bottom: var(--space-4);
-}
-
-.run-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
   margin-bottom: var(--space-4);
 }
 
@@ -2300,6 +2291,7 @@ summary.case-head::-webkit-details-marker {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  margin-bottom: var(--space-4);
 }
 
 .run-state > p {
@@ -2423,29 +2415,6 @@ summary.case-head::-webkit-details-marker {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   overflow-wrap: anywhere;
-}
-
-/* the log is a column of lines, one <div> each: the newlines between them
- * are not lines of their own, an empty line keeps its height */
-.run-log {
-  white-space: normal;
-}
-
-.run-log > div {
-  white-space: pre-wrap;
-}
-
-.run-log > div:empty::before {
-  content: " ";
-}
-
-.run-log-note {
-  color: var(--muted-foreground);
-  font-size: var(--text-sm);
-}
-
-.run-log:not(:empty) + .run-log-note {
-  display: none;
 }
 
 /* the environments: a row a stand, its state and why it is not up */

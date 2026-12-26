@@ -9,13 +9,20 @@ files inside it. `stend server` keeps and shows the history of runs.
 
 Principles that decide design questions:
 
-- **One engine.** Local and server runs are the same `stend suite` on a stand. The
-  server only adds what many clients need; it never has a second way to run a test.
+- **stend tests a service**: it answers whether the service behaves correctly. Speed,
+  deployment and scheduling are the job of other tools (`ROADMAP.md`, "Not doing").
+  A need of one service or suite is not a reason for a core feature. A new manifest
+  key, flag or command needs the lead's design first. What you find on the way goes
+  to `docs/backlog/`, not into the same change: a file an item, `worth: yes|no|later`,
+  as `~/.claude/plugins/marketplaces/umputun-cc-thingz/plugins/workflow/skills/backlog/SKILL.md`
+  says.
+- **One engine.** Local and CI runs are the same `stend suite` on a stand. `stend
+  server` only shows them; there is never a second way to run a test.
 - **Local first.** `stend test [DIR]` brings the stand up and runs everything.
 - **Resources grow linearly** with parallel runs, and are capped.
 - **Simpler wins.** Measure first: build what a measurement or real use asks for.
-- **Extras are wrappers or modules** (load tools, k8s, shared-server parts), never
-  in the core.
+- **Extras are wrappers or modules** (a protocol, a k8s environment), never in the
+  core.
 - **No manifest, no change.** A project without `.stend/stend.yaml` behaves as
   before; `/api/*`, `stend run` and `stend suite` keep working for it.
 

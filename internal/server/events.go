@@ -21,27 +21,19 @@ package server
 //
 // The run page (GET /runs/<id> of pages.go), GET /events?run=<id>:
 //
-//	<section hx-sse:connect="/events?run=<id>"
-//	    hx-target="find [data-sse-log]" hx-swap="beforeend">
+//	<section hx-sse:connect="/events?run=<id>">
 //	  <div data-sse-status>runStatus</div>
 //	  <div data-sse-inputs>runInputs</div>
 //	  <div data-sse-files>runFileLinks</div>
 //	  <div data-sse-results>runResults</div>
-//	  <div data-sse-log>sse.LinesHTML</div>
 //	</section>
 //
 //   - at the start: the parts status, inputs, files and results
-//     (sse.Part, the inner HTML of the element marked data-sse-<part>), the
-//     part log emptied, then the complete lines of runs/<id>/log.txt so
-//     far, as lines (sse.Lines): those of its last logMax bytes, after a
-//     line that says where the rest is when there is more;
-//   - when the run is written: the parts of the run that changed;
-//   - once a second, the new complete lines of the log: lines (sse.Lines),
-//     one <div> each, which go to the end of the log, the target of the
-//     section.
+//     (sse.Part, the inner HTML of the element marked data-sse-<part>);
+//   - when the run is written: the parts of the run that changed.
 //
-// The page renders the parts and the log of the messages the stream starts
-// with (runStream.start).
+// The page renders the parts of the messages the stream starts with
+// (runStream.start).
 //
 // The runs page (GET /runs of pages.go), GET /events?page=runs, with the
 // filter of GET /api/runs (project=, status=, limit=):
@@ -74,22 +66,19 @@ package server
 //
 // The lists are tables, so a list is swapped as its <tbody> and a row as
 // its <tr>, never inside the <div> of sse.Part: the HTML parser drops a
-// <tr> found in a <div>. The connecting element of a list is hidden and
-// has no target: the messages of a list are only out-of-band swaps.
+// <tr> found in a <div>. The connecting element of a list is hidden. No
+// connecting element has a target: every message is only out-of-band swaps.
 // hx-config="sse.reconnectMaxDelay:5s" on the connecting element brings
 // a page back soon after the server restarts.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -97,7 +86,6 @@ import (
 	"time"
 
 	"github.com/assanoff/stend/internal/history"
-	"github.com/assanoff/stend/internal/server/ui"
 	"github.com/assanoff/stend/internal/ui/sse"
 )
 
@@ -114,9 +102,6 @@ const (
 	// streamPing is how often an idle stream sends a comment, so that a
 	// connection that went away is noticed.
 	streamPing = 25 * time.Second
-	// logMax is the most of a log that one message carries: the end of
-	// the log at the start of a stream, then each read of new lines.
-	logMax = 256 << 10
 	// stateEvery is how often the stream of the environments page looks up
 	// the states of its stands again: stend up and stend down in a
 	// terminal change them without a write to the history.
@@ -124,14 +109,13 @@ const (
 )
 
 // The parts of the run page that its stream fills (sse.Part): the elements
-// marked data-sse-status, data-sse-inputs, data-sse-files,
-// data-sse-results and data-sse-log.
+// marked data-sse-status, data-sse-inputs, data-sse-files and
+// data-sse-results.
 const (
 	partStatus  = "status"
 	partInputs  = "inputs"
 	partFiles   = "files"
 	partResults = "results"
-	partLog     = "log"
 )
 
 // errStopping refuses a stream when the server stops.
@@ -139,8 +123,8 @@ var errStopping = errors.New("stend server is stopping")
 
 // batch is what one poll found written: runs, without their results, and
 // environments, each once, by the time of its latest write. A batch may be
-// empty: every poll hands one out, so a stream also reads its log once a
-// poll.
+// empty: every poll hands one out, so the stream of the environments page
+// also looks up the states of its stands while nothing is written.
 type batch struct {
 	runs []history.Run
 	envs []history.Env
@@ -352,12 +336,11 @@ func (p *repeats) fresh(ch history.Changes) batch {
 }
 
 // message is one message of a stream: the markup of a part of the run
-// page (sse.Part), lines of its log (sse.Lines), or, with neither,
-// out-of-band swaps of their own (sse.Message).
+// page (sse.Part), or, without a part, out-of-band swaps of their own
+// (sse.Message).
 type message struct {
 	part   string
 	markup string
-	lines  []string
 }
 
 // stream is what the page of one stream shows: the messages of its state,
@@ -447,28 +430,24 @@ func (s *Server) newStream(q url.Values) (stream, error) {
 func writeMessages(w http.ResponseWriter, rc *http.ResponseController,
 	msgs []message) {
 	for _, m := range msgs {
-		switch {
-		case m.part != "":
+		if m.part != "" {
 			sse.Part(w, rc, m.part, m.markup)
-		case m.lines != nil:
-			sse.Lines(w, rc, m.lines)
-		default:
+		} else {
 			sse.Message(w, rc, m.markup)
 		}
 	}
 }
 
 // runStream is the stream of the page of the run id: the parts of the run
-// (runParts) and its log.
+// (runParts).
 type runStream struct {
 	s     *Server
 	id    string
 	run   history.Run       // the run as the page shows it
 	shown map[string]string // the markup of the parts the page shows
-	logAt int64             // the end of the log the page shows
 }
 
-// start returns the parts and the log of the run; an unknown run is
+// start returns the parts of the run; an unknown run is
 // history.ErrNotFound.
 func (st *runStream) start(ctx context.Context) ([]message, error) {
 	run, err := st.s.store.Run(ctx, st.id)
@@ -476,25 +455,20 @@ func (st *runStream) start(ctx context.Context) ([]message, error) {
 		return nil, err
 	}
 	st.shown = map[string]string{}
-	msgs := st.parts(run)
-	log, err := st.logStart()
-	return append(msgs, log...), err
+	return st.parts(run), nil
 }
 
-// update returns the parts of the run that changed when b writes it, and
-// the new lines of its log.
+// update returns the parts of the run that changed when b writes it.
 func (st *runStream) update(ctx context.Context,
 	b batch) ([]message, error) {
-	var msgs []message
-	if b.hasRun(st.id) {
-		run, err := st.s.store.Run(ctx, st.id)
-		if err != nil {
-			return nil, err
-		}
-		msgs = st.parts(run)
+	if !b.hasRun(st.id) {
+		return nil, nil
 	}
-	log, err := st.logNext()
-	return append(msgs, log...), err
+	run, err := st.s.store.Run(ctx, st.id)
+	if err != nil {
+		return nil, err
+	}
+	return st.parts(run), nil
 }
 
 // parts returns the parts of the run that differ from those the page
@@ -510,121 +484,6 @@ func (st *runStream) parts(run history.Run) []message {
 		msgs = append(msgs, message{part: p.name, markup: p.markup})
 	}
 	return msgs
-}
-
-// logStart returns the log of the run so far: the part emptied, then the
-// complete lines of its last logMax bytes, after a line that says where
-// the rest is when there is more.
-func (st *runStream) logStart() ([]message, error) {
-	msgs := []message{{part: partLog}}
-	st.logAt = 0
-	f := st.s.openLog(st.id)
-	if f == nil {
-		return msgs, nil
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	from := max(fi.Size()-logMax, 0)
-	buf, err := readAt(f, from, fi.Size()-from)
-	if err != nil {
-		return nil, err
-	}
-	var lines []string
-	if from > 0 {
-		// The first line is cut: the lines start after it.
-		cut := bytes.IndexByte(buf, '\n') + 1
-		buf, from = buf[cut:], from+int64(cut)
-		lines = append(lines, fmt.Sprintf("[%d bytes of the log before "+
-			"these lines: %s/%s]", from, ui.RunPath(st.id), history.LogFile))
-	}
-	end := bytes.LastIndexByte(buf, '\n') + 1
-	st.logAt = from + int64(end)
-	if end > 0 { // no line yet: the log is empty, or holds part of one
-		lines = append(lines, logLines(buf[:end])...)
-	}
-	if len(lines) > 0 {
-		msgs = append(msgs, message{lines: lines})
-	}
-	return msgs, nil
-}
-
-// logNext returns the complete lines of the log written since the page
-// got its end, at most logMax bytes of them; a line longer than that comes
-// cut. A log that became shorter was written anew: the page gets it from
-// the start again.
-func (st *runStream) logNext() ([]message, error) {
-	f := st.s.openLog(st.id)
-	if f == nil {
-		return nil, nil
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	switch size := fi.Size(); {
-	case size < st.logAt:
-		return st.logStart()
-	case size == st.logAt:
-		return nil, nil
-	}
-	buf, err := readAt(f, st.logAt, min(fi.Size()-st.logAt, logMax))
-	if err != nil {
-		return nil, err
-	}
-	end := bytes.LastIndexByte(buf, '\n') + 1
-	if end == 0 && len(buf) == logMax {
-		end = len(buf)
-	}
-	if end == 0 {
-		return nil, nil
-	}
-	st.logAt += int64(end)
-	return []message{{lines: logLines(buf[:end])}}, nil
-}
-
-// openLog opens the log of the run id; nil when it has none, or none that
-// can be opened inside the files of the run.
-func (s *Server) openLog(id string) *os.File {
-	root, err := s.store.OpenRunDir(id)
-	if err != nil {
-		return nil
-	}
-	defer root.Close()
-	f, err := root.Open(history.LogFile)
-	if err != nil {
-		return nil
-	}
-	return f
-}
-
-// readAt reads n bytes of f from the byte at.
-func readAt(f *os.File, at, n int64) ([]byte, error) {
-	buf := make([]byte, n)
-	k, err := f.ReadAt(buf, at)
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	return buf[:k], err
-}
-
-// logLines returns the lines of text, complete lines of a log, as a
-// terminal shows them: each from its last carriage return on, in valid
-// UTF-8.
-func logLines(text []byte) []string {
-	s := strings.TrimSuffix(string(text), "\n")
-	var lines []string
-	for line := range strings.SplitSeq(s, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if i := strings.LastIndexByte(line, '\r'); i >= 0 {
-			line = line[i+1:]
-		}
-		lines = append(lines, strings.ToValidUTF8(line, "\uFFFD"))
-	}
-	return lines
 }
 
 // runsStream is the stream of the runs page: the runs of its filter.

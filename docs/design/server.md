@@ -1,7 +1,20 @@
 # stend as a server: design
 
-Status: agreed design; phases 0, 1 and 2 are implemented, the rest is not. Date: 2026-12-15, last
-change 2026-12-19.
+> **Status, 2026-12-27.** The design of a platform, written on 2026-12-15 and last changed on
+> 2026-12-19. stend does not become one: it tests a service, and [ROADMAP.md](../../ROADMAP.md) says
+> what is planned now. Below, "phase" and "server" are those of the old plan.
+>
+> - **Built and in the code:** `.stend/` and its manifest, sources on this machine, stands and the
+>   compose driver, the history in `~/.stend/`, `stend server` as a viewer of it, the proxy to the UI
+>   of a stand, the security of the local mode. `parallel: N` runs over plain copies of the stand,
+>   without leases.
+> - **Built and removed after v0.7:** the queue, the agent and the holds of stands: `stend server
+>   --agent`, `stend rerun`, `stend cancel`, `stend env hold`.
+> - **Still planned:** the gRPC bridge. Kubernetes too, but as an environment the tests run in, not as
+>   a driver that deploys.
+> - **No longer planned:** the warm pool, reruns of failed suites, the console, test history and
+>   coverage trend (the rest of phase 3), and phases 5 and 6 whole: separate agents, Postgres, S3,
+>   authentication, GitLab and GitHub, `stend submit`, the k8s driver, BuildKit, the helm chart.
 
 ## Goal
 

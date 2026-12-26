@@ -25,31 +25,3 @@ func TestMessages(t *testing.T) {
 		t.Errorf("stream =\n%q\nwant\n%q", got, want)
 	}
 }
-
-// TestLines: lines go in one message, each escaped in a line of its own,
-// as Line writes one.
-func TestLines(t *testing.T) {
-	rec := httptest.NewRecorder()
-	rc := Start(rec)
-
-	Lines(rec, rc, []string{"up <app>", "", "a & b"})
-
-	want := "data: <div>up &lt;app&gt;</div>\ndata: <div></div>\n" +
-		"data: <div>a &amp; b</div>\n\n"
-	if got := rec.Body.String(); got != want {
-		t.Errorf("stream =\n%q\nwant\n%q", got, want)
-	}
-}
-
-// TestLinesHTML: the markup of lines is what a page gets of a message of
-// Lines: its data lines joined.
-func TestLinesHTML(t *testing.T) {
-	got := LinesHTML([]string{"up <app>", "", "a & b"})
-	want := "<div>up &lt;app&gt;</div>\n<div></div>\n<div>a &amp; b</div>"
-	if got != want {
-		t.Errorf("LinesHTML = %q, want %q", got, want)
-	}
-	if got := LinesHTML(nil); got != "" {
-		t.Errorf("LinesHTML(nil) = %q, want none", got)
-	}
-}

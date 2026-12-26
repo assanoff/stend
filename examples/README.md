@@ -9,7 +9,6 @@ directory of an example.
 | [basic](basic/) | a stand and its suites: resets, a mock of an external API, SQL checks, the UI | `stend test` |
 | [ci](ci/) | the same project in CI: exit code, `junit.xml`, copies of the stand, GitHub and GitLab files | `stend test ../basic --report --parallel 2` |
 | [faults](faults/) | an external API that is cut or slow, a database that goes away | `stend test` |
-| [load](load/) | a light load check: one hurl file repeated 500 times by 8 clients | `stend up`, then `stend exec` |
 | [running-env](running-env/) | an environment stend did not start, a Kubernetes namespace included; a smoke test after a deploy | `stend suite --url`, `--only`, `--vars` |
 | [mocks-only](mocks-only/) | the mock server alone, for a frontend or mobile client | `stend serve` |
 

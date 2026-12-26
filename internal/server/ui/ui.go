@@ -96,9 +96,6 @@ type RunView struct {
 	InputsHTML  string
 	FilesHTML   string
 	ResultsHTML string
-	// LogHTML is the markup of the lines of its log so far, which the
-	// events add to.
-	LogHTML string
 	// Error says why the run is not shown.
 	Error string
 }

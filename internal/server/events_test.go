@@ -609,8 +609,8 @@ func newEventsServer(t *testing.T, drv environ.Driver,
 	return s, p
 }
 
-// TestEvents_Run: the stream of a run page starts with its status, its
-// results and its log, then follows the run and the new lines of its log.
+// TestEvents_Run: the stream of a run page starts with every part of the
+// run, then sends the parts that change, and only those.
 func TestEvents_Run(t *testing.T) {
 	s, orders := newEventsServer(t, &fakeDriver{}, "/src/orders")
 	ctx := t.Context()
@@ -620,20 +620,12 @@ func TestEvents_Run(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := filepath.Join(s.store.RunDir(r.ID), history.LogFile)
-	writeFile(t, log, "up <app>\r\nstarted\nhalf a li")
 
 	e := openEvents(t, s, "?run="+r.ID)
 	e.want("status", part(partStatus), `run-status">running<`)
 	e.want("inputs", part(partInputs), "/src/orders")
-	e.want("files", part(partFiles), "/log.txt")
+	e.want("files", part(partFiles), "No files yet")
 	e.want("results", part(partResults), "no results yet")
-	if m := e.next(); m != part(partLog)+"</div>" {
-		t.Errorf("the log emptied: %q", m)
-	}
-	if m := e.next(); m != "<div>up &lt;app&gt;</div>\n<div>started</div>" {
-		t.Errorf("the log so far: %q", m)
-	}
 
 	_, err = s.store.AddResult(ctx, r.ID, history.Result{
 		File: "tests/01.orders/02.create.hurl", Variant: "locale=de",
@@ -648,42 +640,16 @@ func TestEvents_Run(t *testing.T) {
 		`<span class="run-file">02.create.hurl</span>`,
 		`[locale=de]`, `1/2 asserts`, `title="orders/create[locale=de]"`)
 
-	f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = fmt.Fprint(f, "ne\n10%\r100%\n")
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m := e.next(); m != "<div>half a line</div>\n<div>100%</div>" {
-		t.Errorf("new lines: %q", m)
-	}
-
+	writeFile(t, filepath.Join(s.store.RunDir(r.ID), history.ReportDir,
+		history.IndexFile), "<p>report</p>")
 	if _, err := s.store.FinishRun(ctx, r.ID, history.Failed,
 		"1 file failed"); err != nil {
 		t.Fatal(err)
 	}
 	e.want("status at the end", part(partStatus), `run-status">failed<`,
 		", took ", `<p class="run-error">1 file failed</p>`)
-	// The results did not change at the end: the log comes next.
-	f, err = os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = fmt.Fprint(f, "suite exited with status 1\n")
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m := e.next(); m != "<div>suite exited with status 1</div>" {
-		t.Errorf("a line after the end: %q", m)
-	}
+	// The inputs did not change since the start: the files come next.
+	e.want("files at the end", part(partFiles), "/report/")
 }
 
 // TestEvents_Refused: a stream of nothing known is refused before it
@@ -940,93 +906,4 @@ func TestEvents_PageGoes(t *testing.T) {
 	cancel()
 	waitFor(t, "the poller to stop", func() bool { return !polling(s.hub) })
 	waitPollerEnd(t, s.hub)
-}
-
-// TestRunStream_Log: the log at the start of a stream is its end, after a
-// line that says where the rest is; a line comes once it is complete, one
-// longer than a message comes cut, and a log written anew comes from its
-// start again.
-func TestRunStream_Log(t *testing.T) {
-	s := newServer(t, Config{Driver: &fakeDriver{}})
-	id := "AAAAAAAAAAAAAAAA"
-	st := &runStream{s: s, id: id}
-	msgs, err := st.logStart()
-	if err != nil || len(msgs) != 1 || msgs[0].part != partLog ||
-		msgs[0].markup != "" {
-		t.Fatalf("no log: %+v, %v", msgs, err)
-	}
-	if msgs, err := st.logNext(); err != nil || msgs != nil {
-		t.Fatalf("no log yet: %+v, %v", msgs, err)
-	}
-
-	log := filepath.Join(s.store.RunDir(id), history.LogFile)
-	for _, text := range []string{"", "half a line"} {
-		writeFile(t, log, text)
-		msgs, err := st.logStart()
-		if err != nil || len(msgs) != 1 || msgs[0].part != partLog {
-			t.Errorf("a log of %q: %+v, %v; want no line", text, msgs, err)
-		}
-	}
-	line := strings.Repeat("x", 99) + "\n" // 100 bytes
-	writeFile(t, log, strings.Repeat(line, logMax/100+10))
-	msgs, err = st.logStart()
-	if err != nil || len(msgs) != 2 {
-		t.Fatalf("a long log: %d messages, %v", len(msgs), err)
-	}
-	lines := msgs[1].lines
-	size := int64(len(line) * (logMax/100 + 10))
-	head := fmt.Sprintf("[%d bytes of the log before these lines: "+
-		"/runs/%s/log.txt]", size-int64(len(line)*(len(lines)-1)), id)
-	if lines[0] != head || lines[1] != line[:99] ||
-		lines[len(lines)-1] != line[:99] || st.logAt != size {
-		t.Errorf("a long log: %q ... %q, at %d of %d", lines[0], lines[1],
-			st.logAt, size)
-	}
-
-	appendTo := func(text string) {
-		t.Helper()
-		f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		if _, err := f.WriteString(text); err != nil {
-			t.Fatal(err)
-		}
-	}
-	appendTo("no end")
-	if msgs, err := st.logNext(); err != nil || msgs != nil {
-		t.Errorf("a line without its end: %+v, %v", msgs, err)
-	}
-	appendTo(" yet\n")
-	if msgs, err := st.logNext(); err != nil || len(msgs) != 1 ||
-		strings.Join(msgs[0].lines, "|") != "no end yet" {
-		t.Errorf("the line once complete: %+v, %v", msgs, err)
-	}
-	appendTo(strings.Repeat("y", logMax+5))
-	msgs, err = st.logNext()
-	if err != nil || len(msgs) != 1 || len(msgs[0].lines) != 1 ||
-		len(msgs[0].lines[0]) != logMax {
-		t.Errorf("a line longer than a message: %d messages, %v", len(msgs),
-			err)
-	}
-
-	writeFile(t, log, "anew\n")
-	if _, err := st.logStart(); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, log, "a\n")
-	if msgs, err := st.logNext(); err != nil || len(msgs) != 2 ||
-		msgs[0].part != partLog || strings.Join(msgs[1].lines, "|") != "a" {
-		t.Errorf("a log written anew: %+v, %v", msgs, err)
-	}
-}
-
-// TestLogLines: lines as a terminal shows them.
-func TestLogLines(t *testing.T) {
-	got := logLines([]byte("a\r\n\nload 10%\rload 100%\nbad \xff\n"))
-	want := []string{"a", "", "load 100%", "bad \uFFFD"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("logLines = %q, want %q", got, want)
-	}
 }

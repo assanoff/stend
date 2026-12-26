@@ -18,7 +18,6 @@ import (
 
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/server/ui"
-	"github.com/assanoff/stend/internal/ui/sse"
 )
 
 // statuses are the states a run is filtered by, in the order of its life.
@@ -211,9 +210,9 @@ func runsEvents(project, status, limit string) string {
 	return "/events?" + q.Encode()
 }
 
-// runPage answers the page of the run {id}: the parts and the log its live
-// events start with, which they keep up to date; a run the history does
-// not know is a page that says so (404). The runs whose process went away
+// runPage answers the page of the run {id}: the parts its live events
+// start with, which they keep up to date; a run the history does not know
+// is a page that says so (404). The runs whose process went away
 // are marked interrupted first, as on the runs page.
 func (s *Server) runPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -245,7 +244,6 @@ func runPageView(r history.Run, msgs []message) ui.RunView {
 		Project: r.Project,
 		Events:  "/events?" + url.Values{"run": {r.ID}}.Encode(),
 	}
-	var lines []string
 	for _, m := range msgs {
 		switch m.part {
 		case partStatus:
@@ -256,11 +254,8 @@ func runPageView(r history.Run, msgs []message) ui.RunView {
 			v.FilesHTML = m.markup
 		case partResults:
 			v.ResultsHTML = m.markup
-		case "":
-			lines = append(lines, m.lines...)
 		}
 	}
-	v.LogHTML = sse.LinesHTML(lines)
 	return v
 }
 

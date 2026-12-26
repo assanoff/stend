@@ -548,19 +548,16 @@ func newRunBed(t *testing.T) *runBed {
 }
 
 // wantRunPage checks that the page of the run id is the run page whose
-// parts and log are what its live events start with, and returns the page
-// and the markup of its parts, by name; log tells whether the run has
-// lines of log.
-func wantRunPage(t *testing.T, s *Server, id string,
-	log bool) (string, map[string]string) {
+// parts are what its live events start with, and returns the page and the
+// markup of its parts, by name.
+func wantRunPage(t *testing.T, s *Server,
+	id string) (string, map[string]string) {
 	t.Helper()
 	body := page(t, s, "/runs/"+id, 200).body
 	wantHas(t, body, "<title>Run "+id+" - stend</title>",
 		`<a href="/runs" class="nav-link active" hx-boost="true">Runs</a>`,
 		`<section class="run-page" hx-sse:connect="/events?run=`+id+
-			`" hx-config="sse.reconnectMaxDelay:5s" `+
-			`hx-target="find [data-sse-log]" `+
-			`hx-swap="beforeend scroll:bottom settle:0">`)
+			`" hx-config="sse.reconnectMaxDelay:5s">`)
 	e := openEvents(t, s, "?run="+id)
 	parts := map[string]string{}
 	for _, name := range []string{partStatus, partInputs, partFiles,
@@ -577,29 +574,18 @@ func wantRunPage(t *testing.T, s *Server, id string,
 		}
 		parts[name] = markup
 	}
-	if m := e.next(); m != part(partLog)+"</div>" {
-		t.Errorf("the log emptied: %q", m)
-	}
-	if log {
-		parts[partLog] = e.next()
-	}
-	if !strings.Contains(body, "data-sse-log>"+parts[partLog]+"</div>") {
-		t.Errorf("the page shows no log as the stream sends it:\n%s\n"+
-			"page:\n%s", parts[partLog], body)
-	}
 	return body, parts
 }
 
 // TestRunPage: the page of each kind of run shows its status, its
-// inputs, its files, its results as a tree and its log, in the markup its
-// live events start with; the runs the queue and the agent of v0.7 left are
-// shown too.
+// inputs, its files and its results as a tree, in the markup its live
+// events start with; the runs the queue and the agent of v0.7 left are
+// shown too, a log among the files.
 func TestRunPage(t *testing.T) {
 	b := newRunBed(t)
 	tests := []struct {
 		name     string
 		run      history.Run
-		log      bool
 		has, not map[string][]string // by part; "" for the page
 	}{
 		{name: "running in a terminal", run: b.running,
@@ -613,8 +599,6 @@ func TestRunPage(t *testing.T) {
 					"<dd>unknown: not in git</dd>"},
 				partFiles: {"No files yet: the report and the coverage " +
 					"report are kept when the run ends."},
-				"": {"No log is kept for this run: stend suite prints its " +
-					"output in its terminal."},
 			},
 			not: map[string][]string{partInputs: {"Rerun of"}, partFiles: {"<a "}}},
 		{name: "passed", run: b.passed,
@@ -630,7 +614,7 @@ func TestRunPage(t *testing.T) {
 					`<a href="/runs/` + b.passed.ID + `/coverage/">`},
 			},
 			not: map[string][]string{partFiles: {"log.txt", "No ", "earlier runs"}}},
-		{name: "failed, of the agent of v0.7", run: b.failed, log: true,
+		{name: "failed, of the agent of v0.7", run: b.failed,
 			has: map[string][]string{
 				partStatus: {`run-status">failed<`},
 				partInputs: {"<dd>the button Rerun of stend server v0.7</dd>",
@@ -638,17 +622,15 @@ func TestRunPage(t *testing.T) {
 						b.passed.ID + `">`,
 					"unknown: not in git"},
 				partFiles: {`<a href="/runs/` + b.failed.ID + `/log.txt">`},
-				partLog: {"<div>[AGENT] stend up</div>\n" +
-					"<div>&lt;up&gt; done</div>"},
 			},
-			not: map[string][]string{partFiles: {"report/", "coverage/"}}},
+			not: map[string][]string{"": {"stend up"},
+				partFiles: {"report/", "coverage/"}}},
 		{name: "canceled in the queue", run: b.canceled,
 			has: map[string][]string{
 				partStatus: {`run-status">canceled<`},
 				partInputs: {"<dd>stend rerun of stend v0.7</dd>"},
 				partFiles: {"No report, coverage report or log is kept " +
 					"for this run."},
-				"": {"No log is kept for this run: "},
 			},
 			not: map[string][]string{partStatus: {"run-counts"}}},
 		{name: "left in the queue", run: b.unstarted,
@@ -675,7 +657,7 @@ func TestRunPage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			body, shown := wantRunPage(t, b.s, tt.run.ID, tt.log)
+			body, shown := wantRunPage(t, b.s, tt.run.ID)
 			check := func(name string, parts []string, has bool) {
 				t.Helper()
 				in := body

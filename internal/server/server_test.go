@@ -181,7 +181,7 @@ func TestServer_Routes(t *testing.T) {
 }
 
 // TestNew_Address: only a loopback address is listened on; any other is
-// refused, naming phase 5, before the history is opened.
+// refused, saying why, before the history is opened.
 func TestNew_Address(t *testing.T) {
 	refused := []string{"0.0.0.0:7070", ":7070", "192.168.1.5:7070",
 		"[::]:7070", "example.com:7070", "localhost.example.com:7070",
@@ -192,7 +192,7 @@ func TestNew_Address(t *testing.T) {
 			Logger: quiet})
 		if err == nil || !strings.Contains(err.Error(),
 			"not a loopback address") ||
-			!strings.Contains(err.Error(), "phase 5") {
+			!strings.Contains(err.Error(), "has no authentication") {
 			t.Errorf("New(%s): %v, want it refused", addr, err)
 		}
 		if _, err := os.Stat(home); !os.IsNotExist(err) {

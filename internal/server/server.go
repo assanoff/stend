@@ -152,8 +152,8 @@ func checkAddr(addr string) error {
 		return nil
 	}
 	return fmt.Errorf("listen on %s: not a loopback address: stend server "+
-		"has no authentication until phase 5, so it listens only on "+
-		"127.0.0.1, [::1] or localhost", addr)
+		"has no authentication, so it listens only on 127.0.0.1, [::1] or "+
+		"localhost", addr)
 }
 
 // Validate checks cfg without listening or opening the history: an address
@@ -183,7 +183,7 @@ func listen(addr string) (net.Listener, error) {
 	if a, ok := ln.Addr().(*net.TCPAddr); !ok || !a.IP.IsLoopback() {
 		return nil, errors.Join(fmt.Errorf("listen on %s: it resolves to "+
 			"%s, not a loopback address: stend server has no "+
-			"authentication until phase 5", addr, ln.Addr()), ln.Close())
+			"authentication", addr, ln.Addr()), ln.Close())
 	}
 	return ln, nil
 }
