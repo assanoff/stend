@@ -1,0 +1,43 @@
+# An environment that stend did not start: any other way to run the service
+# would do. stend is in it as one more container, the mock server of the prices
+# API and the way to its database.
+name: example-running-env
+
+services:
+  app:
+    extends: { file: ../app/compose.yml, service: app }
+    ports: !override ["127.0.0.1:${APP_PORT:-18080}:8080"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://localhost:8080/health"]
+      interval: 1s
+      retries: 30
+
+  postgres:
+    extends: { file: ../app/compose.yml, service: postgres }
+
+  stend:
+    image: ${STEND_IMAGE:-ghcr.io/assanoff/stend:latest}
+    ports: ["127.0.0.1:18081:8081"]
+    environment:
+      STEND_INITIAL_MOCKS: mocks/mocks.yml
+    volumes:
+      - ./mocks:/opt/stend/mocks
+    configs:
+      - { source: querier, target: /opt/stend/postgres.env }
+    networks:
+      default: { aliases: [prices] }
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://localhost:8081/api/health"]
+      interval: 1s
+      retries: 30
+    depends_on:
+      postgres: { condition: service_healthy }
+
+configs:
+  querier:
+    content: |
+      DB_HOST=postgres
+      DB_PORT=5432
+      DB_USER=shop
+      DB_PASS=shop
+      DB_NAME=shop

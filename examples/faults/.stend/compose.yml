@@ -1,0 +1,16 @@
+# toxiproxy between the application and what it depends on. Paths are relative
+# to the directory of the project, examples/faults.
+services:
+  app:
+    environment:
+      DATABASE_URL: postgres://shop:shop@toxiproxy:5433/shop
+      PRICES_URL: http://toxiproxy:8091
+    depends_on:
+      toxiproxy: { condition: service_started }
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: [-host=0.0.0.0, -config=/config/toxiproxy.json]
+    volumes:
+      - ./.stend/toxiproxy.json:/config/toxiproxy.json:ro
+    ports: ["8474"]  # its API: stend ps shows the address

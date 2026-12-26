@@ -1,0 +1,23 @@
+# Copy into .gitlab-ci.yml of a repository with .stend/stend.yaml in its root.
+#
+# The runner has the shell executor, Docker with compose 2.24 or later, and Go.
+# With docker:dind it does not work: stend reaches the stand at 127.0.0.1, and
+# there the ports of the stand are in another container.
+e2e:
+  tags: [shell]
+  variables:
+    STEND_HISTORY: "0"  # the history would go with the job
+  script:
+    - go install github.com/assanoff/stend/cmd/stend@latest
+    - export PATH="$PATH:$(go env GOPATH)/bin"
+    # A failed file fails the job.
+    - stend test --report --parallel 2
+  after_script:
+    - export PATH="$PATH:$(go env GOPATH)/bin"
+    - stend logs -n 200
+    - stend down -v
+  artifacts:
+    when: always
+    paths: [.stend/state/report]
+    reports:
+      junit: .stend/state/report/junit.xml

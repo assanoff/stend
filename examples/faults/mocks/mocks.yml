@@ -1,0 +1,11 @@
+# The prices API, which the application asks for the price of every order.
+# The application reaches it through toxiproxy.
+- request:
+    method: GET
+    path: /prices/tea
+  response:
+    status: 200
+    headers: { Content-Type: application/json }
+    body: '{"price": 450}'
+
+- request:

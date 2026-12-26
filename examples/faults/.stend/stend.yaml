@@ -1,0 +1,23 @@
+# The stand of this example: stend test starts it and runs tests/ in it.
+version: 1  # of the format of this file, not of stend
+project: example-faults
+source: ../app  # the sources of the application
+compose:
+  # The second file puts toxiproxy between the application and the others.
+  files: [../app/compose.yml, .stend/compose.yml]
+app:
+  service: app
+  port: 8080
+  health: /health
+stend:
+  image: ${STEND_IMAGE:-}  # empty: the image of the release of stend you run
+  aliases: [prices]  # the mock server answers as http://prices:8080
+  postgres:  # directly, not through toxiproxy: SQL works in an outage
+    DB_HOST: postgres
+    DB_USER: shop
+    DB_PASS: shop
+    DB_NAME: shop
+vars:  # of the hurl files; hurl runs inside the stand
+  host: app:8080
+  stend_host: localhost:8081
+  toxiproxy_host: toxiproxy:8474

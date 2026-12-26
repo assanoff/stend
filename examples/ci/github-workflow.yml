@@ -1,0 +1,33 @@
+# Copy to .github/workflows/e2e.yml of a repository with .stend/stend.yaml in
+# its root.
+name: e2e
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest  # has Docker with compose
+    env:
+      STEND_HISTORY: "0"  # the history would go with the job
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - run: go install github.com/assanoff/stend/cmd/stend@latest
+      # A failed file fails the step, and so the job.
+      - run: stend test --report --parallel 2
+      - if: failure()
+        run: stend logs -n 200
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: .stend/state/report
+          include-hidden-files: true  # .stend is hidden

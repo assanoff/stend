@@ -1,0 +1,50 @@
+# The API a client is built against while its backend is not ready. Newer mocks
+# win, so a general one stands above the special ones.
+
+- request:
+    method: GET
+    path: /products
+  dynamic_response:
+    engine: go_template_json
+    script: |
+      {
+        "status": 200,
+        "headers": {"Content-Type": "application/json", "Access-Control-Allow-Origin": "*"},
+        "body": [
+          {{- range $i, $n := until (atoi (default "3" (.Request.QueryParams.Get "limit"))) }}
+          {{- if $i }},{{ end }}
+          {"id": {{ seq }}, "name": "{{ fakeWord }}", "price": {{ fakeNumber 100 9900 }}}
+          {{- end }}
+        ]
+      }
+
+# Any order is accepted, after a delay in which the client shows its spinner.
+- request:
+    method: POST
+    path: /orders
+  response:
+    status: 201
+    headers: { Content-Type: application/json, Access-Control-Allow-Origin: "*" }
+    body: '{"id": 42, "status": "new"}'
+    delay: { min: 300ms, max: 900ms }
+
+# An error a real backend rarely gives on demand: the product 13 is sold out.
+- request:
+    method: POST
+    path: /orders
+    body:
+      product_id: "13"
+  response:
+    status: 409
+    headers: { Content-Type: application/json, Access-Control-Allow-Origin: "*" }
+    body: '{"error": "sold out"}'
+
+# The preflight requests of a browser, for a page of another origin.
+- request:
+    method: OPTIONS
+  response:
+    status: 204
+    headers:
+      Access-Control-Allow-Origin: "*"
+      Access-Control-Allow-Methods: GET, POST, OPTIONS
+      Access-Control-Allow-Headers: Content-Type

@@ -72,8 +72,10 @@ service calls the mock engine at `http://stend:8080`, or at a name of `stend.ali
 suite stend resets the database with the steps of `reset.remigrate`; a `suite.conf` next to the
 test with `before = truncate:orders` or `before = none` needs none.
 
-The example project is [skit-x](https://github.com/assanoff/skit-x): its stand is in `.stend/`,
-its tests in `e2e/`.
+[examples/](examples/) holds small projects that run as they are: a stand and its suites, CI,
+faults, a light load check, an environment that already runs, and the mock server alone. A complete
+project is [skit-x](https://github.com/assanoff/skit-x): its stand is in `.stend/`, its tests in
+`e2e/`.
 
 ## History and the server
 

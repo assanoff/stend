@@ -1,0 +1,17 @@
+# The prices API, which the application asks for the price of every order.
+# Newer mocks win: a test can add one of its own on top of these.
+- request:
+    method: GET
+    path: /prices/tea
+  response:
+    status: 200
+    headers: { Content-Type: application/json }
+    body: '{"price": 450}'
+
+- request:
+    method: GET
+    path: /prices/unicorn
+  response:
+    status: 404
+    headers: { Content-Type: application/json }
+    body: '{"error": "no such product"}'
