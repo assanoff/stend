@@ -38,6 +38,10 @@ const (
 	// that kills it later, waits.
 	reportTimeout  = 2 * time.Minute
 	stoppedTimeout = 5 * time.Second
+	// reportAttempts is how many times that copy is tried, reportPause
+	// apart: on a loaded machine its stream may end too early.
+	reportAttempts = 3
+	reportPause    = 100 * time.Millisecond
 )
 
 // testedStand is what the loop of stend suite and stend run does to the
@@ -54,7 +58,8 @@ type testedStand interface {
 	// hurl runs, its variables and the report directory.
 	options(opts hurl.Options) hurl.Options
 	// saveReport puts the report of the files that ran into the report
-	// directory, also when ctx has ended.
+	// directory, also when ctx has ended. It warns of every attempt that
+	// failed; the error is that of the last one.
 	saveReport(ctx context.Context) error
 }
 
@@ -346,15 +351,33 @@ func (s *manifestStand) options(opts hurl.Options) hurl.Options {
 }
 
 // saveReport copies the report out of the sidecar, once for all files: hurl
-// left one there for each.
+// left one there for each. A copy that fails is tried again, reportAttempts
+// in all, unless ctx has ended or the time for the copy is over.
 func (s *manifestStand) saveReport(ctx context.Context) error {
 	timeout := reportTimeout
 	if ctx.Err() != nil {
 		timeout = stoppedTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	copyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	return s.hurl.CopyReport(ctx, s.report)
+	for attempt := 1; ; attempt++ {
+		err := s.hurl.CopyReport(copyCtx, s.report)
+		if err == nil {
+			return nil
+		}
+		fmt.Fprintf(s.stderr, "[WARN] report: %v (attempt %d of %d)\n", err,
+			attempt, reportAttempts)
+		if attempt == reportAttempts || ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-copyCtx.Done():
+			return err
+		case <-time.After(reportPause):
+		}
+	}
 }
 
 // close removes what the runs left in the sidecar.

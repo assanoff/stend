@@ -18,10 +18,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
+	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
 )
@@ -1711,26 +1714,36 @@ func TestRemigrates(t *testing.T) {
 
 // TestSuite_ReportOnce: hurl costs one exec for a file, whatever the number
 // of files, and the report is copied out of the sidecar once, at the end of the
-// run, also when a reset stops it; a report that cannot be copied fails the
-// run.
+// run, also when a reset stops it. A copy that fails is tried again; when
+// every attempt fails, a run that ran all its files still prints its totals and
+// is recorded by its files, and only then fails.
 func TestSuite_ReportOnce(t *testing.T) {
+	const noCopy = "copy the report out of the sidecar: tar: exit status 1: "
 	tests := []struct {
 		name, conf string
-		tarCode    int
-		files      int // that ran
-		err, warn  string
+		bad        bool // the last file fails
+		tarFails   int  // the first copies of the report that fail
+		files      int  // that ran
+		err        string
+		status     history.Status
 	}{
-		{name: "all files", conf: "before = none\n", files: 8,
-			err: "1 file(s) failed"},
+		{name: "all files", conf: "before = none\n", bad: true, files: 8,
+			err: "1 file(s) failed", status: history.Failed},
+		{name: "second copy", conf: "before = none\n", tarFails: 1, files: 8,
+			status: history.Passed},
 		{name: "failed reset", conf: "before = none\nbetween = remigrate\n",
-			files: 1, err: `reset between="remigrate" (01.s): `},
-		{name: "report not copied", conf: "before = none\n", tarCode: 1,
-			files: 8, err: "copy the report out of the sidecar: tar: exit " +
-				"status 1"},
-		{name: "failed reset, report not copied", tarCode: 1, files: 1,
-			conf: "before = none\nbetween = remigrate\n",
-			err:  `reset between="remigrate" (01.s): `,
-			warn: "[WARN] report: copy the report out of the sidecar: "},
+			files: 1, err: `reset between="remigrate" (01.s): `,
+			status: history.Aborted},
+		{name: "report not copied", conf: "before = none\n",
+			tarFails: reportAttempts, files: 8, err: noCopy,
+			status: history.Passed},
+		{name: "failed file, report not copied", conf: "before = none\n",
+			bad: true, tarFails: reportAttempts, files: 8,
+			err: "1 file(s) failed", status: history.Failed},
+		{name: "failed reset, report not copied", tarFails: reportAttempts,
+			files: 1, conf: "before = none\nbetween = remigrate\n",
+			err:    `reset between="remigrate" (01.s): `,
+			status: history.Aborted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1741,7 +1754,7 @@ func TestSuite_ReportOnce(t *testing.T) {
 			var want []string
 			for i := range 8 {
 				name := fmt.Sprintf("01.s/%02d.a.hurl", i+1)
-				if i == 7 {
+				if i == 7 && tt.bad {
 					name = "01.s/08.bad.hurl"
 				}
 				tree[name] = ""
@@ -1751,6 +1764,7 @@ func TestSuite_ReportOnce(t *testing.T) {
 			}
 			writeTests(t, root, tree)
 			tb := manifestBed(t, root, ev, srv)
+			home := bedHome(t, tb)
 			var reports fakeReports
 			hurls, tars, others := 0, 0, 0
 			tb.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
@@ -1760,8 +1774,8 @@ func TestSuite_ReportOnce(t *testing.T) {
 					return reports.run(cmd)
 				case cmd[0] == "tar":
 					tars++
-					if tt.tarCode != 0 {
-						return tt.tarCode
+					if tars <= tt.tarFails {
+						return 1
 					}
 					return reports.tar(cmd, s.Stdout)
 				case slices.Contains(cmd, "-e"): // remigrate
@@ -1771,28 +1785,135 @@ func TestSuite_ReportOnce(t *testing.T) {
 				return 0
 			}
 			tb.open(t, "")
+			writeProject(t, tb.tg.report, map[string]string{
+				"index.html": "old"})
 
 			c := &suiteCommand{Report: true}
 			err := c.run(t.Context(), tb.tg)
 
-			if err == nil || !strings.HasPrefix(err.Error(), tt.err) {
+			if (err == nil) != (tt.err == "") ||
+				err != nil && !strings.HasPrefix(err.Error(), tt.err) {
 				t.Fatalf("err = %v, want %q", err, tt.err)
 			}
-			if !strings.Contains(tb.err.String(), tt.warn) ||
-				tt.warn == "" && strings.Contains(tb.err.String(), "[WARN]") {
-				t.Errorf("stderr:\n%s\nwant %q", tb.err, tt.warn)
+			if got := strings.Count(tb.err.String(),
+				"[WARN] report: "+noCopy); got != tt.tarFails ||
+				strings.Count(tb.err.String(), "[WARN]") != got {
+				t.Errorf("stderr:\n%s\nwant %d warnings of the report",
+					tb.err, tt.tarFails)
 			}
-			if hurls != tt.files || tars != 1 || others != 1 {
+			copied := tt.tarFails < reportAttempts
+			wantOut := ""
+			if tt.status != history.Aborted {
+				if copied {
+					wantOut = "[REPORT] HTML report: file://" + tb.tg.report +
+						"/index.html\n"
+				}
+				failed := 0
+				if tt.bad {
+					failed = 1
+				}
+				wantOut += fmt.Sprintf("SUITE: passed=%d failed=%d "+
+					"(files=8)\n", 8-failed, failed)
+			}
+			if got := tb.out.String(); got != wantOut {
+				t.Errorf("stdout:\n%s\nwant:\n%s", got, wantOut)
+			}
+			r := onlyRun(t, home)
+			if r.Status != tt.status || !copied &&
+				tt.status != history.Aborted && r.Error != noCopy {
+				t.Errorf("run %s (%q), want %s", r.Status, r.Error, tt.status)
+			}
+			if kept := hurl.FileExists(filepath.Join(home, "runs", r.ID,
+				"report", "index.html")); kept != copied {
+				t.Errorf("the history has a report: %t, want %t", kept, copied)
+			}
+			wantTars := min(tt.tarFails+1, reportAttempts)
+			if hurls != tt.files || tars != wantTars || others != 1 {
 				t.Errorf("%d runs of hurl, %d copies of the report and %d "+
-					"other commands for %d files; want one run a file, one "+
-					"copy and the cleanup", hurls, tars, others, tt.files)
+					"other commands for %d files; want one run a file, %d "+
+					"copies and the cleanup", hurls, tars, others, tt.files,
+					wantTars)
 			}
-			if tt.tarCode != 0 {
+			if !copied {
 				return
 			}
 			if got := reported(t, tb.tg.report); !slices.Equal(got, want) {
 				t.Errorf("report of %q, want %q", got, want)
 			}
+		})
+	}
+}
+
+// TestSaveReport_Attempts: a failed copy of the report is tried again after a
+// pause, reportAttempts times in all; a run that is stopped, before the copy
+// or during it, does not try again.
+func TestSaveReport_Attempts(t *testing.T) {
+	tests := []struct {
+		name  string
+		fails int // the first attempts that fail
+		// stop is the attempt during which the run is stopped, 0 before
+		// the first and -1 never.
+		stop, tars int
+		pauses     int
+		ok         bool
+	}{
+		{name: "first", stop: -1, tars: 1, ok: true},
+		{name: "last", fails: reportAttempts - 1, stop: -1,
+			tars: reportAttempts, pauses: reportAttempts - 1, ok: true},
+		{name: "none", fails: reportAttempts, stop: -1, tars: reportAttempts,
+			pauses: reportAttempts - 1},
+		{name: "stopped before", fails: 1, stop: 0, tars: 1},
+		{name: "stopped during", fails: 1, stop: 1, tars: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := newEvents(t)
+			tb := manifestBed(t, t.TempDir(), ev,
+				newSidecar(t, ev, http.StatusOK))
+			tb.open(t, "")
+			ms, err := tb.tg.openStand(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var reports fakeReports
+				tars := 0
+				tb.d.exec = func(_ string, cmd []string,
+					s environ.Stdio) int {
+					if cmd[0] != "tar" {
+						return reports.run(cmd)
+					}
+					if tars++; tars == tt.stop {
+						cancel()
+					}
+					if tars <= tt.fails {
+						return 1
+					}
+					return reports.tar(cmd, s.Stdout)
+				}
+				_, _, err := ms.hurl.Run(ctx, hurl.RemoteRun{Report: true,
+					Args: []string{"tests/01.s/01.a.hurl"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.stop == 0 {
+					cancel()
+				}
+				start := time.Now()
+
+				err = ms.saveReport(ctx)
+
+				if (err == nil) != tt.ok || tars != tt.tars {
+					t.Errorf("saveReport = %v after %d copies, want %d and "+
+						"ok %t", err, tars, tt.tars, tt.ok)
+				}
+				want := time.Duration(tt.pauses) * reportPause
+				if got := time.Since(start); got != want {
+					t.Errorf("it took %v, want %v", got, want)
+				}
+			})
 		})
 	}
 }

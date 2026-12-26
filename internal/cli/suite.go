@@ -148,7 +148,10 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 		fmt.Fprintf(t.stderr, "[INFO] Stand: %s, stend at %s\n", t.env.ID(), ms.base)
 		st, base = ms, ms.base
 	}
-	err = c.loop(ctx, t, st, base, col, rec)
+	ran, err := c.loop(ctx, t, st, base, col, rec)
+	if ran.reportErr != nil {
+		report = "" // what is there is of an earlier run
+	}
 	switch {
 	case ms == nil || ctx.Err() != nil:
 	case c.skipCover:
@@ -163,9 +166,10 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 }
 
 // loop runs the suites of col on the stand st, whose stend is at base; rec
-// records them.
+// records them. The totals are of the files that ran, also with an error.
 func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
-	base string, col *hurl.Collection, rec *recorder) error {
+	base string, col *hurl.Collection,
+	rec *recorder) (suiteTotals, error) {
 	// The stend page shows the run live (best effort: a stend that is down or old
 	// only gets a warning), under the id of the run in the history. A run that
 	// returns early, on an error, ends aborted.
@@ -176,16 +180,15 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
 	finished := false
 	defer func() { rep.end(!finished) }()
 
-	passed, failed, err := c.runSuites(ctx, t, st, rep,
-		suiteQueue(col.Suites))
+	ran, err := c.runSuites(ctx, t, st, rep, suiteQueue(col.Suites))
 	if err != nil {
-		return err
+		return ran, err
 	}
 	finished = true
-	if c.Report {
+	if c.Report && ran.reportErr == nil {
 		printReportLink(t.stdout, t.report)
 	}
-	return printTotals(t.stdout, passed, failed)
+	return ran, printTotals(t.stdout, ran)
 }
 
 // fileRuns returns the files of suites and the number of their runs: files ×
@@ -210,22 +213,23 @@ func suiteQueue(suites []hurl.Suite) <-chan hurl.Suite {
 	return queue
 }
 
+// suiteTotals are the results of the suites that ran on one stand, or on all
+// copies of a parallel run.
+type suiteTotals struct {
+	passed, failed int // file runs
+	// reportErr tells why the report of the run could not be saved.
+	reportErr error
+}
+
 // runSuites runs the suites it takes from queue on the stand st, each whole
-// and in order, until the queue is empty; rep reports them. It returns how
-// many file runs passed and failed; the error is for a run that stopped, or
-// whose report could not be saved.
+// and in order, until the queue is empty; rep reports them. The error is for
+// a run that stopped; a report that could not be saved is in the totals.
 func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 	st testedStand, rep *reporter,
-	queue <-chan hurl.Suite) (passed, failed int, err error) {
+	queue <-chan hurl.Suite) (ran suiteTotals, err error) {
 	if c.Report {
 		// also after an error or a Ctrl-C: the report has the files that ran
-		defer func() {
-			if errSave := st.saveReport(ctx); err == nil {
-				err = errSave
-			} else if errSave != nil {
-				_, _ = fmt.Fprintf(t.stderr, "[WARN] report: %v\n", errSave)
-			}
-		}()
+		defer func() { ran.reportErr = st.saveReport(ctx) }()
 	}
 	opts := hurl.Options{Mode: hurl.ModeTest}
 	if c.Verbose {
@@ -262,9 +266,9 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 			}
 			rep.done(f, variant, outcome)
 			if outcome.OK {
-				passed++
+				ran.passed++
 			} else {
-				failed++
+				ran.failed++
 			}
 		}
 		return nil
@@ -274,7 +278,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 		variants, dropped := hurl.ExpandMatrix(s.Matrix)
 		if len(variants) == 0 {
 			if err := runFiles(s, "", nil); err != nil {
-				return passed, failed, err
+				return ran, err
 			}
 			continue
 		}
@@ -302,31 +306,35 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 			}
 			if len(appEnv) > 0 {
 				if err := st.appEnv(ctx, appEnv); err != nil {
-					return passed, failed, fmt.Errorf("app-env-set %v (%s): %w", appEnv, s.Name, err)
+					return ran, fmt.Errorf("app-env-set %v (%s): %w", appEnv, s.Name, err)
 				}
 				usedAppEnv = true
 			}
 			if err := runFiles(s, v.Label, hurlExtra); err != nil {
-				return passed, failed, err
+				return ran, err
 			}
 		}
 		if usedAppEnv {
 			if err := st.appEnv(ctx, nil); err != nil {
-				return passed, failed, fmt.Errorf("app-env-reset (%s): %w", s.Name, err)
+				return ran, fmt.Errorf("app-env-reset (%s): %w", s.Name, err)
 			}
 		}
 	}
 
-	return passed, failed, nil
+	return ran, nil
 }
 
 // printTotals prints the last line of a run that ran all its files to w;
-// failed files are its error.
-func printTotals(w io.Writer, passed, failed int) error {
-	fmt.Fprintf(w, "SUITE: passed=%d failed=%d (files=%d)\n", passed, failed,
-		passed+failed)
-	if failed > 0 {
-		return filesFailed(failed)
+// failed files are its error, and so is a report that could not be saved.
+func printTotals(w io.Writer, ran suiteTotals) error {
+	fmt.Fprintf(w, "SUITE: passed=%d failed=%d (files=%d)\n", ran.passed,
+		ran.failed, ran.passed+ran.failed)
+	switch {
+	case ran.reportErr != nil:
+		return &reportError{failed: filesFailed(ran.failed),
+			err: ran.reportErr}
+	case ran.failed > 0:
+		return filesFailed(ran.failed)
 	}
 	return nil
 }
@@ -337,6 +345,29 @@ type filesFailed int
 
 func (n filesFailed) Error() string {
 	return fmt.Sprintf("%d file(s) failed", int(n))
+}
+
+// reportError is the error of a run that ran all its files but could not
+// save its report. Failed files matter more: with some it reads as
+// filesFailed, and is one too.
+type reportError struct {
+	failed filesFailed // 0: every file passed
+	err    error
+}
+
+func (e *reportError) Error() string {
+	if e.failed > 0 {
+		return e.failed.Error()
+	}
+	return e.err.Error()
+}
+
+// Unwrap returns the failed files, if any, and the error of the report.
+func (e *reportError) Unwrap() []error {
+	if e.failed > 0 {
+		return []error{e.failed, e.err}
+	}
+	return []error{e.err}
 }
 
 // printReportLink prints a file:// link to the HTML report in dir to w.

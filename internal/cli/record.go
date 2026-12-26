@@ -382,10 +382,11 @@ func (r *recorder) lastComplete(ctx context.Context) (history.Run, bool,
 }
 
 // finish ends the run after the suites ended with err: passed for nil,
-// failed for filesFailed, aborted with the error for any other. Before, it
-// copies the report directory report ("": none) when a file of the run
-// wrote to it, and the coverage report coverReport ("": none), into the
-// run's directory. It closes the history.
+// failed for filesFailed, either of them with the error of the report for
+// reportError, aborted with the error for any other. Before, it copies the
+// report directory report ("": none) when a file of the run wrote to it, and
+// the coverage report coverReport ("": none), into the run's directory. It
+// closes the history.
 //
 // The end is written even when an error turned the recorder off: a copy
 // that failed, or a write of a result or of the heartbeat. A run left
@@ -413,12 +414,18 @@ func (r *recorder) finish(err error, report, coverReport string) {
 }
 
 // runStatus returns the final state of a run whose suites ended with err,
-// and the error to record.
+// and the error to record. A report that could not be saved does not change
+// how the files went: the run passed or failed, with that error.
 func runStatus(err error) (history.Status, string) {
 	var failed filesFailed
+	report, noReport := errors.AsType[*reportError](err)
 	switch {
 	case err == nil:
 		return history.Passed, ""
+	case noReport && report.failed > 0:
+		return history.Failed, report.err.Error()
+	case noReport:
+		return history.Passed, report.err.Error()
 	case errors.As(err, &failed):
 		return history.Failed, ""
 	}

@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
@@ -69,6 +68,8 @@ type standCopy struct {
 	out, err  *lineWriter // of t
 	// ms is the stand once its suites could start.
 	ms *manifestStand
+	// ran are the totals of the suites the copy ran.
+	ran suiteTotals
 }
 
 // parallel runs suites on n copies of the stand: that of t and n-1 beside it.
@@ -191,7 +192,6 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 	rec.start(total)
 	queue := suiteQueue(longestFirst(ctx, s.stderr, t.root, suites, rec))
 	suite := &suiteCommand{suiteOpts: c.suiteOpts}
-	var passed, failed atomic.Int64
 	err = eachCopy(ctx, copies, func(ctx context.Context,
 		sc *standCopy) error {
 		ms, err := sc.t.openStand(ctx)
@@ -205,10 +205,8 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 		// which files the copy will run is not known: none is shown queued
 		rep := newReporter(ms.base, sc.t.root, rec, sc.t.stderr)
 		rep.start(nil, total)
-		ok, bad, err := suite.runSuites(ctx, sc.t, ms, rep, queue)
+		sc.ran, err = suite.runSuites(ctx, sc.t, ms, rep, queue)
 		rep.end(err != nil)
-		passed.Add(int64(ok))
-		failed.Add(int64(bad))
 		return err
 	})
 	if c.Report {
@@ -226,7 +224,22 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 	if report != "" {
 		printReportLink(s.stdout, report)
 	}
-	return report, printTotals(s.stdout, int(passed.Load()), int(failed.Load()))
+	return report, printTotals(s.stdout, sumTotals(copies))
+}
+
+// sumTotals returns the totals of all copies, with the first report that
+// could not be copied and the stand it is of.
+func sumTotals(copies []*standCopy) suiteTotals {
+	var sum suiteTotals
+	for _, sc := range copies {
+		sum.passed += sc.ran.passed
+		sum.failed += sc.ran.failed
+		if sum.reportErr == nil && sc.ran.reportErr != nil {
+			sum.reportErr = fmt.Errorf("%s: %w", sc.t.env.ID(),
+				sc.ran.reportErr)
+		}
+	}
+	return sum
 }
 
 // mergeReports puts one report of the reports of copies in place of the

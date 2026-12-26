@@ -819,8 +819,13 @@
 // but it is in none of the three.
 //
 // In a stand the report comes to this machine at the end of the run, also after
-// an error or a Ctrl-C, with the files that ran. Without a manifest every
-// run adds to the report that is there: remove report/ to start a new one.
+// an error or a Ctrl-C, with the files that ran. A copy that fails is tried
+// again, three times in all, each a [WARN]. When a run that ran all its files
+// still has no report, it prints its SUITE line and no link to a report, and
+// exits non-zero; the history keeps it passed or failed, as its files went, with
+// the error of the report. A parallel run then leaves the report of the other
+// copies, with its link. Without a manifest every run adds to the report that is
+// there: remove report/ to start a new one.
 //
 // # Coverage
 //

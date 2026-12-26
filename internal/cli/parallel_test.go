@@ -3,6 +3,7 @@ package cli
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -874,6 +875,82 @@ func TestParallel_Report_Aborted(t *testing.T) {
 		want) {
 		t.Errorf("run %+v with a report of %q, want it aborted, of %q", run,
 			got, want)
+	}
+}
+
+// TestParallel_Report_NotCopied: the reports of copies that cannot be copied
+// stop no copy: every file runs, the totals are printed and the run is
+// recorded by its files, with the reports that were copied; the error names
+// the stand.
+func TestParallel_Report_NotCopied(t *testing.T) {
+	const noCopy = ": copy the report out of the sidecar: tar: exit status 1"
+	tests := []struct {
+		name string
+		none bool // no report is copied, else only that of one stand is not
+	}{
+		{name: "one"},
+		{name: "none", none: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tc, _ := newReportCase(t, 2, noReset("01.s", "02.s", "03.s"))
+			var (
+				reports fakeReports
+				mu      sync.Mutex
+				broken  string // the directory of the reports not copied
+			)
+			together(tc.d, 2)
+			wait := tc.d.exec
+			tc.d.exec = func(service string, cmd []string,
+				s environ.Stdio) int {
+				if cmd[0] == "tar" {
+					mu.Lock()
+					broken = cmp.Or(broken, cmd[5])
+					fail := tt.none || broken == cmd[5]
+					mu.Unlock()
+					if fail {
+						return 1
+					}
+					return reports.tar(cmd, s.Stdout)
+				}
+				wait(service, cmd, s)
+				if isHurl(cmd) {
+					return reports.run(cmd)
+				}
+				return 0
+			}
+			c := parallelTest(2)
+			c.Report = true
+			out, errOut, err := tc.run(t, c)
+			if err == nil || !strings.HasPrefix(err.Error(), firstID) ||
+				!strings.Contains(err.Error(), noCopy) {
+				t.Fatalf("err = %v, want the stand and %q\n%s", err, noCopy,
+					errOut)
+			}
+			if !strings.Contains(out, "SUITE: passed=6 failed=0 (files=6)\n") ||
+				strings.Contains(out, "[REPORT] HTML report:") == tt.none {
+				t.Errorf("stdout:\n%s", out)
+			}
+			run := onlyRun(t, tc.tb.s.Home)
+			if run.Status != history.Passed || run.Passed != 6 ||
+				run.Error != err.Error() {
+				t.Errorf("run %+v, want it passed with the error %q", run, err)
+			}
+			kept := filepath.Join(tc.tb.s.Home, "runs", run.ID, "report")
+			if tt.none {
+				if hurl.FileExists(filepath.Join(kept, "report.json")) {
+					t.Error("the history has a report, want none")
+				}
+				return
+			}
+			got := reported(t, filepath.Join(tc.root, ".stend", "state",
+				"report"))
+			if len(got) == 0 || len(got) >= 6 ||
+				!slices.Equal(reported(t, kept), got) {
+				t.Errorf("report of %q, want the files of one stand, also in "+
+					"the history", got)
+			}
+		})
 	}
 }
 

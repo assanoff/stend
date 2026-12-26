@@ -833,7 +833,7 @@ Hides the project from `GET /api/projects`; its runs stay, and its next run brin
 | `total`, `passed`, `failed` | file runs: files times matrix variants |
 | `pid` | the process that executes it: `stend suite`, or the server of the agent; omitted while queued |
 | `cancel_requested` | a cancel was asked: the agent stops the run, and it ends `canceled` |
-| `error` | why it ended `aborted`, `canceled` or `interrupted`; omitted when empty |
+| `error` | why it ended `aborted`, `canceled` or `interrupted`, or why a run that `passed` or `failed` has no whole report; omitted when empty |
 | `started_at`, `finished_at` | omitted until it starts, and until it ends |
 | `updated_at` | its latest write |
 
