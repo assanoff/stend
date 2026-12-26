@@ -13,7 +13,7 @@ a local machine or in CI, never on an untrusted network.
 | Port | Listener | Serves |
 |---|---|---|
 | `8081` (`STEND_PORT`) | API server | `/api/*`, the UI and embedded assets under `/assets/` |
-| `8080` (fixed) | mock engine | every request, matched against the mocks of the current session (section 5.5) |
+| `8080` (fixed) | mock engine | every HTTP request and gRPC call, matched against the mocks of the current session (sections 5.5 and 5.10) |
 
 - Module routes are mounted under `/api/<module>` on the API port. A disabled module has no
   routes (404). See [sidecar.md](sidecar.md#modules) for when each module is enabled.
@@ -258,7 +258,7 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 | Method and path | Query | Body | Response |
 |---|---|---|---|
 | `GET /mocks` (only under `/api`) | `session`, `id` | - | mocks of the session (or the one with `id`) |
-| `POST /mocks` | `reset=true`, `session=<name>` | Mock or list of Mocks | all mocks of the current session |
+| `POST /mocks` | `reset=true`, `session=<name>` | list of Mocks | all mocks of the current session |
 | `PUT /mocks/{id}` | `session` | Mock | the updated mock; **404** unknown id |
 | `DELETE /mocks/{id}` | `session` | - | **204** |
 | `POST /mocks/lock` | - | list of mock ids | the affected mocks |
@@ -278,7 +278,9 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 Details:
 
 - `POST /mocks`: `reset=true` resets first (as `POST /reset`); `session=<name>` first starts a new
-  session with that name. Each mock gets an id in `state.id`.
+  session with that name. Each mock gets an id in `state.id`. Send a list, also for one mock: a
+  single JSON object is read as a short form with only the method (default `GET`), path, status,
+  body and times, and the rest of it is dropped.
 - `GET /history` filters: `path` is a regular expression on the request path, `method` an exact
   method, `status` an exact response status, `only_failed=true` keeps responses with status 400
   and above. `limit` keeps the first N matching entries in arrival order: 200 by default, values
@@ -330,15 +332,15 @@ A mock is a request matcher plus exactly one of `response`, `dynamic_response` o
     locked: true
 ```
 
-The same mock in JSON:
+The same mock in JSON, in the list that `POST /mocks` takes:
 
 ```json
-{
+[{
   "request": {"method": "POST", "path": "/v1/payments"},
   "response": {"status": 201, "headers": {"Content-Type": ["application/json"]},
                "body": "{\"payment_id\": \"pay-1\"}", "delay": 50000000},
   "context": {"times": 1}
-}
+}]
 ```
 
 In JSON, durations (`delay`, `delay.min`, `delay.max`) are integers in nanoseconds; YAML accepts Go
@@ -379,6 +381,7 @@ Status codes of the engine itself:
 | 666 | only exhausted mocks matched | `{"message": "Matching mock found but was exceeded", "request": {...}, "nearest": [...]}` |
 | 601 | dynamic response failed | `{"message": "Error during template engine execution: ...", "request": {...}}` |
 | 602 | proxy request failed | `{"message": "Error during request redirection: ...", "request": {...}}` |
+| 603 | a gRPC call has no answer (5.10); only in the history | `{"message": "Error during gRPC answering: ...", "request": {...}}` |
 | 600 | internal error | `{"message": "...", "request": {...}}` |
 
 Every request is recorded in the session history, matched or not.
@@ -505,7 +508,63 @@ proxy:
   delay: 100ms
 ```
 
-The upstream response (status, headers, body) is returned as is.
+The upstream response (status, headers, body) is returned as is. A gRPC call cannot be passed on.
+
+### 5.10 gRPC calls
+
+The mock engine answers unary gRPC calls on port `8080`, over HTTP/2 without TLS (h2c); a call may
+be compressed with gzip. The types of the messages come from the descriptor sets beside the
+`STEND_INITIAL_MOCKS` file, every `*.binpb` there, or in `mocks/` of the working directory without
+that file. They are read at every call. The standard error details (`google.rpc.*`), the well-known
+types and `grpc.health.v1.Health` need no set. [sidecar.md](sidecar.md#grpc-upstreams) shows how to
+make one.
+
+A call is matched, and recorded, as a request:
+
+| Field | Holds |
+|---|---|
+| `method`, `path` | `POST`, `/<package>.<Service>/<Method>` |
+| `headers` | the metadata, in canonical form (`X-Request-Id`); `-bin` values in base64; `Host` is the name the client calls |
+| `body` | the message as JSON: names in lowerCamelCase, default values written, `int64` as a string. An unset `optional` field is left out and matches `ShouldBeEmpty`. The types are as in [section 9](#9-grpc-apigrpc) |
+
+A mock answers it with the same fields as an HTTP request:
+
+| Field of `response` | Meaning |
+|---|---|
+| `body` | the answer message as JSON; none is the empty message; an unknown field is an error. With an error status: the list of its details, each with its `@type` |
+| `headers` | the metadata; the value of a `-bin` name is base64; `Content-Type` is ignored |
+| `headers`: `grpc-status` | the name of the code, `NOT_FOUND`, or its number; none is `OK` |
+| `headers`: `grpc-message` | the message of the status |
+| `delay` | as for HTTP; when the deadline of the client is shorter, it gets `DEADLINE_EXCEEDED` |
+| `status` | leave it out: any value but 200 is an error |
+
+`dynamic_response` returns the same fields. A rule with conditions on metadata and nested fields:
+
+```yaml
+- request:
+    path: /prices.v1.Prices/Get
+    headers: { Authorization: Bearer secret }
+    body:
+      sku: gold-tea
+      deliverTo.city: Almaty
+      lines[0].quantity: { matcher: ShouldMatch, value: "^[1-9]$" }
+  response:
+    headers: { x-request-id: r-42 }
+    body: '{"priceCents": "99000", "validUntil": "2026-12-31T00:00:00Z"}'
+    delay: 50ms
+```
+
+A call that a mock answered has `response.status` 200 in the history, also when `grpc-status` is an
+error: assert on `response.headers['Grpc-Status'][0]`; `only_failed` does not find it. When the mock
+itself has no answer, the client gets a code of gRPC with a message that starts with `stend:`, and
+the history a status above 600, so `sessions/verify` reports it:
+
+| When | The client gets | History |
+|---|---|---|
+| no mock matched, or its `times` are used up | `UNIMPLEMENTED` | 666 |
+| the dynamic response failed | `INTERNAL` | 601 |
+| unknown service or method, a streaming method, a `body` that is not the message, a wrong `grpc-status`, an HTTP status, a proxy | `INTERNAL` | 603 |
+| a request over 4 MiB | `RESOURCE_EXHAUSTED`, without `stend:` | 603 |
 
 ## 6. Consumer: `/api/consumer`
 

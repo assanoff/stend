@@ -5,8 +5,8 @@
 //	orders-api           serve the API on :8080, gRPC health on :9090
 //	orders-api migrate   drop the orders and create the table again
 //
-// DATABASE_URL names the database, PAYMENTS_URL the payments service;
-// GET /feature answers FEATURE.
+// DATABASE_URL names the database, PAYMENTS_URL the payments service and
+// PAYMENTS_ADDR its gRPC API; GET /feature answers FEATURE.
 package main
 
 import (
@@ -27,9 +27,14 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const schema = `CREATE TABLE IF NOT EXISTS orders (
@@ -72,13 +77,20 @@ func run() error {
 		return err
 	}
 
-	a := &api{db: db, payments: os.Getenv("PAYMENTS_URL"),
+	conn, err := grpc.NewClient(os.Getenv("PAYMENTS_ADDR"),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	a := &api{db: db, payments: os.Getenv("PAYMENTS_URL"), conn: conn,
 		client: &http.Client{Timeout: 5 * time.Second}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", a.health)
 	mux.HandleFunc("POST /orders", a.create)
 	mux.HandleFunc("GET /orders", a.list)
 	mux.HandleFunc("GET /orders/{id}", a.get)
+	mux.HandleFunc("GET /payments/{id}", a.payment)
 	mux.HandleFunc("GET /feature", feature)
 	srv := &http.Server{Addr: ":8080", Handler: mux,
 		ReadHeaderTimeout: 5 * time.Second}
@@ -119,6 +131,7 @@ type api struct {
 	db       *sql.DB
 	payments string
 	client   *http.Client
+	conn     *grpc.ClientConn // to payments
 }
 
 // feature answers FEATURE of the environment: a suite with a matrix of it
@@ -201,6 +214,23 @@ func (a *api) charge(ctx context.Context, o order) (string, error) {
 		return "", fmt.Errorf("payments: %w", err)
 	}
 	return p.PaymentID, nil
+}
+
+// payment answers what the gRPC API of payments tells about a payment, 502 with
+// the code when it refuses. The messages are well-known types, so the call needs
+// no generated code. It is compressed, as the calls of some services are.
+func (a *api) payment(w http.ResponseWriter, r *http.Request) {
+	p := &structpb.Struct{}
+	err := a.conn.Invoke(r.Context(), "/payments.v1.Payments/Status",
+		wrapperspb.String(r.PathValue("id")), p,
+		grpc.UseCompressor(gzip.Name))
+	if err != nil {
+		st := status.Convert(err)
+		reply(w, http.StatusBadGateway, map[string]string{
+			"code": st.Code().String(), "error": st.Message()})
+		return
+	}
+	reply(w, http.StatusOK, p.AsMap())
 }
 
 func (a *api) get(w http.ResponseWriter, r *http.Request) {

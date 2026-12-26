@@ -11,7 +11,7 @@ import "github.com/assanoff/stend/internal/ui/apidocs"
 func (p *Plugin) APIDoc() apidocs.Group {
 	return apidocs.Group{
 		Module: "mockserver",
-		Title:  "MockServer — HTTP mocks",
+		Title:  "MockServer — HTTP and gRPC mocks",
 		Routes: []apidocs.Route{
 			{
 				Method:      "GET",
@@ -26,8 +26,8 @@ func (p *Plugin) APIDoc() apidocs.Group {
 				Method:      "POST",
 				Path:        "/api/mockserver/api/mocks",
 				Anchor:      "mock-add",
-				Desc:        "Add mock(s). A mock is a request match + response (or dynamic_response/proxy).",
-				ParamsLabel: "Body — Mock | []Mock",
+				Desc:        "Add mocks, sent as a list. A mock is a request match + response (or dynamic_response/proxy). A gRPC call is POST /package.Service/Method with its message as JSON; the header grpc-status of the response is its status.",
+				ParamsLabel: "Body — []Mock",
 				ParamsHead:  "Field",
 				Params: []apidocs.Param{
 					{Name: "request", Type: "MockRequest", Desc: "method / path / headers / body to match", Required: true},
@@ -35,7 +35,7 @@ func (p *Plugin) APIDoc() apidocs.Group {
 					{Name: "context", Type: "MockContext", Desc: "times (how often it fires) and so on"},
 				},
 				RespType:    "{status, added}",
-				ReqExample:  `curl -X POST http://localhost:8081/api/mockserver/api/mocks -d '{"request":{"method":"GET","path":"/x"},"response":{"status":200,"body":"ok"}}'`,
+				ReqExample:  `curl -X POST http://localhost:8081/api/mockserver/api/mocks -H 'Content-Type: application/json' -d '[{"request":{"method":"GET","path":"/x"},"response":{"status":200,"body":"ok"}}]'`,
 				RespExample: `{ "status": "ok", "added": 1 }`,
 			},
 			{

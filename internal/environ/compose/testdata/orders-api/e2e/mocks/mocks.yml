@@ -1,5 +1,6 @@
 # payments, where orders-api charges a new order. In the stand PAYMENTS_URL
-# leads to the mock engine of stend, which answers with this mock.
+# and PAYMENTS_ADDR lead to the mock engine of stend, which answers with these
+# mocks.
 - request:
     method: POST
     path: /v1/payments
@@ -8,3 +9,15 @@
     headers:
       Content-Type: application/json
     body: '{"payment_id": "pay-1"}'
+
+# The gRPC API of payments, described by payments.binpb. Newer mocks win, so the
+# general one is first.
+- request:
+    path: /payments.v1.Payments/Status
+  response:
+    headers: { grpc-status: NOT_FOUND, grpc-message: no such payment }
+- request:
+    path: /payments.v1.Payments/Status
+    body: '"pay-1"'
+  response:
+    body: '{"status": "settled", "amount": 1200}'

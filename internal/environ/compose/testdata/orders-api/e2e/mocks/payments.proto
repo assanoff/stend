@@ -1,0 +1,14 @@
+// The gRPC API of payments, which orders-api calls. After a change:
+//
+//	protoc --include_imports --descriptor_set_out=payments.binpb payments.proto
+syntax = "proto3";
+
+package payments.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/wrappers.proto";
+
+service Payments {
+  // Status tells the state of the payment with the given id.
+  rpc Status(google.protobuf.StringValue) returns (google.protobuf.Struct);
+}

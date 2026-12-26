@@ -9,16 +9,16 @@ import (
 	"strings"
 
 	"google.golang.org/genproto/googleapis/rpc/code"
-	_ "google.golang.org/genproto/googleapis/rpc/errdetails" // the standard details of a status
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/assanoff/stend/internal/grpctypes"
 )
 
 // connect returns a connection to target, over plaintext HTTP/2, that is ready
@@ -80,12 +80,9 @@ type answer struct {
 	Body     json.RawMessage     `json:"body"`
 }
 
-// answer returns o with its messages as JSON. resolver knows the types of the
+// answer returns o with its messages as JSON. types knows those of the
 // google.protobuf.Any fields in them.
-func (o *outcome) answer(resolver types) (*answer, error) {
-	// default values are written, so that a test can assert on 0 and on []
-	marshal := protojson.MarshalOptions{EmitDefaultValues: true,
-		Resolver: resolver}.Marshal
+func (o *outcome) answer(types grpctypes.Types) (*answer, error) {
 	st := status.Convert(o.err).Proto()
 	a := &answer{
 		Code:     code.Code(st.GetCode()).String(),
@@ -95,7 +92,7 @@ func (o *outcome) answer(resolver types) (*answer, error) {
 		Trailers: values(o.trailer),
 	}
 	for _, d := range st.GetDetails() {
-		data, err := marshal(d)
+		data, err := types.Marshal(d)
 		if err != nil { // a type nobody knows
 			data, err = json.Marshal(map[string]any{"@type": d.GetTypeUrl(),
 				"value": d.GetValue()})
@@ -108,7 +105,7 @@ func (o *outcome) answer(resolver types) (*answer, error) {
 	if o.err != nil {
 		return a, nil
 	}
-	body, err := marshal(o.body)
+	body, err := types.Marshal(o.body)
 	a.Body = body
 	return a, err
 }

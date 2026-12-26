@@ -77,38 +77,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // answer writes the response for a claimed (or missing) stub.
 func (h *handler) answer(ctx context.Context, w http.ResponseWriter,
 	req *mock.Incoming, claim mock.Claim) sent {
-	st := claim.Stub
-	if st == nil {
-		msg := msgNoMatch
-		if len(claim.Exceeded) > 0 {
-			msg = msgExceeded
-		}
-		return refuse(w, StatusNoMatch, failure{Message: msg, Nearest: claim.Exceeded,
-			Request: req})
+	reply, hit, failed := h.reply(req, claim)
+	if failed != nil {
+		return refuse(w, hit, failed)
 	}
-
-	hit := mock.Hit{MockID: st.Meta.ID, MockType: st.Kind()}
-	reply := st.Reply
-	var err error
-	switch hit.MockType {
-	case "dynamic":
-		if reply, err = script.Render(st.Script, req); err != nil {
-			h.store.Release(claim.SessionID, st.Meta.ID)
-			out := refuse(w, StatusScriptFailed, failure{
-				Message: fmt.Sprintf("%s: %v", msgScriptFailed, err), Request: req})
-			out.hit = hit
-			return out
-		}
-	case "proxy":
-		if reply, err = forward(st.Forward, req); err != nil {
-			h.store.Release(claim.SessionID, st.Meta.ID)
-			out := refuse(w, StatusForwardFailed, failure{
-				Message: fmt.Sprintf("%s: %v", msgForwardFailed, err), Request: req})
-			out.hit = hit
-			return out
-		}
-	}
-
 	for name, list := range reply.Headers {
 		for _, item := range list {
 			w.Header().Add(name, item)
@@ -130,23 +102,57 @@ func (h *handler) answer(ctx context.Context, w http.ResponseWriter,
 	return sent{status: status, body: body, hit: hit}
 }
 
-// failure is the JSON body of an engine status.
+// reply returns the answer of the claimed stub, or the failure when there is no
+// stub or it has no answer; the stub then keeps its quota.
+func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (*mock.Reply,
+	mock.Hit, *failure) {
+	st := claim.Stub
+	if st == nil {
+		msg := msgNoMatch
+		if len(claim.Exceeded) > 0 {
+			msg = msgExceeded
+		}
+		return nil, mock.Hit{}, &failure{status: StatusNoMatch, Message: msg,
+			Nearest: claim.Exceeded, Request: req}
+	}
+
+	hit := mock.Hit{MockID: st.Meta.ID, MockType: st.Kind()}
+	reply := st.Reply
+	var err error
+	status, msg := StatusScriptFailed, msgScriptFailed
+	switch hit.MockType {
+	case "dynamic":
+		reply, err = script.Render(st.Script, req)
+	case "proxy":
+		status, msg = StatusForwardFailed, msgForwardFailed
+		reply, err = forward(st.Forward, req)
+	}
+	if err != nil {
+		h.store.Release(claim.SessionID, st.Meta.ID)
+		return nil, hit, &failure{status: status,
+			Message: fmt.Sprintf("%s: %v", msg, err), Request: req}
+	}
+	return reply, hit, nil
+}
+
+// failure is an engine status and its JSON body.
 type failure struct {
+	status  int
 	Message string `json:"message"`
 	// Nearest lists the stubs that matched but used their quota.
 	Nearest []*mock.Stub   `json:"nearest,omitempty"`
 	Request *mock.Incoming `json:"request"`
 }
 
-func refuse(w http.ResponseWriter, status int, f failure) sent {
+func refuse(w http.ResponseWriter, hit mock.Hit, f *failure) sent {
 	body, err := codec.Marshal(f)
 	if err != nil {
 		slog.Error("Failed to encode engine answer", "error", err)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
+	w.WriteHeader(f.status)
 	_, _ = w.Write(body)
-	return sent{status: status, body: body}
+	return sent{status: f.status, body: body, hit: hit}
 }
 
 // pause waits for d or until the client goes away.

@@ -9,7 +9,7 @@ and stend itself, started by docker compose. Tests are [Hurl](https://hurl.dev) 
 | [stands.md](stands.md) | requirements, what is real and what is stubbed, `up`, `down`, `ps`, `logs`, `exec`, named copies |
 | [tests.md](tests.md) | suites, resets, the matrix, variables, waiting for results, parallel runs |
 | [cases.md](cases.md) | test cases shown in the UI, scenarios in YAML compiled to Hurl |
-| [sidecar.md](sidecar.md) | mocks, SQL, broker, websocket, Docker, gRPC; `stend mocks`, `db`, `publish`; the UI; `stend serve` |
+| [sidecar.md](sidecar.md) | HTTP and gRPC mocks, SQL, broker, websocket, Docker, the gRPC bridge; `stend mocks`, `db`, `publish`; the UI; `stend serve` |
 | [reports.md](reports.md) | the HTML report, `junit.xml`, coverage of the service |
 | [history.md](history.md) | the history of runs, `stend runs`, `stend server`, the proxy |
 | [commands.md](commands.md) | every command with its flags, environment variables, exit codes, output for scripts |

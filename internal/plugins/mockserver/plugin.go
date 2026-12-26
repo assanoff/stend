@@ -1,5 +1,6 @@
-// Package mockserver is the HTTP mock server plugin: the admin API and UI
-// under /api/mockserver, and the mock engine on its own port.
+// Package mockserver is the mock server plugin: the admin API and UI under
+// /api/mockserver, and the mock engine on its own port, which answers HTTP
+// requests and gRPC calls.
 package mockserver
 
 import (
@@ -17,6 +18,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/assanoff/stend/internal/core"
+	"github.com/assanoff/stend/internal/grpctypes"
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/mock/archive"
 	"github.com/assanoff/stend/internal/mock/engine"
@@ -59,7 +61,7 @@ func (p *Plugin) UIPath() string      { return "/plugins/mockserver" }
 func (p *Plugin) Icon() string        { return "🎭" }
 
 func (p *Plugin) Description() string {
-	return "HTTP mock server with dynamic mocks and request history"
+	return "HTTP and gRPC mock server with dynamic mocks and request history"
 }
 
 // configInt reads an integer setting (JSON numbers arrive as float64).
@@ -105,9 +107,18 @@ func (p *Plugin) Initialize(config core.PluginConfig) error {
 		sync: p.syncSourceFile}
 	p.loaded = p.loadInitialMocks()
 
+	// Descriptor sets of the gRPC upstreams lie beside the mocks file.
+	types := "mocks"
+	if p.sourceFile != "" {
+		types = filepath.Dir(p.sourceFile)
+	}
+	protocols := &http.Protocols{}
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true) // for gRPC calls
 	p.engine = &http.Server{
 		Addr:              ":" + strconv.Itoa(port),
-		Handler:           engine.New(p.store),
+		Handler:           engine.NewWithCalls(p.store, grpctypes.FromDir(types)),
+		Protocols:         protocols,
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	go func() {

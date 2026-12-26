@@ -4,7 +4,7 @@ stend runs end-to-end tests of an API service. One binary starts a stand by dock
 service, its database and broker, and stend itself beside them) and runs [Hurl](https://hurl.dev)
 files in it. Inside the stand the tests control what surrounds the service:
 
-- a **mock server** for its outbound HTTP calls, with the history of requests;
+- a **mock server** for its outbound HTTP and gRPC calls, with the history of requests;
 - **SQL over HTTP** against its PostgreSQL, to seed, reset and check state;
 - a **RabbitMQ** publisher and consumer, a websocket client, Docker exec and logs;
 - **reports**: HTML, `junit.xml`, coverage of the service, and a history of runs.

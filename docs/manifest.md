@@ -247,7 +247,7 @@ else, write it yourself, as `go build -trimpath ${STEND_COVER_FLAGS} -o bin/orde
 
 | Port | Listens | Use |
 |---|---|---|
-| 8080, fixed | the mock engine | the upstream URLs of the service: `http://<alias>:8080` or `http://<stend.service>:8080` |
+| 8080, fixed | the mock engine | the upstream URLs of the service: `http://<alias>:8080` or `http://<stend.service>:8080`; for a [gRPC upstream](sidecar.md#grpc-upstreams) `<alias>:8080` |
 | 8081, `stend.port` | the API and the UI | tests call `/api/<module>` on it |
 
 A stand publishes only the API port of the sidecar, on a free port of 127.0.0.1.

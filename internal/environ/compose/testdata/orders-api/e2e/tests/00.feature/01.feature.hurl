@@ -28,3 +28,49 @@ HTTP 200
 [Asserts]
 jsonpath "$.code" == "NOT_FOUND"
 jsonpath "$.body" == null
+
+# The application asks the gRPC API of payments, which the mock engine answers.
+# Mocks and history as at the start: another pass was here.
+POST http://{{stend_host}}/api/mockserver/api/reset
+HTTP 200
+
+POST http://{{stend_host}}/api/mockserver/mocks/reload
+HTTP 200
+
+GET http://{{host}}/payments/pay-1
+HTTP 200
+[Asserts]
+jsonpath "$.status" == "settled"
+jsonpath "$.amount" == 1200
+
+GET http://{{host}}/payments/pay-2
+HTTP 502
+[Asserts]
+jsonpath "$.code" == "NotFound"
+jsonpath "$.error" == "no such payment"
+
+# payments is down for one call. Mocks are sent as a list.
+POST http://{{stend_host}}/api/mockserver/api/mocks
+Content-Type: application/json
+[{
+  "request": {"path": "/payments.v1.Payments/Status"},
+  "response": {"headers": {"grpc-status": "UNAVAILABLE"}},
+  "context": {"times": 1}
+}]
+HTTP 200
+
+GET http://{{host}}/payments/pay-1
+HTTP 502
+[Asserts]
+jsonpath "$.code" == "Unavailable"
+
+# What the application asked for: the message is JSON, here a string.
+GET http://{{stend_host}}/api/mockserver/api/history
+[Query]
+path: ^/payments.v1.Payments/Status$
+HTTP 200
+[Asserts]
+jsonpath "$" count == 3
+jsonpath "$[0].request.body" == "\"pay-1\""
+jsonpath "$[1].response.headers['Grpc-Status'][0]" == "NOT_FOUND"
+jsonpath "$[2].response.headers['Grpc-Status'][0]" == "UNAVAILABLE"

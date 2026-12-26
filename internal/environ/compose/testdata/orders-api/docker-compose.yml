@@ -14,8 +14,10 @@ services:
       # The container name of the database: stend keeps it as an alias
       # inside each copy of the stand.
       DATABASE_URL: postgres://orders:orders@orders-postgres:5432/orders?sslmode=disable
-      # payments is a name of the stend sidecar (stend.aliases).
+      # payments is a name of the stend sidecar (stend.aliases). One port
+      # answers both its HTTP and its gRPC API.
       PAYMENTS_URL: http://payments:8080
+      PAYMENTS_ADDR: payments:8080
     ports:
       - "48080:8080"
     depends_on:

@@ -51,9 +51,9 @@ querier and the broker modules use.
 
 ### Mock server
 
-The mock engine listens on port 8080, which is fixed. Point the upstream URLs of the service at
-it: at `http://prices:8080` when `prices` is one of `stend.aliases`, else at
-`http://<stend-host>:8080`. Put the mocks every test needs into `mocks/mocks.yml`:
+The mock engine answers HTTP and [gRPC](#grpc-upstreams) on port 8080, which is fixed. Point the
+upstream URLs of the service at it: at `http://prices:8080` when `prices` is one of `stend.aliases`,
+else at `http://<stend-host>:8080`. Put the mocks every test needs into `mocks/mocks.yml`:
 
 ```yaml
 - request:
@@ -75,6 +75,75 @@ matchers, delays, dynamic responses and the proxy.
 - Mocks edited in the UI or loaded with `stend mocks load` are written back to that file, so it can
   live in git next to the tests. It keeps its owner, and a load that changes no mock leaves it as it
   is. Mocks added through `/api/mockserver/api/*` stay in memory.
+
+#### gRPC upstreams
+
+The mock engine answers gRPC calls too, on the same port, over HTTP/2 without TLS. Give the service
+the address without a scheme: `prices:8080`. A call is matched as the request it is on the wire,
+`POST /<package>.<Service>/<Method>`, with its metadata as headers and its message as JSON.
+
+stend needs the types of the messages: a descriptor set, which holds the `.proto` files compiled,
+with their imports. It reads every `*.binpb` beside the mocks file, in a stand in `mocks/`, one file
+for each upstream. A new set needs no restart. One of these makes it:
+
+```sh
+buf build -o e2e/mocks/prices.binpb
+protoc --include_imports --descriptor_set_out=e2e/mocks/prices.binpb prices.proto
+# without the .proto files: from a server with reflection that serves the service or calls it
+grpcurl -plaintext -protoset-out e2e/mocks/prices.binpb localhost:9090 describe prices.v1.Prices
+```
+
+The rules are in `mocks/mocks.yml`. The body is the answer message as JSON; the status of an error
+is in the headers `grpc-status` and `grpc-message`, and its body is the list of the details:
+
+```yaml
+- request:
+    path: /prices.v1.Prices/Get
+  response:
+    body: '{"priceCents": "45000", "currency": "KZT"}'
+
+# Newer mocks win, so the general one comes first.
+- request:
+    path: /prices.v1.Prices/Get
+    body: { sku: unicorn }
+  response:
+    headers: { grpc-status: NOT_FOUND, grpc-message: no such product }
+    body: |
+      [{"@type": "type.googleapis.com/google.rpc.BadRequest",
+        "fieldViolations": [{"field": "sku", "description": "unknown"}]}]
+```
+
+A test adds a mock and checks what the service sent as with HTTP:
+
+```hurl
+# The prices service is down for one call. Mocks are sent as a list.
+POST http://{{stend_host}}/api/mockserver/api/mocks
+Content-Type: application/json
+[{
+  "request": {"path": "/prices.v1.Prices/Get", "body": {"sku": "tea"}},
+  "response": {"headers": {"grpc-status": "UNAVAILABLE", "grpc-message": "try later"}},
+  "context": {"times": 1}
+}]
+HTTP 200
+
+POST http://{{host}}/orders
+{"sku": "tea", "quantity": 3}
+HTTP 502
+
+GET http://{{stend_host}}/api/mockserver/api/history
+[Query]
+path: ^/prices.v1.Prices/Get$
+HTTP 200
+[Asserts]
+jsonpath "$" count == 1
+jsonpath "$[0].request.body.quantity" == 3
+```
+
+When the mock has no answer (no rule, no types, a body that is not the message) the client gets
+`UNIMPLEMENTED` or `INTERNAL` with a message that starts with `stend:` and says what is wrong. Only
+unary calls are answered. For a client that insists on TLS put a proxy into the compose file, such
+as nginx with `http2 on` and `grpc_pass grpc://stend:8080`. [API.md](API.md#510-grpc-calls) has the
+whole mapping.
 
 ### Querier
 

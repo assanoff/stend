@@ -297,8 +297,12 @@ from server reflection or from a descriptor set. It answers `{code, message, det
 trailers, body}`: HTTP 200 when the call was made, 502 when the service was not reached
 ([API.md](../API.md#9-grpc-apigrpc)). It calls one address, `GRPC_TARGET` of the manifest, and no
 request can change it, so the bridge is not a proxy into the stand. Unary calls only: streaming
-methods are refused. The descriptor layer is the ground of the gRPC mocks in the roadmap. How it was
-decided: [the plan](../plans/20261227-grpc-bridge.md).
+methods are refused. How it was decided: [the plan](../plans/20261227-grpc-bridge.md).
+
+The gRPC upstreams of a service are played by the mock engine, on its one port: a call is turned into
+a JSON request for the rules of the HTTP mocks, and their answer into a message
+([API.md](../API.md#510-grpc-calls), [the plan](../plans/20261227-grpc-mocks.md)). Both sides share
+`internal/grpctypes`, which finds the types in descriptors.
 
 ## UI
 

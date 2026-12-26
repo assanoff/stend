@@ -115,7 +115,8 @@ jsonpath "$" count >= 1
 
 hurl speaks only HTTP, so a test calls a gRPC service through the sidecar, with JSON:
 `POST http://{{stend_host}}/api/grpc/<service>/<method>`. [The gRPC
-bridge](sidecar.md#grpc-bridge) has the config and examples. Unary calls only.
+bridge](sidecar.md#grpc-bridge) has the config and examples. Unary calls only. The gRPC services it
+calls itself are [mocked](sidecar.md#grpc-upstreams) like HTTP ones, by rules in `mocks/mocks.yml`.
 
 ## Variables
 

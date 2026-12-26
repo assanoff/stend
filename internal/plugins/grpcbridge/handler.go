@@ -1,7 +1,6 @@
 package grpcbridge
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -16,8 +15,9 @@ import (
 	"github.com/assanoff/skit/rest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/assanoff/stend/internal/grpctypes"
 )
 
 const (
@@ -80,10 +80,10 @@ func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int,
 	defer func() { _ = conn.Close() }()
 
 	find := p.finder(before, conn)
-	method, files, err := findMethod(find, r.PathValue("service"),
+	method, files, err := grpctypes.FindMethod(find, r.PathValue("service"),
 		r.PathValue("method"))
 	switch {
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, grpctypes.ErrNotFound):
 		return nil, http.StatusNotFound, err
 	case err != nil && p.descriptors != "":
 		return nil, http.StatusInternalServerError, err
@@ -94,15 +94,11 @@ func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int,
 			"method: the bridge makes unary calls", method.Parent().FullName(),
 			method.Name())
 	}
-	known := dynamicpb.NewTypes(files)
+	types := grpctypes.Types{Types: dynamicpb.NewTypes(files), Find: find}
 	in := dynamicpb.NewMessage(method.Input())
-	if len(bytes.TrimSpace(body)) > 0 {
-		err := protojson.UnmarshalOptions{
-			Resolver: types{known, find}}.Unmarshal(body, in)
-		if err != nil {
-			return nil, http.StatusBadRequest, fmt.Errorf(
-				"the body is not a %s: %w", method.Input().FullName(), err)
-		}
+	if err := types.Unmarshal(body, in); err != nil {
+		return nil, http.StatusBadRequest, fmt.Errorf(
+			"the body is not a %s: %w", method.Input().FullName(), err)
 	}
 
 	during, cancel := context.WithTimeout(ctx, timeout)
@@ -112,7 +108,8 @@ func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int,
 	// the time of before may be over
 	after, cancel := context.WithTimeout(ctx, prepareTimeout)
 	defer cancel()
-	a, err := out.answer(types{known, p.finder(after, conn)})
+	types.Find = p.finder(after, conn)
+	a, err := out.answer(types)
 	if err != nil {
 		return nil, http.StatusInternalServerError,
 			fmt.Errorf("write the answer as JSON: %w", err)
@@ -123,11 +120,12 @@ func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int,
 // finder returns the source of the descriptors: the descriptor set when there
 // is one, else the reflection of the server at the other end of conn, asked
 // until ctx ends.
-func (p *Plugin) finder(ctx context.Context, conn *grpc.ClientConn) finder {
+func (p *Plugin) finder(ctx context.Context,
+	conn *grpc.ClientConn) grpctypes.Finder {
 	if p.descriptors != "" {
-		return fromSet(p.descriptors)
+		return grpctypes.FromSet(p.descriptors)
 	}
-	return fromReflection(ctx, conn)
+	return grpctypes.FromReflection(ctx, conn)
 }
 
 // readHeaders returns the deadline and the metadata of the call, which the

@@ -1,0 +1,45 @@
+// The gRPC upstream of the tests. After a change:
+//
+//	cd testdata && protoc --include_imports --descriptor_set_out=prices.binpb \
+//	  prices.proto
+syntax = "proto3";
+
+package prices.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
+
+service Prices {
+  rpc Get(GetRequest) returns (GetReply);
+  rpc Watch(GetRequest) returns (stream GetReply);
+}
+
+message GetRequest {
+  string sku = 1;
+  int32 quantity = 2;
+  int64 customer_id = 3;
+  Address deliver_to = 4;
+  repeated Line lines = 5;
+  optional string coupon = 6;
+  google.protobuf.Any extra = 7;
+}
+
+message Address {
+  string city = 1;
+}
+
+message Line {
+  string sku = 1;
+  int32 quantity = 2;
+}
+
+enum Currency {
+  CURRENCY_UNSPECIFIED = 0;
+  KZT = 1;
+}
+
+message GetReply {
+  int64 price_cents = 1;
+  Currency currency = 2;
+  google.protobuf.Timestamp valid_until = 3;
+}

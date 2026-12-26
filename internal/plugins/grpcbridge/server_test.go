@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/assanoff/stend/internal/golden"
+	"github.com/assanoff/stend/internal/grpctypes"
 )
 
 const (
@@ -46,7 +47,7 @@ type echoServer struct {
 func startEcho(t testing.TB, addr string,
 	register func(*grpc.Server, *protoregistry.Files)) *echoServer {
 	t.Helper()
-	files, err := fromSet(echoSet)("")
+	files, err := grpctypes.FromSet(echoSet)("")
 	if err != nil {
 		t.Fatal(err)
 	}

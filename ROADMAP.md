@@ -28,8 +28,8 @@ up, runs Hurl files in it, lets the tests control what surrounds the service, an
 - **Runs.** `stend test` brings the stand up and runs every suite with its resets, seeds and matrix.
   `--only` runs a part of them, `--vars` takes other variables, `--parallel N` spreads the suites
   over copies of the stand. `stend suite --url` tests an environment stend did not start.
-- **What surrounds the service.** HTTP mocks with the history of requests, SQL over HTTP, a RabbitMQ
-  publisher and consumer, a websocket client, Docker exec, logs, stop and start.
+- **What surrounds the service.** HTTP and gRPC mocks with the history of requests, SQL over HTTP, a
+  RabbitMQ publisher and consumer, a websocket client, Docker exec, logs, stop and start.
 - **gRPC.** Hurl files test a gRPC service too: the sidecar turns JSON into unary calls.
 - **Results.** The exit code, an HTML report, `report.json` and `junit.xml`, one of each for a
   parallel run too, and the coverage of a service built with `go build -cover`.
@@ -46,13 +46,9 @@ up, runs Hurl files in it, lets the tests control what surrounds the service, an
 1. **Kubernetes as an environment** the tests run in, also on this machine with kind. stend deploys
    nothing: the project deploys itself, and the sidecar of stend runs beside the service. A design
    comes first, checked on a real cluster.
-2. **gRPC mocks** for services with gRPC upstreams, in the style of
-   [groxy](https://github.com/semior001/groxy): no `.proto` files, rules that match the method,
-   metadata and body. Unary calls first. Their ground is the descriptor layer of the gRPC bridge,
-   `internal/plugins/grpcbridge/descriptors.go`.
-3. **The first public release**: the final name (`stend` is a working one), a public repository with
+2. **The first public release**: the final name (`stend` is a working one), a public repository with
    a clean history, the image for amd64 and arm64 and `go install` checked from the release.
-4. **[The backlog](docs/backlog/)**, and small items: the `QUERY` method in the metrics and traces
+3. **[The backlog](docs/backlog/)**, and small items: the `QUERY` method in the metrics and traces
    of skit, which label it `_OTHER`; `http.MethodQuery` with Go 1.28; an OpenAPI document next to
    `/api/docs`; `truncate` without `CASCADE`, if a suite needs it.
 
