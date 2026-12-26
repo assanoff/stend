@@ -650,8 +650,8 @@ when there is only one):
 | `GET /api/hurl/tree` | discovered workspace as JSON (services, suites, files) |
 | `GET /api/hurl/nav` | navigation fragment |
 | `GET /api/hurl/file`, `POST /api/hurl/file` | file view; create a file |
-| `GET /api/hurl/run` | run view; `suite=<name>\|all` or `file=<path>`, optional `index=<n>` (one step), `mode=http` (no asserts) |
-| `GET /api/hurl/events` | the run itself as server-sent events (`line`, `summary`, `report`, `done`) |
+| `GET /api/hurl/run` | run view; `suite=<name>\|all` or `file=<path>`, optional `index=<n>` (one step), `mode=http` (no asserts), `reset=none` (on the current data) |
+| `GET /api/hurl/events` | the run itself, with the parameters of the run view, as server-sent events (`line`, `summary`, `report`, `done`). It applies the `none` and `truncate` resets of `suite.conf`, a file the `before` of its suite; with `reset=none`, `index` or `mode=http` none. A suite that needs `remigrate` or a seed does not start without `reset=none`: the events say what it needs and the `stend suite` command that runs it |
 | `POST /api/hurl/save`, `/step`, `/check`, `/format` | save a file or one step; `hurlfmt --check`; `hurlfmt` |
 | `GET /api/hurl/suite`, `POST /api/hurl/suite` | panel of a suite (`suite=<name>`, its files with their live results; `overview=1` adds its overview for the right panel, swapped out of band); create a suite |
 | `GET /api/hurl/vars`, `POST /api/hurl/vars` | read and save `vars.env` |
@@ -956,7 +956,7 @@ comment at the top of `internal/server/events.go`.
 
 | Query | Stream |
 |---|---|
-| `?run=<id>` | the page of a run: the parts `status`, `inputs`, `files` and `results`, then the lines of `log.txt` as they come |
+| `?run=<id>` | the page of a run: the parts `status`, `inputs`, `files` and `results`, then those that change |
 | `?page=runs[&project=&status=&limit=]` | the runs page, with the filter of `GET /api/runs`: the whole list, then the rows that change |
 | `?page=envs` | the environments page: the whole list, then the rows that change; the state of every stand is looked up again every 15 seconds |
 

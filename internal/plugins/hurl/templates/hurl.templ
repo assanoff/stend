@@ -148,6 +148,7 @@ templ serviceSection(s ServiceView) {
 					<button class="btn btn-xs btn-ghost btn-icon" title="Run all suites" aria-label="Run all suites" hx-get={ templ.SafeURL(s.RunAllURL) } hx-target="#hurl-main" hx-swap="innerHTML">
 						@shell.Icon("play", false, "")
 					</button>
+					@currentDataButton("btn-xs btn-ghost", "as is", s.RunAllURL)
 				}
 				<button class="btn btn-xs btn-ghost btn-icon" title="Test config (.env.project)" aria-label="Test config" hx-get={ templ.SafeURL(s.EnvProjectURL) } hx-target="#hurl-main" hx-swap="innerHTML">
 					@shell.Icon("file-text", false, "")
@@ -238,6 +239,7 @@ templ SuitePanel(v SuitePanelView) {
 						@shell.Icon("play", false, "")
 						Run suite
 					</button>
+					@currentDataButton("btn-sm btn-outline", "On the current data", v.RunURL)
 				}
 				<button class="btn btn-sm btn-outline btn-icon sp-overview" title="Suite overview: its case and the cases of its tests" aria-label="Suite overview" hx-get={ templ.SafeURL(v.OverviewURL) } hx-target="#hurl-main" hx-swap="innerHTML" hx-push-url={ v.PageURL }>
 					@shell.Icon("book-open", false, "")
@@ -315,13 +317,22 @@ templ fileRow(f FileView) {
 	</li>
 }
 
+// currentDataButton runs what runURL runs without the resets of suite.conf.
+templ currentDataButton(size, label, runURL string) {
+	<button class={ "btn", size } title="Run on the current data: no resets" hx-get={ templ.SafeURL(runURL + "&reset=none") } hx-target="#hurl-main" hx-swap="innerHTML">
+		{ label }
+	</button>
+}
+
 // RunView is the run fragment: once in the page it loads the hurl event stream
 // with htmx (hx-sse.js takes over the text/event-stream answer). A message is a
 // line of the log, appended to <pre> (scrolled to the bottom); the summary, the
 // report link and the details come out of band into their data-sse-* places
-// (internal/ui/sse). The stream ends with the run and is never reconnected.
+// (internal/ui/sse). The stream ends with the run and is never reconnected. A
+// run that did not start offers another, which replaces the view (data-run).
 templ RunView(title, eventsURL string) {
 	<div
+		data-run
 		hx-get={ eventsURL }
 		hx-trigger="load"
 		hx-target="find [data-sse-log]"
@@ -404,6 +415,7 @@ templ EntryView(v EntryViewData) {
 					@shell.Icon("play", false, "")
 					Run
 				</button>
+				@currentDataButton("btn-sm btn-outline", "On the current data", v.RunURL)
 				if v.EditURL != "" {
 					<button class="btn btn-sm btn-outline" hx-get={ templ.SafeURL(v.EditURL) } hx-target="#hurl-main" hx-swap="innerHTML">
 						@shell.Icon("pencil", false, "")

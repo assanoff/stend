@@ -37,6 +37,19 @@ func captureQuerier(t *testing.T) (base string, last *map[string]any) {
 	return base, &body
 }
 
+// TestQuerierResets: the querier does no reset and the truncates, the rest is
+// for the caller, also a spec that nothing knows.
+func TestQuerierResets(t *testing.T) {
+	for spec, want := range map[string]bool{
+		"": true, "none": true, "truncate:a,b": true, "truncate-restart:a": true,
+		"remigrate": false, "truncate": false, "drop:a": false,
+	} {
+		if got := QuerierResets(spec); got != want {
+			t.Errorf("QuerierResets(%q) = %t, want %t", spec, got, want)
+		}
+	}
+}
+
 func TestResetViaQuerier_NoopStrategies(t *testing.T) {
 	for _, spec := range []string{"", "none"} {
 		handled, err := ResetViaQuerier(context.Background(), "http://127.0.0.1:1", spec)

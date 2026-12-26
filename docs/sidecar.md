@@ -140,6 +140,14 @@ It has the mock server (history, mocks, flow), the querier, the Hurl runner and 
 cases, live runs, reports), the scenario builder and the API reference. All its assets are in the
 binary, so it works offline.
 
+A suite started in the UI gets the `none` and `truncate` [resets](tests.md#resets) of its
+`suite.conf`, as in `stend suite`; one file gets the `before` of its suite. The output of the run
+says which. A suite that needs `remigrate`, the default without `suite.conf`, or a seed does not
+start: the UI cannot apply these, and shows the `stend suite --only` that does.
+
+"On the current data" beside the run buttons ("as is" for all suites) runs without resets, to look
+into the data a test left. A single request of a file always runs so.
+
 The Hurl page shows every run live, started in the UI or by `stend suite`. Its report pages serve
 the latest run only; earlier ones are in the [history](history.md). The UI writes its report to
 `report/` in the container, and `stend suite` to the report of the stand, which the sidecar mounts

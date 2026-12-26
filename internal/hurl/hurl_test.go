@@ -137,6 +137,11 @@ func TestDiscover_DirsWithConfAndIgnore(t *testing.T) {
 	if want := []string{"catalog", "orders-10k"}; foo.Seed != nil || !slices.Equal(bar.Seed, want) {
 		t.Errorf("seeds %q and %q, want none and %q", foo.Seed, bar.Seed, want)
 	}
+
+	// a suite that Discover leaves out still loads by its name
+	if skip := LoadSuite(root, "03.skip"); skip.Name != "03.skip" || len(skip.Files) != 1 || skip.Before != "remigrate" {
+		t.Errorf("03.skip: %+v, want its file and the defaults", skip)
+	}
 }
 
 func TestDiscover_SuiteListOrder(t *testing.T) {

@@ -42,9 +42,10 @@ func TestUIRunGoesLive(t *testing.T) {
 	dir := filepath.Join(root, "tests", "01.s")
 	a, b := filepath.Join(dir, "01.a.hurl"), filepath.Join(dir, "02.b.hurl")
 	files := map[string]string{
-		a:                              "GET {{app}}/\nHTTP 200\n[Asserts]\njsonpath \"$.ok\" == true\n",
-		b:                              "GET {{app}}/\nHTTP 500\n",
-		filepath.Join(dir, "vars.env"): "app=" + app.URL + "\n",
+		a:                                "GET {{app}}/\nHTTP 200\n[Asserts]\njsonpath \"$.ok\" == true\n",
+		b:                                "GET {{app}}/\nHTTP 500\n",
+		filepath.Join(dir, "vars.env"):   "app=" + app.URL + "\n",
+		filepath.Join(dir, "suite.conf"): "before = none\n",
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

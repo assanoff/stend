@@ -1,10 +1,11 @@
 package hurl
 
-// DB reset via the querier, shared by the CLI (`stend suite`) and the UI matrix
-// run. truncate strategies call /api/querier of the running stend directly (the
+// DB reset via the querier, shared by the CLI (`stend suite`) and the runs of
+// the UI. truncate strategies call /api/querier of the running stend directly (the
 // same endpoint as `stend db truncate`), without going through make and curl.
 // remigrate needs external orchestration (stack migrations) and is NOT done
-// here; the caller decides: the CLI calls make, the UI warns (no docker access).
+// here; the caller decides: the CLI runs it, the UI does not start such a run
+// (see QuerierResets).
 
 import (
 	"bytes"
@@ -28,7 +29,7 @@ var resetHTTPClient = &http.Client{Timeout: 30 * time.Second}
 //	"remigrate" / other     → (false, nil) — needs external orchestration (make/docker)
 //
 // handled=false means "the querier can't do this reset"; the caller decides
-// what to do (CLI: runMake; UI: a warning).
+// what to do.
 func ResetViaQuerier(ctx context.Context, base, spec string) (bool, error) {
 	switch {
 	case spec == "" || spec == "none":
@@ -40,6 +41,13 @@ func ResetViaQuerier(ctx context.Context, base, spec string) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+// QuerierResets tells whether ResetViaQuerier does the reset spec.
+func QuerierResets(spec string) bool {
+	return spec == "" || spec == "none" ||
+		strings.HasPrefix(spec, "truncate:") ||
+		strings.HasPrefix(spec, "truncate-restart:")
 }
 
 // truncateQuerier sends POST /api/querier {operation:truncate, tables, restart_identity}.

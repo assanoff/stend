@@ -12,13 +12,14 @@ stend suite --only 02.orders          # run one suite or file, with its resets
 stend run 03.prices/01.request.hurl   # run one file or suite, without resets
 ```
 
-| | `stend test` | `stend suite` | `stend run` |
-|---|---|---|---|
-| builds and starts the stand | yes | no | no |
-| resets of `suite.conf` | yes | yes | no |
-| matrix | yes | yes | yes for a suite, without app env |
-| recorded in the [history](history.md) | yes | yes | no |
-| runs a part | `--only` | `--only` | its argument |
+| | `stend test` | `stend suite` | `stend run` | [the UI](sidecar.md#the-ui) |
+|---|---|---|---|---|
+| builds and starts the stand | yes | no | no | no |
+| resets of `suite.conf` | yes | yes | no | `none` and `truncate`, or on the current data |
+| seeds of `suite.conf` | yes | yes | no | no |
+| matrix | yes | yes | yes for a suite, without app env | yes for a suite, without app env |
+| recorded in the [history](history.md) | yes | yes | no | no |
+| runs a part | `--only` | `--only` | its argument | a suite or a file |
 
 `--report` leaves the [HTML report and `junit.xml`](reports.md), `-v` prints verbose hurl output,
 `--name N` tests a [copy](stands.md#named-copies). Exit code 0 means that every file passed.
@@ -158,7 +159,8 @@ reset:
 
 Without `suite.conf` a suite uses `before = remigrate`. When a suite needs `remigrate` and the
 manifest has no `reset.remigrate`, the run stops before anything runs. An unknown reset falls back
-to `remigrate` with a warning.
+to `remigrate` with a warning. The UI cannot `remigrate`: it does not start such a suite, and shows
+the `stend suite --only` that runs it.
 
 ## Seeds
 
@@ -188,7 +190,8 @@ the suite would run on half of the data.
 - `stend seed catalog orders-10k` loads seeds by hand, without a reset before them.
 - For many rows use `COPY`, `generate_series` or one transaction (`BEGIN; ... COMMIT;`): 10 000 rows
   took 0.2 s by `COPY`, 0.7 s as `INSERT`s in one transaction and over 29 s as ones that each commit.
-- Only `stend suite` and `stend test` load seeds: `stend run` and runs started in the UI do not.
+- Only `stend suite` and `stend test` load seeds: `stend run` does not, and the UI does not start a
+  suite with a seed unless you run it on the current data.
 
 ## Matrix
 

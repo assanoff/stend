@@ -30,6 +30,34 @@ func resetTitle(s hurlcore.Suite) string {
 	return title
 }
 
+// cannotReset tells what a run of suites needs that the UI cannot do, as it only
+// has the querier: a reset by remigrate, which stands for an unknown one too, and
+// seeds; and the command that runs them. Empty when the UI can run them.
+func cannotReset(suites []hurlcore.Suite) string {
+	var needs []string
+	for _, s := range suites {
+		var what []string
+		if !hurlcore.QuerierResets(s.Before) || len(s.Files) > 1 && !hurlcore.QuerierResets(s.Between) {
+			what = append(what, "remigrate")
+		}
+		if len(s.Seed) > 0 {
+			what = append(what, "the seed "+strings.Join(s.Seed, ", "))
+		}
+		if len(what) > 0 {
+			needs = append(needs, s.Name+" needs "+strings.Join(what, " and "))
+		}
+	}
+	if len(needs) == 0 {
+		return ""
+	}
+	command := "stend suite"
+	if len(suites) == 1 {
+		command += " --only " + suites[0].Name
+	}
+	return strings.Join(needs, "; ") + ", which the UI cannot apply. Run it with: " +
+		command + " (--name N for a copy)"
+}
+
 // shortReset is a reset spec with the number of its tables: "truncate ×3".
 func shortReset(spec string) string {
 	kind, tables, ok := strings.Cut(spec, ":")

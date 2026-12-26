@@ -186,10 +186,10 @@ func (t *liveTrack) done(file string, opts hurlcore.Options, ok bool, took time.
 	}
 }
 
-// end closes the run. A test run of the UI is never aborted: it goes on to its
-// end when its page goes.
-func (t *liveTrack) end() {
+// end closes the run, aborted when a reset stopped it. Its page going does not:
+// a test run of the UI goes on to its end.
+func (t *liveTrack) end(aborted bool) {
 	if t != nil {
-		t.live.end(t.service, t.run, false)
+		t.live.end(t.service, t.run, aborted)
 	}
 }

@@ -17,7 +17,7 @@ type Plugin struct {
 // New creates the Hurl Runner module. workspaceRoot is the workspace root (the
 // directory with the services' test bundles; empty means cwd). selfBase is the
 // base URL of this same stend (http://localhost:<port>): the UI resets the DB
-// between matrix variants through its own /api/querier.
+// through its own /api/querier.
 func New(workspaceRoot, selfBase string) *Plugin {
 	return &Plugin{module: newModule(workspaceRoot, selfBase)}
 }

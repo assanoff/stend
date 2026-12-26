@@ -30,8 +30,7 @@ type Module struct {
 	workspaceRoot string
 	extraVars     []string
 	// selfBase is the base URL of this same stend (http://localhost:<port>): the UI
-	// calls its own /api/querier to reset the DB between matrix variants
-	// (truncate strategies; remigrate needs docker and is unavailable in the UI).
+	// calls its own /api/querier for the truncate resets of a run.
 	selfBase string
 	// live is the live progress of the runs the navigation shows (GET /api/hurl/live).
 	live *live
@@ -296,6 +295,9 @@ func (m *Module) suitePanel(svc *hurlcore.Service, name, file string) (templates
 		NewFileURL:  "/api/hurl/file?" + q,
 		SuiteCase:   hurlcore.FileExists(hurlcore.SuiteCasePath(dir)),
 	}
+	if note := cannotReset([]hurlcore.Suite{*suite}); note != "" {
+		panel.Reset = append(panel.Reset, note)
+	}
 	if matrixLabel(*suite) != "" {
 		panel.Matrix = strings.TrimPrefix(matrixTitle(*suite), "matrix: ")
 	}
@@ -359,7 +361,8 @@ func statusIcon(ok bool) string {
 }
 
 // runFragment serves the run fragment, which connects to the SSE stream (GET
-// /api/hurl/run). mode=http runs "as plain HTTP" (no asserts, responses shown).
+// /api/hurl/run). mode=http runs "as plain HTTP" (no asserts, responses shown),
+// reset=none on the current data.
 func (m *Module) runFragment(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	svc := q.Get("service")
@@ -369,6 +372,9 @@ func (m *Module) runFragment(w http.ResponseWriter, r *http.Request) {
 	modeQS, prefix := "", "RUN"
 	if httpMode {
 		modeQS, prefix = "&mode=http", "HTTP"
+	}
+	if q.Get("reset") == "none" {
+		modeQS += "&reset=none"
 	}
 	var events, title string
 	switch {
@@ -401,6 +407,11 @@ func (m *Module) runFragment(w http.ResponseWriter, r *http.Request) {
 // A test run goes on to its end when its page goes (the run view is swapped out,
 // the page is closed), like a run of `stend suite`: the navigation shows its
 // progress, and the report has it. A run as plain HTTP is only a view and stops.
+//
+// A test run applies the resets of suite.conf as `stend suite` does: before, then
+// between for the next files of the suite. One that needs more than the querier
+// does not start: it says what runs it (cannotReset) and offers a run on the
+// current data, reset=none. One step and plain HTTP always run on that.
 func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	rc := sse.Start(w)
 
@@ -410,7 +421,7 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	files, err := m.resolveFiles(r)
+	suites, err := m.resolveRun(r)
 	if err != nil {
 		sse.Message(w, rc, `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
 		sse.Part(w, rc, "done", `<div class="alert alert-error">run did not start</div>`)
@@ -422,6 +433,15 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	// --very-verbose (request/response bodies). Normal mode has a report and a per-file summary.
 	httpMode := r.URL.Query().Get("mode") == "http"
 	verbose := r.URL.Query().Get("verbose") == "1"
+	current := httpMode || r.URL.Query().Get("reset") == "none"
+	if why := cannotReset(suites); why != "" && !current {
+		sse.Message(w, rc, `<div class="alert alert-warning">did not start: `+html.EscapeString(why)+`</div>`)
+		q := r.URL.Query()
+		q.Set("reset", "none")
+		sse.Part(w, rc, "done", `<button class="btn btn-sm btn-outline" hx-get="/api/hurl/run?`+html.EscapeString(q.Encode())+
+			`" hx-target="closest [data-run]" hx-swap="outerHTML">Run on the current data</button>`)
+		return
+	}
 	dir := m.reportDir()
 	if !httpMode {
 		// a fresh report directory: hurl accumulates runs, so remove the old files.
@@ -441,11 +461,8 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	// its values as --variable (on top of vars.env). The UI can't expand app-env
 	// keys (no docker access to restart the container), so they are left out of the
 	// UI matrix with a warning.
-	suite := m.resolveSuite(r)
-	var hurlMatrix, appEnvMatrix []hurlcore.MatrixVar
-	if suite != nil {
-		hurlMatrix, appEnvMatrix = hurlcore.FilterMatrix(suite.Matrix, suite.AppEnv)
-	}
+	// Only a suite that runs alone has a matrix here (resolveRun).
+	hurlMatrix, appEnvMatrix := hurlcore.FilterMatrix(suites[0].Matrix, suites[0].AppEnv)
 	variants, dropped := hurlcore.ExpandMatrix(hurlMatrix)
 	if len(appEnvMatrix) > 0 {
 		names := make([]string, 0, len(appEnvMatrix))
@@ -458,18 +475,39 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	// A test run goes to the live progress of the navigation, file by file; a run
 	// as plain HTTP is no test run and leaves it alone (track is nil).
 	var track *liveTrack
+	stopped := false // a reset failed: no file runs after it
 	if !httpMode {
+		var files []string
+		for _, s := range suites {
+			files = append(files, s.Files...)
+		}
 		track = m.trackRun(r, files, len(files)*max(1, len(variants)))
-		defer track.end()
+		defer func() { track.end(stopped) }()
 	}
 
-	// runFiles runs the whole file list with the variant's extra variables (nil for
-	// a regular run) and returns the passed/failed counters.
-	runFiles := func(extra []string) (int, int) {
+	if current {
+		emit("on the current data: no resets")
+	}
+
+	// runSuite runs the files of s with its resets and the variant's extra
+	// variables (nil for a regular run) and returns the passed/failed counters.
+	runSuite := func(s hurlcore.Suite, extra []string) (int, int) {
 		var p, f int
-		for _, file := range files {
+		for i, file := range s.Files {
 			if runCtx.Err() != nil {
 				break // the page of a run as plain HTTP has gone: no file to run for it
+			}
+			when, spec := "before", s.Before
+			if i > 0 {
+				when, spec = "between", s.Between
+			}
+			if !current && (i == 0 || spec != "none") {
+				emit("reset " + when + ": " + spec)
+				if _, err := hurlcore.ResetViaQuerier(runCtx, m.selfBase, spec); err != nil {
+					emit("error: " + err.Error() + ": the run stops")
+					stopped = true
+					return p, f + 1
+				}
 			}
 			vars := m.extraVars
 			if len(extra) > 0 {
@@ -507,29 +545,25 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 
 	var passed, failed int
 	if len(variants) == 0 {
-		passed, failed = runFiles(nil)
+		for _, s := range suites {
+			p, f := runSuite(s, nil)
+			passed += p
+			failed += f
+			if stopped {
+				break
+			}
+		}
 	} else {
 		if dropped > 0 {
 			emit(fmt.Sprintf("⚠ matrix truncated to %d variants, %d dropped", hurlcore.MaxMatrixVariants, dropped))
 		}
 		emit(fmt.Sprintf("matrix: %d variant(s) — %s", len(variants), hurlcore.MatrixSummary(hurlMatrix)))
-		for i, v := range variants {
-			// Between variants we apply before-reset of the dataset (parity with `stend
-			// suite`): without it state accumulates from variant to variant. UI supports
-			// only truncate strategies (its own /api/querier); remigrate requires
-			// docker → we warn about it. We don't reset before the first variant —
-			// we preserve existing semantics (in-file truncate of the first file).
-			if i > 0 && suite != nil {
-				handled, rerr := hurlcore.ResetViaQuerier(runCtx, m.selfBase, suite.Before)
-				switch {
-				case rerr != nil:
-					emit("⚠ reset before=" + suite.Before + " between variants: " + rerr.Error())
-				case !handled:
-					emit("⚠ before=" + suite.Before + " between matrix variants is unavailable in the UI (needs docker) — run the full pass via `stend suite`")
-				}
+		for _, v := range variants {
+			if stopped {
+				break
 			}
 			emit("── variant: " + v.Label + " ──")
-			p, f := runFiles(v.Vars)
+			p, f := runSuite(suites[0], v.Vars)
 			passed += p
 			failed += f
 			emit(fmt.Sprintf("   variant %s: passed=%d failed=%d", v.Label, p, f))
@@ -806,65 +840,48 @@ func (m *Module) reportFiles() http.Handler {
 	}))
 }
 
-// resolveSuite returns the suite named by ?suite=<name>. Only for a single named
-// suite: nil for "all" and for a single file.
-func (m *Module) resolveSuite(r *http.Request) *hurlcore.Suite {
-	suite := r.URL.Query().Get("suite")
-	if suite == "" || suite == "all" {
-		return nil
-	}
-	svc, err := m.resolveService(r)
-	if err != nil || svc.Collection == nil {
-		return nil
-	}
-	for i := range svc.Collection.Suites {
-		if svc.Collection.Suites[i].Name == suite {
-			return &svc.Collection.Suites[i]
-		}
-	}
-	return nil
-}
-
-// resolveFiles returns the files to run (a single file= or the whole suite=all
-// within the service ?service=), validating paths inside <serviceDir>/tests.
-func (m *Module) resolveFiles(r *http.Request) ([]string, error) {
+// resolveRun returns the suites to run, at least one and each with a file: the
+// one of ?suite=, all of them for suite=all, or that of ?file= with this file
+// alone. Only a suite named by ?suite= has its matrix. The file must be inside
+// <serviceDir>/tests.
+func (m *Module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
 	svc, err := m.resolveService(r)
 	if err != nil {
 		return nil, err
 	}
-	q := r.URL.Query()
-	suite := q.Get("suite")
-	if suite == "all" {
-		if svc.Collection == nil {
-			return nil, fmt.Errorf("no suites found for service %s", svc.Name)
+	name := r.URL.Query().Get("suite")
+	if name == "" {
+		clean, err := m.validateFile(svc.Dir, r.URL.Query().Get("file"))
+		if err != nil {
+			return nil, err
 		}
-		var files []string
-		for _, s := range svc.Collection.Suites {
-			files = append(files, s.Files...)
+		dir, err := filepath.Rel(filepath.Join(svc.Dir, "tests"), filepath.Dir(clean))
+		if err != nil {
+			return nil, err
 		}
-		if len(files) == 0 {
-			return nil, fmt.Errorf("no suites found for service %s", svc.Name)
-		}
-		return files, nil
+		s := hurlcore.LoadSuite(svc.Dir, dir)
+		s.Files, s.Matrix = []string{clean}, nil
+		return []hurlcore.Suite{s}, nil
 	}
-	if suite != "" {
-		if svc.Collection != nil {
-			for _, s := range svc.Collection.Suites {
-				if s.Name == suite {
-					if len(s.Files) == 0 {
-						return nil, fmt.Errorf("suite is empty: %s", suite)
-					}
-					return s.Files, nil
-				}
-			}
+	var suites []hurlcore.Suite
+	for _, s := range svc.Collection.Suites {
+		switch {
+		case name == "all" && len(s.Files) > 0:
+			s.Matrix = nil
+			suites = append(suites, s)
+		case name == s.Name && len(s.Files) == 0:
+			return nil, fmt.Errorf("suite is empty: %s", name)
+		case name == s.Name:
+			return []hurlcore.Suite{s}, nil
 		}
-		return nil, fmt.Errorf("suite not found: %s", suite)
 	}
-	clean, err := m.validateFile(svc.Dir, q.Get("file"))
-	if err != nil {
-		return nil, err
+	if len(suites) > 0 {
+		return suites, nil
 	}
-	return []string{clean}, nil
+	if name == "all" {
+		return nil, fmt.Errorf("no suites found for service %s", svc.Name)
+	}
+	return nil, fmt.Errorf("suite not found: %s", name)
 }
 
 // validatePath cleans and checks a .hurl path: it must be inside

@@ -391,11 +391,18 @@ func Discover(root string) (*Collection, error) {
 	}
 	c := &Collection{Root: root}
 	for _, name := range names {
-		files, _ := SortedHurlFiles(filepath.Join(root, "tests", name))
-		cf := readConf(root, name)
-		c.Suites = append(c.Suites, Suite{Name: name, Before: cf.Before, Between: cf.Between, Matrix: cf.Matrix, AppEnv: cf.AppEnv, Seed: cf.Seed, Files: files})
+		c.Suites = append(c.Suites, LoadSuite(root, name))
 	}
 	return c, nil
+}
+
+// LoadSuite returns the suite <root>/tests/<name> with its files and what its
+// suite.conf says, whether or not Discover lists it.
+func LoadSuite(root, name string) Suite {
+	dir := filepath.Join(root, "tests", name)
+	files, _ := SortedHurlFiles(dir)
+	cf := parseConf(filepath.Join(dir, "suite.conf"))
+	return Suite{Name: name, Before: cf.Before, Between: cf.Between, Matrix: cf.Matrix, AppEnv: cf.AppEnv, Seed: cf.Seed, Files: files}
 }
 
 // discoverSuiteNames: tests/suite.list (in its order) or tests/*/ with *.hurl
@@ -462,11 +469,6 @@ type suiteConf struct {
 	Seed    []string    // names of seeds: `seed = catalog, …`
 }
 
-// readConf reads tests/<suite>/suite.conf (defaults: before=remigrate, between=none).
-func readConf(root, suite string) suiteConf {
-	return parseConf(filepath.Join(root, "tests", suite, "suite.conf"))
-}
-
 // LoadMatrix reads the [matrix] section from <suiteDir>/suite.conf.
 // Empty dir, missing file or missing section → nil. Used by the CLI `stend run`.
 func LoadMatrix(suiteDir string) []MatrixVar {
@@ -477,7 +479,8 @@ func LoadMatrix(suiteDir string) []MatrixVar {
 }
 
 // parseConf parses suite.conf: before/between, `env =` and `seed =` (outside sections)
-// plus the [matrix] section (lines `name = v1, v2, …`, see matrixValues).
+// plus the [matrix] section (lines `name = v1, v2, …`, see matrixValues). The
+// defaults, also without the file, are before=remigrate and between=none.
 func parseConf(path string) suiteConf {
 	c := suiteConf{Before: "remigrate", Between: "none"}
 	f, err := os.Open(path)

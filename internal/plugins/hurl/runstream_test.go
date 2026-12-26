@@ -52,9 +52,10 @@ func newRunProject(t *testing.T, appURL string) string {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
-		"01.a.hurl": "# a passes\nGET {{app}}/\nHTTP 200\n",
-		"02.b.hurl": "GET {{app}}/\nHTTP 500\n",
-		"vars.env":  "app=" + appURL + "\n",
+		"01.a.hurl":  "# a passes\nGET {{app}}/\nHTTP 200\n",
+		"02.b.hurl":  "GET {{app}}/\nHTTP 500\n",
+		"vars.env":   "app=" + appURL + "\n",
+		"suite.conf": "before = none\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -100,8 +101,8 @@ func TestRunStream(t *testing.T) {
 		t.Errorf("Content-Type = %q, want text/event-stream", ct)
 	}
 	msgs := messages(t, rec.Body.String())
-	if msgs[0] != "<div>$ hurl --test 01.a.hurl</div>" {
-		t.Errorf("first message = %q, want the first line of the log", msgs[0])
+	if len(msgs) < 2 || msgs[0] != "<div>reset before: none</div>" || msgs[1] != "<div>$ hurl --test 01.a.hurl</div>" {
+		t.Fatalf("messages = %q, want the first lines of the log first", msgs)
 	}
 	assertHas(t, "summary", part(msgs, "summary"), "passed=1 failed=1")
 	assertHas(t, "report", part(msgs, "report"), `href="/api/hurl/report/"`)
