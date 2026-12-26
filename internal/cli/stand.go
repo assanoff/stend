@@ -198,7 +198,8 @@ func (t *target) checkResets(suites []hurl.Suite) error {
 	}
 	var names []string
 	for _, s := range suites {
-		if remigrates(s.Before) || len(s.Files) > 1 && remigrates(s.Between) {
+		if !hurl.QuerierResets(s.Before) ||
+			len(s.Files) > 1 && !hurl.QuerierResets(s.Between) {
 			names = append(names, s.Name)
 		}
 	}
@@ -209,18 +210,6 @@ func (t *target) checkResets(suites []hurl.Suite) error {
 		"reset the database by remigrate, which is the default of before: "+
 		"set the commands that recreate it, or set before and between to "+
 		"none or truncate:<tables> in suite.conf", strings.Join(names, ", "))
-}
-
-// remigrates tells whether the reset strategy spec of suite.conf recreates
-// the database by remigrate: the querier truncates, and a strategy it does
-// not know falls back to remigrate.
-func remigrates(spec string) bool {
-	switch {
-	case spec == "", spec == "none", strings.HasPrefix(spec, "truncate:"),
-		strings.HasPrefix(spec, "truncate-restart:"):
-		return false
-	}
-	return true
 }
 
 // openStand returns the stand of the manifest, checked that it is up: its

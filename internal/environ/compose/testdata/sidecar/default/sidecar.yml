@@ -75,3 +75,4 @@ services:
       retries: 30
     labels:
       stend.io/managed: "true"
+      stend.io/modules: aa4e63e8f56dd435cabb4bc9eed98c9ff63234f209d57875afdfc283f1d56bf3

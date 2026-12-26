@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/assanoff/stend/internal/hurl"
+	"github.com/assanoff/stend/internal/manifest"
 )
 
 // suiteCommand is `stend suite`: the single suite orchestrator. Discovery and
@@ -23,6 +25,9 @@ type suiteCommand struct {
 	// skipCover leaves out the coverage report after the run, and with it
 	// the restart of the application: stend test without --report.
 	skipCover bool
+	// urlFlag tells whether --url is on the command line: URL may also come
+	// from STEND_URL. Execute of the package sets it.
+	urlFlag func() bool
 }
 
 // suiteOpts are the flags of stend suite that stend test takes too.
@@ -55,11 +60,28 @@ func (c *suiteCommand) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
+	if t.env != nil {
+		if c.urlFlag != nil && c.urlFlag() {
+			return fmt.Errorf("--url %s: the suites of a project with "+
+				".stend/stend.yaml run in its stand; %s=0 tests the stend at "+
+				"--url", c.URL, manifest.ManifestVar)
+		}
+		warnStendURL(t.stderr)
+	}
 	// Ctrl-C or SIGTERM stops the run between files and kills the hurl in
 	// flight; the run then ends aborted on the stend page.
 	ctx, stop := signalContext()
 	defer stop()
 	return c.run(ctx, t)
+}
+
+// warnStendURL warns of a STEND_URL that a run in the stand of a manifest does
+// not use. It is no error: the client commands take it.
+func warnStendURL(stderr io.Writer) {
+	if v := os.Getenv("STEND_URL"); strings.TrimSpace(v) != "" {
+		_, _ = fmt.Fprintf(stderr, "[WARN] STEND_URL=%s is not used: the "+
+			"suites run in the stand of .stend/stend.yaml\n", v)
+	}
 }
 
 // run runs the suites of the target t until ctx ends, recorded in the

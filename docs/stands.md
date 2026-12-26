@@ -158,7 +158,8 @@ When the compose files have no service `stend.service`, stend adds the sidecar. 
 
 - mounts `tests/`, `mocks/` and `scenarios/` of `dir` at `/opt/stend`: `stend run` and
   `stend suite` take only files of these three;
-- gets the config files of its modules from the manifest;
+- gets the config files of its modules from the manifest: after a change there `stend up` recreates
+  the sidecar;
 - joins the networks of the application that are not external, with `stend.aliases`;
 - starts before the application, with the mocks of `mocks/mocks.yml`.
 

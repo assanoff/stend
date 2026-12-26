@@ -11,8 +11,9 @@ import (
 // Options are stend's global settings: flags+env+dotenv through a single
 // go-flags tag (the skit idiom; internal/cli parses them with skit `config`).
 // Embedded into the CLI Opts as the serve surface. Plugin infrastructure
-// configuration is loaded separately from optional `*.env` files
-// (postgres.env/rabbitmq.env/centrifugo.env/grpc.env) — see loadPluginsConfig.
+// configuration is loaded separately from the environment and optional `*.env`
+// files (postgres.env/rabbitmq.env/centrifugo.env/grpc.env) — see
+// loadPluginsConfig.
 type Options struct {
 	Port         int    `long:"port"          env:"STEND_PORT"          default:"8081" description:"HTTP server port (admin + API)"`
 	LogLevel     string `long:"log-level"     env:"STEND_LOG_LEVEL"     default:"info" description:"log level: debug|info|warn|error"`
@@ -147,12 +148,12 @@ func loadPluginsConfig(opts Options) PluginsConfig {
 		InitialMocksFile: opts.InitialMocks,
 	}
 
-	// Querier - loaded from postgres.env
+	// Querier - loaded from postgres.env or the environment
 	if querierCfg := loadQuerierConfig(); querierCfg != nil {
 		plugins.Querier = *querierCfg
 	}
 
-	// Publisher and Consumer - loaded from rabbitmq.env
+	// Publisher and Consumer - loaded from rabbitmq.env or the environment
 	if rabbitCfg := loadRabbitMQConfig(); rabbitCfg != nil {
 		plugins.Publisher = PublisherConfig{
 			Enabled:  true,
@@ -226,13 +227,26 @@ func loadDockerConfig() DockerConfig {
 	}
 }
 
-func loadQuerierConfig() *QuerierConfig {
-	envFile := "postgres.env"
-	if _, err := os.Stat(envFile); os.IsNotExist(err) {
-		slog.Debug("Querier config file not found, plugin disabled", "file", envFile)
-		return nil
+// warnIncomplete logs msg with those of the variables keys that are not set,
+// when the module looks meant to be on: its envFile is there, or one of them
+// is set.
+func warnIncomplete(msg, envFile string, keys ...string) {
+	var missing []string
+	for _, k := range keys {
+		if os.Getenv(k) == "" {
+			missing = append(missing, k)
+		}
 	}
+	if _, err := os.Stat(envFile); err != nil && len(missing) == len(keys) {
+		return
+	}
+	slog.Warn(msg, "file", envFile, "missing", missing)
+}
 
+// loadQuerierConfig enables the querier when all its variables are set, in
+// postgres.env or in the environment.
+func loadQuerierConfig() *QuerierConfig {
+	const envFile = "postgres.env"
 	if err := skitconfig.LoadDotenv(envFile); err != nil {
 		slog.Warn("Failed to load querier config", "file", envFile, "error", err)
 		return nil
@@ -248,11 +262,12 @@ func loadQuerierConfig() *QuerierConfig {
 	}
 
 	if cfg.Host == "" || cfg.Port == "" || cfg.User == "" || cfg.Pass == "" || cfg.Name == "" {
-		slog.Warn("Querier config incomplete, plugin disabled")
+		warnIncomplete("Querier config incomplete, plugin disabled", envFile,
+			"DB_HOST", "DB_PORT", "DB_USER", "DB_PASS", "DB_NAME")
 		return nil
 	}
 
-	slog.Info("Querier plugin configuration loaded")
+	slog.Info("Querier plugin configuration loaded", "host", cfg.Host)
 	return cfg
 }
 
@@ -263,13 +278,10 @@ type rabbitMQConfig struct {
 	Password string
 }
 
+// loadRabbitMQConfig enables the publisher and the consumer when all their
+// variables are set, in rabbitmq.env or in the environment.
 func loadRabbitMQConfig() *rabbitMQConfig {
-	envFile := "rabbitmq.env"
-	if _, err := os.Stat(envFile); os.IsNotExist(err) {
-		slog.Debug("RabbitMQ config file not found, plugins disabled", "file", envFile)
-		return nil
-	}
-
+	const envFile = "rabbitmq.env"
 	if err := skitconfig.LoadDotenv(envFile); err != nil {
 		slog.Warn("Failed to load RabbitMQ config", "file", envFile, "error", err)
 		return nil
@@ -283,11 +295,13 @@ func loadRabbitMQConfig() *rabbitMQConfig {
 	}
 
 	if cfg.Host == "" || cfg.Port == "" || cfg.User == "" || cfg.Password == "" {
-		slog.Warn("RabbitMQ config incomplete, plugins disabled")
+		warnIncomplete("RabbitMQ config incomplete, plugins disabled", envFile,
+			"EVENTSOURCE_HOST", "EVENTSOURCE_PORT", "EVENTSOURCE_USER",
+			"EVENTSOURCE_PASSWORD")
 		return nil
 	}
 
-	slog.Info("RabbitMQ plugins configuration loaded")
+	slog.Info("RabbitMQ plugins configuration loaded", "host", cfg.Host)
 	return cfg
 }
 

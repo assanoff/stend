@@ -23,14 +23,14 @@ func TestSuiteCasePath(t *testing.T) {
 	}
 }
 
-// TestReadCase: a test without a case has none and no error, a case reads as
+// TestReadCaseFile: a test without a case has none and no error, a case reads as
 // written (fields it does not know left out), and a file that is not a case is
 // an error naming it.
-func TestReadCase(t *testing.T) {
+func TestReadCaseFile(t *testing.T) {
 	dir := t.TempDir()
 	hurl := filepath.Join(dir, "01.a.hurl")
 
-	if _, ok, err := ReadCase(hurl); ok || err != nil {
+	if _, ok, err := ReadCaseFile(CasePath(hurl)); ok || err != nil {
 		t.Fatalf("no case: ok=%v err=%v, want false, nil", ok, err)
 	}
 
@@ -44,7 +44,7 @@ func TestReadCase(t *testing.T) {
 	if err := os.WriteFile(CasePath(hurl), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, ok, err := ReadCase(hurl)
+	c, ok, err := ReadCaseFile(CasePath(hurl))
 	want := Case{
 		Name:    "survey-by-city",
 		Context: "A survey for Almaty.",
@@ -52,13 +52,13 @@ func TestReadCase(t *testing.T) {
 		Proof:   "* On success\n** The survey is there",
 	}
 	if err != nil || !ok || !reflect.DeepEqual(c, want) {
-		t.Fatalf("ReadCase = %+v, %v, %v, want %+v", c, ok, err, want)
+		t.Fatalf("ReadCaseFile = %+v, %v, %v, want %+v", c, ok, err, want)
 	}
 
 	if err := os.WriteFile(CasePath(hurl), []byte(`["not", "a case"]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := ReadCase(hurl); ok || err == nil || !strings.HasPrefix(err.Error(), "01.a.json: ") {
+	if _, ok, err := ReadCaseFile(CasePath(hurl)); ok || err == nil || !strings.HasPrefix(err.Error(), "01.a.json: ") {
 		t.Errorf("not a case: ok=%v err=%v, want an error naming 01.a.json", ok, err)
 	}
 }
@@ -95,7 +95,7 @@ func TestEncodeCase(t *testing.T) {
 	if err := os.WriteFile(CasePath(hurl), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if back, _, err := ReadCase(hurl); err != nil || !reflect.DeepEqual(back, c) {
+	if back, _, err := ReadCaseFile(CasePath(hurl)); err != nil || !reflect.DeepEqual(back, c) {
 		t.Errorf("read back = %+v, %v, want %+v", back, err, c)
 	}
 

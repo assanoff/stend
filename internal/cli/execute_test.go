@@ -209,3 +209,104 @@ esac
 			r.stderr)
 	}
 }
+
+// TestExecute_ServicePort: the STEND_PORT that Kubernetes gives the pods
+// beside a Service named stend is no port: stend starts without it, in the
+// directory of -C, and says so. Any other value that is no number is an error.
+func TestExecute_ServicePort(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "orders-api")
+	writeProject(t, root, map[string]string{".stend/stend.yaml": minimal})
+	args := []string{"-C", "orders-api", "config"}
+
+	r := runStend(t, filepath.Dir(root),
+		[]string{"STEND_PORT=tcp://10.0.0.1:8081"}, args...)
+	const want = "[WARN] STEND_PORT=tcp://10.0.0.1:8081 is not used: " +
+		"Kubernetes sets it for a Service named stend"
+	if r.code != 0 || !strings.HasPrefix(r.stderr, want) ||
+		strings.Count(r.stderr, "[WARN]") != 1 {
+		t.Errorf("exit %d, want 0 and %q\nstderr:\n%s", r.code, want, r.stderr)
+	}
+
+	r = runStend(t, root, []string{"STEND_PORT=http"}, "version")
+	if r.code != 1 || !strings.Contains(r.stderr, "--port") {
+		t.Errorf("exit %d, want 1 and an error of --port\nstderr:\n%s",
+			r.code, r.stderr)
+	}
+}
+
+// TestExecute_SuiteURL: the suites of a project with a manifest run in its
+// stand, so --url is an error before anything runs, also with STEND_URL of the
+// same value, and STEND_URL alone, which the client commands take, is a
+// warning. docker is a script that knows no stand.
+func TestExecute_SuiteURL(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "orders-api")
+	writeProject(t, root, map[string]string{
+		".stend/stend.yaml":     minimal,
+		"docker-compose.yml":    "services: {}\n",
+		"tests/01.s/01.a.hurl":  "GET http://localhost:1/\nHTTP 200\n",
+		"tests/01.s/suite.conf": "before = none\n",
+	})
+	bin := t.TempDir()
+	writeProject(t, bin, map[string]string{
+		"docker": "#!/bin/sh\necho called >>\"$0.log\"\n"})
+	docker := filepath.Join(bin, "docker")
+	if err := os.Chmod(docker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const (
+		url     = "http://localhost:1"
+		refused = "--url " + url + ": the suites of a project with " +
+			".stend/stend.yaml run in its stand; STEND_MANIFEST=0 tests the " +
+			"stend at --url"
+		warning = "[WARN] STEND_URL=" + url + " is not used"
+		notUp   = "is not up: stend up starts it"
+	)
+	env := []string{"STEND_URL=" + url}
+	tests := []struct {
+		name   string
+		env    []string
+		args   []string
+		stderr string
+		warned bool
+		docker bool // stend looked for the stand
+	}{
+		{name: "flag", args: []string{"suite", "--url", url},
+			stderr: refused},
+		{name: "flag and variable", env: env,
+			args: []string{"suite", "--url", url}, stderr: refused},
+		{name: "variable", env: env, args: []string{"suite"}, stderr: notUp,
+			warned: true, docker: true},
+		{name: "neither", args: []string{"suite"}, stderr: notUp,
+			docker: true},
+		{name: "flag of test", args: []string{"test", "--url", url},
+			stderr: "unknown flag `url'"},
+		{name: "variable of test", env: env,
+			args: []string{"test", "--parallel", "9"}, stderr: "--parallel 9",
+			warned: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := docker + ".log"
+			if err := os.RemoveAll(log); err != nil {
+				t.Fatal(err)
+			}
+			r := runStend(t, root, tt.env, tt.args...)
+			if r.code != 1 || !strings.Contains(r.stderr, tt.stderr) {
+				t.Errorf("exit %d, want 1 and %q\nstderr:\n%s", r.code,
+					tt.stderr, r.stderr)
+			}
+			warnings := 0
+			if tt.warned {
+				warnings = 1
+			}
+			if n := strings.Count(r.stderr, warning); n != warnings {
+				t.Errorf("%d warnings, want %d\nstderr:\n%s", n, warnings,
+					r.stderr)
+			}
+			if _, err := os.Stat(log); (err == nil) != tt.docker {
+				t.Errorf("docker ran: %v, want %v", err == nil, tt.docker)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package mockserver
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -71,47 +72,44 @@ func readText(t *testing.T, path string) string {
 	return string(data)
 }
 
-// TestSyncSourceUnchanged: unchanged entries keep their nodes; the
-// document is re-emitted by the YAML encoder, which normalises spacing
-// before line comments and drops blank lines between entries (the
-// outputs below are those the file-first mode has always produced).
+// TestSyncSourceUnchanged: a file whose stubs are those of the session stays
+// as its author wrote it, byte for byte; encoding it would change the spacing.
 func TestSyncSourceUnchanged(t *testing.T) {
 	path := writeTemp(t, authored)
 	if err := syncSource(path, session(t, authored)); err != nil {
 		t.Fatal(err)
 	}
-	if got := readText(t, path); got != syncedUnchanged {
-		t.Fatalf("got:\n%s\nwant:\n%s", got, syncedUnchanged)
+	if got := readText(t, path); got != authored {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, authored)
 	}
 }
 
-const syncedUnchanged = `# =====================================================
-# Header comment: must survive every edit.
-# =====================================================
-
-# health probe
-- request:
-    method: GET
-    path: /health
-  response:
-    status: 200
-    body: >
-      {"status":"ok"}
-
-# order lookup
-- request:
-    method: GET
-    path: /order/1
-  response:
-    status: 200
-    body: '{"id":1}' # trailing comment
-# to be deleted
-- request:
-    method: DELETE
-    path: /gone
-  response:
-    status: 204
-`
+// TestLoadOwnSource: stend mocks load --reset of the source file itself leaves
+// it as it is; a load of another stub adds it.
+func TestLoadOwnSource(t *testing.T) {
+	const own = "- request: { method: GET, path: /a }\n" +
+		"  response:\n    status: 200\n" +
+		"    headers: { Content-Type: application/json }\n"
+	path := writeTemp(t, own)
+	_, h := newTestPlugin(t, path)
+	load := func(target, text string) string {
+		t.Helper()
+		w := do(h, "POST", target, "application/x-yaml", text)
+		if w.Code != 200 {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+		return readText(t, path)
+	}
+	if got := load("/api/mockserver/mocks?reset=true", own); got != own {
+		t.Errorf("got:\n%s\nwant:\n%s", got, own)
+	}
+	const other = "- request: {method: GET, path: /b}\n" +
+		"  response: {status: 204}\n"
+	if got := load("/api/mockserver/mocks", other); !strings.Contains(got,
+		"path: /b") {
+		t.Errorf("got:\n%s\nwant the new stub too", got)
+	}
+}
 
 func TestSyncSourceEdits(t *testing.T) {
 	path := writeTemp(t, authored)

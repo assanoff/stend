@@ -95,7 +95,7 @@ spec:
     metadata: { labels: { app: stend } }
     spec:
       # Without this Kubernetes sets STEND_PORT=tcp://... for the Service stend,
-      # which stend reads as its --port.
+      # which stend does not use and warns of.
       enableServiceLinks: false
       containers:
         - name: stend

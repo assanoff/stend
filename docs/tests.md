@@ -282,7 +282,8 @@ stend suite --url http://localhost:18081 --only 01.smoke --vars staging.env
 
 - hurl runs on this machine and must be on `PATH`; `vars.env` holds the addresses.
 - `stend suite` talks to the stend at `--url`, `STEND_URL` or `http://localhost:8081`, for its
-  `truncate` resets and its live progress. With a manifest it ignores `--url`.
+  `truncate` resets and its live progress. With a manifest `--url` is an error, and `STEND_URL` is
+  not used, with a warning.
 - `seed` in `suite.conf` is an error: seeds need the stand of a manifest.
 - `remigrate` runs `make -C <project> remigrate`. The matrix keys of `env` run
   `make -C <project> app-env-set ENV="FEATURE_X=on"`, then `app-env-reset`.

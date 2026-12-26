@@ -175,9 +175,8 @@ func (b *Builder) run(ctx context.Context, dir string, vars []string,
 	return err
 }
 
-// Shown returns a command of the manifest, of build.run or of
-// reset.remigrate, as messages show it: its first line, followed by ...
-// when more lines follow.
+// Shown returns a command of the manifest, such as one of build.run, as
+// messages show it: its first line, followed by ... when more lines follow.
 func Shown(line string) string {
 	first, rest, _ := strings.Cut(strings.TrimSpace(line), "\n")
 	if strings.TrimSpace(rest) != "" {

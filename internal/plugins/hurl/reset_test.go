@@ -194,7 +194,8 @@ func TestRunResets(t *testing.T) {
 	}
 }
 
-// TestRunAllResets: a run of all suites resets for each of them.
+// TestRunAllResets: a run of all suites resets for each of them, and runs each
+// once for every variant of its matrix; the navigation counts them all.
 func TestRunAllResets(t *testing.T) {
 	if _, err := exec.LookPath("hurl"); err != nil {
 		t.Skip("no hurl binary")
@@ -203,15 +204,28 @@ func TestRunAllResets(t *testing.T) {
 	m := newModule(newResetProject(t, stend.URL, map[string]string{
 		"1.a": "before = truncate:orders\n",
 		"2.b": "before = none\nbetween = truncate:items\n",
+		"3.c": "before = truncate:orders\nenv = mode\n[matrix]\nlocale = en, de\nmode = x, y\n",
 	}), stend.URL)
+	ch, _, cancel := m.live.subscribe(m.navServices())
+	defer cancel()
 
-	runEvents(t, m, "suite=all")
+	msgs := runEvents(t, m, "suite=all")
 
 	want := []string{"truncate orders restart=false", "/1.a/a/-", "/1.a/b/-",
-		"/2.b/a/-", "truncate items restart=false", "/2.b/b/-"}
+		"/2.b/a/-", "truncate items restart=false", "/2.b/b/-",
+		"truncate orders restart=false", "/3.c/a/en", "/3.c/b/en",
+		"truncate orders restart=false", "/3.c/a/de", "/3.c/b/de"}
 	if !slices.Equal(stend.calls, want) {
 		t.Errorf("calls = %q\nwant    %q", stend.calls, want)
 	}
+	assertHas(t, "log", strings.Join(msgs, "\n"), "3.c: the app-env matrix (mode)",
+		"3.c: matrix, 2 variant(s)", "variant: locale=de")
+	assertHas(t, "summary", part(msgs, "summary"), "passed=8 failed=0")
+	live := drain(ch)
+	if len(live) == 0 {
+		t.Fatal("the navigation got no messages")
+	}
+	assertHas(t, "navigation", status(t, live[len(live)-1], filepath.Base(m.workspaceRoot)), "8/8")
 }
 
 // TestRunNeedsMoreThanTheQuerier: a run whose resets the UI cannot apply does

@@ -75,6 +75,18 @@ func TestCheck(t *testing.T) {
 			services: map[string]Service{"app": app},
 		},
 		{
+			name:     "seed in the generated sidecar",
+			yaml:     base + "reset: { seed: { service: stend, run: x } }\n",
+			services: map[string]Service{"app": app},
+		},
+		{
+			name:     "seed in a service the compose files lack",
+			yaml:     base + "reset: { seed: { service: postgre, run: x } }\n",
+			services: map[string]Service{"app": app, "postgres": db},
+			want: []string{`.stend/stend.yaml:3: reset.seed.service: the ` +
+				`compose files have no service "postgre", only app, postgres`},
+		},
+		{
 			name:     "no application",
 			yaml:     base,
 			services: map[string]Service{"web": app, "postgres": db},

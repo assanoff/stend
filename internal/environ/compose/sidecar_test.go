@@ -321,6 +321,46 @@ func TestWriteSidecar_Rewrite(t *testing.T) {
 	}
 }
 
+// TestWriteSidecar_ModulesLabel: the sidecar file changes with a value of a
+// module, which compose does not see in the module file, so that compose
+// recreates the sidecar; it is the same on every other up.
+func TestWriteSidecar_ModulesLabel(t *testing.T) {
+	env := sidecarStand(t.TempDir(), "")
+	cfg := sidecarConfig(t)
+	write := func() string {
+		t.Helper()
+		if err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
+			t.Fatal(err)
+		}
+		return string(mustRead(t, filepath.Join(env.StateDir(), SidecarFile)))
+	}
+	if data := write(); strings.Contains(data, modulesLabel) {
+		t.Errorf("sidecar file without modules:\n%s\nwant no %s", data,
+			modulesLabel)
+	}
+	stend := &env.Manifest.Stend
+	stend.Postgres = map[string]string{"DB_HOST": "postgres", "DB_USER": "u",
+		"DB_PASS": "p", "DB_NAME": "n"}
+	stend.Rabbitmq = map[string]string{"EVENTSOURCE_HOST": "rabbitmq"}
+	stend.Consumers = []manifest.Consumer{{Queue: "stend.orders"}}
+	first := write()
+	if !strings.Contains(first, modulesLabel) {
+		t.Errorf("sidecar file:\n%s\nwant %s", first, modulesLabel)
+	}
+	if again := write(); again != first {
+		t.Errorf("sidecar file without a change:\n%s\nwant:\n%s", again, first)
+	}
+	stend.Postgres["DB_HOST"] = "replica"
+	second := write()
+	if second == first {
+		t.Error("the sidecar file is the same after a change of DB_HOST")
+	}
+	stend.Consumers[0].Queue = "stend.payments"
+	if write() == second {
+		t.Error("the sidecar file is the same after a change of a consumer")
+	}
+}
+
 // TestWriteSidecar_Errors checks that all problems come at once, each with
 // the file, the line and the key, and that nothing is written.
 func TestWriteSidecar_Errors(t *testing.T) {

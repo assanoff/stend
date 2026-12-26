@@ -53,11 +53,6 @@ func SuiteCasePath(dir string) string {
 	return filepath.Join(dir, SuiteCaseFile)
 }
 
-// ReadCase reads the test case of the .hurl file hurlFile (ReadCaseFile).
-func ReadCase(hurlFile string) (Case, bool, error) {
-	return ReadCaseFile(CasePath(hurlFile))
-}
-
 // ReadCaseFile reads the case file path, of a test or a suite; ok is false when
 // there is none. A file that is not a case (no JSON object) is an error naming
 // the file.

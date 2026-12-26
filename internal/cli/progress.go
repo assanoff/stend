@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,8 +17,9 @@ import (
 // so its Hurl page shows a run made on the host as it goes, and hands the
 // results to the recorder of the run in the history. One goroutine uses it:
 // each copy of a parallel run has its own, over one recorder. Best
-// effort: the run never depends on it. The first post that fails (the stend is
-// down or too old to take the progress) turns the posts off with one warning.
+// effort: the run never depends on it. The first post that fails turns the posts
+// off with one line: a warning, or only a note when the stend is there and has
+// nowhere to show the run (errNotTaken).
 type reporter struct {
 	url     string
 	root    string
@@ -90,11 +92,22 @@ func (r *reporter) send(p hurl.Progress) {
 		return
 	}
 	p.Run, p.Service = r.run, r.service
-	if err := r.post(p); err != nil {
+	err := r.post(p)
+	switch {
+	case errors.Is(err, errNotTaken):
+		r.off = true
+		_, _ = fmt.Fprintf(r.warn, "[INFO] the stend UI does not show this "+
+			"run live: that stend has no copy of the tests of %s, or is "+
+			"too old\n", r.service)
+	case err != nil:
 		r.off = true
 		fmt.Fprintf(r.warn, "[WARN] the stend UI will not show this run live: %v\n", err)
 	}
 }
+
+// errNotTaken is the error of a stend that does not take the progress of the
+// project: without a copy of its tests, or without the route, it answers 404.
+var errNotTaken = errors.New("the stend does not take the progress")
 
 // post posts p to the stend.
 func (r *reporter) post(p hurl.Progress) error {
@@ -107,6 +120,9 @@ func (r *reporter) post(p hurl.Progress) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errNotTaken
+	}
 	if resp.StatusCode != http.StatusNoContent {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("POST %s: %s %s", r.url, resp.Status, bytes.TrimSpace(msg))

@@ -86,7 +86,7 @@ the root of a workspace, and `remigrate` without a manifest. See [stands.md](sta
 | `--source DIR` | `test` | the sources, over the manifest and `~/.stend/config.yaml` |
 | `--no-build` | `test` | test a stand that is up as it runs |
 | `--parallel N` | `test` | run the suites on N copies, 1 to 8; default: `parallel` of the manifest, else 1 |
-| `--url URL` | `suite` | the stend without a manifest; `STEND_URL`, default `http://localhost:8081` |
+| `--url URL` | `suite` | the stend without a manifest, an error with one; `STEND_URL`, default `http://localhost:8081` |
 | `--only SUITE` | `test`, `suite` | only this suite or `.hurl` file of one, [with its resets](tests.md#run-a-part); repeat it for more |
 | `--vars FILE` | `test`, `suite`, `run` | a variables file in place of `vars.env`; repeat it, the later wins |
 | `--data DIR` | `coverage report` | the counters; default: those of the stand, else `report/coverage/data` |

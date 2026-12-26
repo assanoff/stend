@@ -50,7 +50,8 @@ Its three files list the tests in the order of `stend suite`, whichever copy ran
 the reports of two runs compare.
 
 After an error it has the files that ran. When the report of one copy is lost, the run leaves the
-report of the others, with its link.
+report of the others, with its link. When the reports cannot be merged, the earlier report stays and
+the run exits 1, also when every file passed.
 
 ## Coverage
 

@@ -2,6 +2,7 @@ package mockserver
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 
 	"go.yaml.in/yaml/v3"
@@ -43,12 +44,25 @@ func readSourceText(path string) (string, error) {
 	return string(data), err
 }
 
-// replaceFile atomically replaces path with data.
+// replaceFile atomically replaces path with data. The file keeps its mode
+// and owner; a new one gets the owner of its directory. In a stand this is
+// root writing into the checkout of a user, who goes on editing the file.
 func replaceFile(path string, data []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
+	like, err := os.Stat(path)
+	if err == nil {
+		err = os.Chmod(tmp, like.Mode().Perm())
+	} else {
+		like, err = os.Stat(filepath.Dir(path))
+	}
+	if err != nil {
+		return err
+	}
+	// Only root may give a file away: written by another user it is theirs.
+	_ = copyOwner(tmp, like)
 	return os.Rename(tmp, path)
 }
 
@@ -121,8 +135,9 @@ func sameStub(a, b *mock.Stub) bool {
 // editing it at the node level: entries whose stub is unchanged stay
 // byte for byte (comments and layout included), changed entries are
 // re-encoded keeping the comments around them, entries without a stub
-// are removed and new stubs are appended. A missing file, or one that is
-// not a YAML list, is rewritten from scratch.
+// are removed and new stubs are appended. A file whose entries are all
+// unchanged is not written: encoding alone would change its layout. A
+// missing file, or one that is not a YAML list, is rewritten from scratch.
 func syncSource(path string, stubs []*mock.Stub) error {
 	if path == "" {
 		return nil
@@ -145,6 +160,7 @@ func syncSource(path string, stubs []*mock.Stub) error {
 	}
 	placed := make(map[string]bool, len(wanted))
 	kept := make([]*yaml.Node, 0, len(wanted))
+	unchanged := 0
 
 	for _, entry := range list.Content {
 		var old mock.Stub
@@ -159,6 +175,7 @@ func syncSource(path string, stubs []*mock.Stub) error {
 		placed[key] = true
 		if sameStub(&old, want) {
 			kept = append(kept, entry)
+			unchanged++
 			continue
 		}
 		node, err := stubNode(want)
@@ -182,6 +199,9 @@ func syncSource(path string, stubs []*mock.Stub) error {
 		placed[key] = true
 	}
 
+	if unchanged == len(list.Content) && unchanged == len(kept) {
+		return nil
+	}
 	list.Content = kept
 	out, err := codec.YAMLTwoSpace(&doc)
 	if err != nil {

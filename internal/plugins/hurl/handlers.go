@@ -457,19 +457,25 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 		runCtx = context.WithoutCancel(runCtx)
 	}
 
-	// If the suite defines a matrix, run the files once per combination, injecting
-	// its values as --variable (on top of vars.env). The UI can't expand app-env
-	// keys (no docker access to restart the container), so they are left out of the
-	// UI matrix with a warning.
-	// Only a suite that runs alone has a matrix here (resolveRun).
-	hurlMatrix, appEnvMatrix := hurlcore.FilterMatrix(suites[0].Matrix, suites[0].AppEnv)
-	variants, dropped := hurlcore.ExpandMatrix(hurlMatrix)
-	if len(appEnvMatrix) > 0 {
-		names := make([]string, 0, len(appEnvMatrix))
-		for _, mv := range appEnvMatrix {
-			names = append(names, mv.Name)
+	// A suite with a matrix runs its files once per combination, with its values as
+	// --variable (on top of vars.env). The UI can't expand app-env keys (no docker
+	// access to restart the container), so they are left out of the UI matrix with a
+	// warning.
+	var files []string
+	total := 0 // file runs: files × matrix variants
+	for i, s := range suites {
+		var appEnvMatrix []hurlcore.MatrixVar
+		suites[i].Matrix, appEnvMatrix = hurlcore.FilterMatrix(s.Matrix, s.AppEnv)
+		if len(appEnvMatrix) > 0 {
+			names := make([]string, 0, len(appEnvMatrix))
+			for _, mv := range appEnvMatrix {
+				names = append(names, mv.Name)
+			}
+			emit("⚠ " + s.Name + ": the app-env matrix (" + strings.Join(names, ", ") + ") needs a container restart — run it via `stend suite` (CLI), not in the UI")
 		}
-		emit("⚠ the app-env matrix (" + strings.Join(names, ", ") + ") needs a container restart — run it via `stend suite` (CLI), not in the UI")
+		variants, _ := hurlcore.ExpandMatrix(suites[i].Matrix)
+		files = append(files, s.Files...)
+		total += len(s.Files) * max(1, len(variants))
 	}
 
 	// A test run goes to the live progress of the navigation, file by file; a run
@@ -477,11 +483,7 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	var track *liveTrack
 	stopped := false // a reset failed: no file runs after it
 	if !httpMode {
-		var files []string
-		for _, s := range suites {
-			files = append(files, s.Files...)
-		}
-		track = m.trackRun(r, files, len(files)*max(1, len(variants)))
+		track = m.trackRun(r, files, total)
 		defer func() { track.end(stopped) }()
 	}
 
@@ -544,26 +546,27 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var passed, failed int
-	if len(variants) == 0 {
-		for _, s := range suites {
+	for _, s := range suites {
+		if stopped {
+			break
+		}
+		variants, dropped := hurlcore.ExpandMatrix(s.Matrix)
+		if len(variants) == 0 {
 			p, f := runSuite(s, nil)
 			passed += p
 			failed += f
-			if stopped {
-				break
-			}
+			continue
 		}
-	} else {
 		if dropped > 0 {
-			emit(fmt.Sprintf("⚠ matrix truncated to %d variants, %d dropped", hurlcore.MaxMatrixVariants, dropped))
+			emit(fmt.Sprintf("⚠ %s: matrix truncated to %d variants, %d dropped", s.Name, hurlcore.MaxMatrixVariants, dropped))
 		}
-		emit(fmt.Sprintf("matrix: %d variant(s) — %s", len(variants), hurlcore.MatrixSummary(hurlMatrix)))
+		emit(fmt.Sprintf("%s: matrix, %d variant(s) — %s", s.Name, len(variants), hurlcore.MatrixSummary(s.Matrix)))
 		for _, v := range variants {
 			if stopped {
 				break
 			}
 			emit("── variant: " + v.Label + " ──")
-			p, f := runSuite(suites[0], v.Vars)
+			p, f := runSuite(s, v.Vars)
 			passed += p
 			failed += f
 			emit(fmt.Sprintf("   variant %s: passed=%d failed=%d", v.Label, p, f))
@@ -842,8 +845,7 @@ func (m *Module) reportFiles() http.Handler {
 
 // resolveRun returns the suites to run, at least one and each with a file: the
 // one of ?suite=, all of them for suite=all, or that of ?file= with this file
-// alone. Only a suite named by ?suite= has its matrix. The file must be inside
-// <serviceDir>/tests.
+// alone, without its matrix. The file must be inside <serviceDir>/tests.
 func (m *Module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
 	svc, err := m.resolveService(r)
 	if err != nil {
@@ -867,7 +869,6 @@ func (m *Module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
 	for _, s := range svc.Collection.Suites {
 		switch {
 		case name == "all" && len(s.Files) > 0:
-			s.Matrix = nil
 			suites = append(suites, s)
 		case name == s.Name && len(s.Files) == 0:
 			return nil, fmt.Errorf("suite is empty: %s", name)

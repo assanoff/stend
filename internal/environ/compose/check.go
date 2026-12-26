@@ -17,8 +17,8 @@ import (
 // of a generated sidecar. All problems are reported at once, each with the
 // file and key of the manifest:
 //
-//   - app.service and the services of reset.remigrate are services of the
-//     compose files;
+//   - app.service and the services of reset.remigrate and reset.seed are
+//     services of the compose files;
 //   - the application publishes app.port when the stand checks its
 //     app.health there;
 //   - a sidecar the compose files describe publishes stend.port: up waits
@@ -56,6 +56,12 @@ func Check(env *environ.Env, cfg *Config, version string) error {
 		}
 		key := fmt.Sprintf("reset.remigrate[%d].service", i)
 		if err := hasService(m, cfg, key, s.Service); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if name := m.Reset.Seed.Service; name != "" && name != m.Stend.Service {
+		err := hasService(m, cfg, "reset.seed.service", name)
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -35,18 +35,19 @@ and so does `/api/docs` on a running stend.
 | Mock server | `/api/mockserver` | always |
 | Hurl runner | `/api/hurl` | always |
 | Scenario builder | `/api/scenario` | always |
-| Querier: SQL | `/api/querier` | `postgres.env` is complete |
-| Publisher | `/api/publisher` | `rabbitmq.env` is complete |
-| Consumer | `/api/consumer` | `rabbitmq.env` is complete, and `consumer-config.yml` has at least one consumer |
+| Querier: SQL | `/api/querier` | every variable of `postgres.env` is set, in the file or in the environment |
+| Publisher | `/api/publisher` | the same for `rabbitmq.env` |
+| Consumer | `/api/consumer` | the same for `rabbitmq.env`, and `consumer-config.yml` has at least one consumer |
 | WebSocket | `/api/websocket` | `centrifugo.env` is complete |
 | Docker | `/api/docker` | `STEND_DOCKER_PROJECT` is set and the Docker socket exists |
 | gRPC bridge | `/api/grpc` | `GRPC_TARGET` is set, in `grpc.env` or in the environment |
 
 In a stand the files come from [the manifest](manifest.md#the-sidecar): `stend.postgres`,
 `stend.rabbitmq`, `stend.consumers`, `stend.centrifugo`, `stend.docker` and `stend.grpc`. Otherwise
-`stend serve` reads them from its working directory, `/opt/stend` in the image. A missing file
-turns its module off, an incomplete one turns it off with a warning in the log. A variable already
-set in the environment wins over the same key in a file.
+`stend serve` reads them from its working directory, `/opt/stend` in the image. A variable already
+set in the environment wins over the same key in a file. A module without its variables is off; one
+that has only a part of them is off with a warning in the log. The log names the host that the
+querier and the broker modules use.
 
 ### Mock server
 
@@ -72,7 +73,8 @@ matchers, delays, dynamic responses and the proxy.
 - The mocks file is loaded only when the current session has no mocks. Sessions and their history
   survive restarts.
 - Mocks edited in the UI or loaded with `stend mocks load` are written back to that file, so it can
-  live in git next to the tests. Mocks added through `/api/mockserver/api/*` stay in memory.
+  live in git next to the tests. It keeps its owner, and a load that changes no mock leaves it as it
+  is. Mocks added through `/api/mockserver/api/*` stay in memory.
 
 ### Querier
 
@@ -161,9 +163,8 @@ Run one of the two by hand, or in `build.run`, which runs in the sources. `GRPC_
 relative to the [`dir`](manifest.md#grpc) of the manifest, here `e2e`, or to the working directory
 of `stend serve`. The file is read at every call, so a new set needs no restart.
 
-A changed value of `stend.grpc`, as of the config of any module, needs `stend up` and then
-`stend restart stend`: `stend up` alone leaves a running sidecar with the old one
-([backlog](backlog/up-keeps-old-module-config.md)).
+A changed value of `stend.grpc`, as of the config of any module, is applied by the next `stend up`,
+which recreates the sidecar.
 
 A test calls `POST /api/grpc/<service>/<method>`. The service of these examples, `shop.v1.Orders`,
 is made up: no project here serves it.
@@ -257,6 +258,9 @@ did not start ([examples/running-env](../examples/running-env/)). It logs JSON o
 | `--workspace` | `STEND_WORKSPACE` | working directory | the root of the tests of the UI |
 | `--mocks-dir` | `STEND_MOCKS_DIR` | `sessions` | where mock sessions are kept |
 | `--initial-mocks` | `STEND_INITIAL_MOCKS` | none | a YAML file of mocks loaded at startup |
+
+For a Service named `stend` Kubernetes sets `STEND_PORT=tcp://…` in the pods of its namespace: stend
+does not use such a value, and warns of it.
 
 `HURL_VAR_<name>` is passed as `--variable <name>=<value>` to the runs started in the UI, on top of
 `vars.env`. To edit tests in the UI of a `stend serve` on this machine, have `hurlfmt` on `PATH`: it

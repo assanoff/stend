@@ -99,19 +99,26 @@ func progressEqual(a, b hurl.Progress) bool {
 	return string(ja) == string(jb)
 }
 
-// TestReporterStendAway: a stend that is down or too old to take the progress
-// gets one warning and no more posts; the run goes on without it.
+// TestReporterStendAway: a stend that is down gets one warning, one that has
+// nowhere to show the run one note that does not blame the service, and both
+// no more posts; the run goes on without it.
 func TestReporterStendAway(t *testing.T) {
 	old := newStend(t, http.StatusNotFound, http.StatusOK)
+	broken := newStend(t, http.StatusInternalServerError, http.StatusOK)
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
 	tests := []struct {
-		name  string
-		base  string
-		posts int
+		name string
+		base string
+		want string // the start of the only line
 	}{
-		{name: "stend without the progress", base: old.URL, posts: 1},
-		{name: "stend down", base: down.URL},
+		{name: "stend without the tests", base: old.URL, want: "[INFO] the " +
+			"stend UI does not show this run live: that stend has no copy of " +
+			"the tests of p, or is too old\n"},
+		{name: "stend that fails", base: broken.URL, want: "[WARN] the stend " +
+			"UI will not show this run live: POST "},
+		{name: "stend down", base: down.URL, want: "[WARN] the stend UI " +
+			"will not show this run live: "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -122,8 +129,9 @@ func TestReporterStendAway(t *testing.T) {
 			r.running("/p/tests/01.s/01.a.hurl")
 			r.end(false)
 
-			if n := strings.Count(warn.String(), "[WARN]"); n != 1 {
-				t.Errorf("%d warnings, want 1: %q", n, warn.String())
+			if got := warn.String(); !strings.HasPrefix(got, tt.want) ||
+				strings.Count(got, "\n") != 1 {
+				t.Errorf("printed %q, want one line %q", got, tt.want)
 			}
 		})
 	}

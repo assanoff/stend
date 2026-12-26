@@ -1701,17 +1701,6 @@ func TestManifestOff(t *testing.T) {
 	}
 }
 
-func TestRemigrates(t *testing.T) {
-	for spec, want := range map[string]bool{
-		"": false, "none": false, "truncate:a": false,
-		"truncate-restart:a,b": false, "remigrate": true, "recreate": true,
-	} {
-		if got := remigrates(spec); got != want {
-			t.Errorf("remigrates(%q) = %v, want %v", spec, got, want)
-		}
-	}
-}
-
 // TestSuite_ReportOnce: hurl costs one exec for a file, whatever the number
 // of files, and the report is copied out of the sidecar once, at the end of the
 // run, also when a reset stops it. A copy that fails is tried again; when

@@ -2,6 +2,8 @@ package compose
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -40,6 +42,11 @@ const (
 	// services are reached there, by the names of stend.aliases.
 	mockPort = 8080
 )
+
+// modulesLabel holds a hash of the module files of a generated sidecar. stend
+// serve reads them only when it starts, and compose does not look into them:
+// with the label it recreates the sidecar when one of them changes.
+const modulesLabel = "stend.io/modules"
 
 // The health check of a generated sidecar in its compose file: compose
 // runs it every healthInterval, and the sidecar is unhealthy after
@@ -167,7 +174,7 @@ func WriteSidecar(env *environ.Env, cfg *Config, version string) error {
 		if err != nil {
 			return err
 		}
-		data, err := sidecar(env, cfg, image, slices.Sorted(maps.Keys(mods)))
+		data, err := sidecar(env, cfg, image, mods)
 		if err != nil {
 			return err
 		}
@@ -204,8 +211,8 @@ func writePrivate(path string, data []byte) error {
 }
 
 // sidecar returns the compose file of the generated sidecar of the stand
-// env, whose compose files give cfg. It mounts the module files named
-// files, from the state directory. The sidecar
+// env, whose compose files give cfg. It mounts the module files, given by
+// name, from the state directory. The sidecar
 //
 //   - runs image with the API on stend.port, published like the ports of
 //     the override file, and the mock engine on mockPort inside the stand;
@@ -219,7 +226,7 @@ func writePrivate(path string, data []byte) error {
 //   - waits for what the application waits for, and the application waits
 //     until the sidecar is healthy.
 func sidecar(env *environ.Env, cfg *Config, image string,
-	files []string) ([]byte, error) {
+	files map[string][]byte) ([]byte, error) {
 	m := env.Manifest
 	app := cfg.Services[m.App.Service]
 	port := strconv.Itoa(m.Stend.Port)
@@ -279,7 +286,7 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 		}
 	}
 	mounts.Content = append(mounts.Content, reportMounts(env)...)
-	for _, f := range files {
+	for _, f := range slices.Sorted(maps.Keys(files)) {
 		mounts.Content = append(mounts.Content,
 			bind(filepath.Join(env.StateDir(), f), workDir+"/"+f, true))
 	}
@@ -296,7 +303,11 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 	add(health, "timeout", str(healthTimeout))
 	add(health, "retries", integer(healthRetries))
 	add(s, "healthcheck", health)
-	add(s, "labels", managed())
+	labels := managed()
+	if len(files) > 0 {
+		add(labels, modulesLabel, str(hashFiles(files)))
+	}
+	add(s, "labels", labels)
 
 	healthy := mapping()
 	add(healthy, "condition", str("service_healthy"))
@@ -316,6 +327,15 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 	doc := mapping()
 	add(doc, "services", services)
 	return encode(doc, env.ID(), "sidecar file")
+}
+
+// hashFiles returns a hash of the names and the contents of files.
+func hashFiles(files map[string][]byte) string {
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		_, _ = fmt.Fprintf(h, "%s %d\n%s", name, len(files[name]), files[name])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // sidecarProblems reports what keeps a generated sidecar of the project m,

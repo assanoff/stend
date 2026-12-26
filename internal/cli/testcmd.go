@@ -47,6 +47,7 @@ func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
 	if err != nil {
 		return err
 	}
+	warnStendURL(s.stderr)
 	n, err := c.copies(t.env.Manifest)
 	if err != nil {
 		return err

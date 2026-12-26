@@ -8,9 +8,11 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strconv"
+	"strings"
 
 	skconfig "github.com/assanoff/skit/config"
 	"github.com/jessevdk/go-flags"
@@ -23,7 +25,7 @@ type Opts struct {
 
 	Serve    ServeCommand    `command:"serve"    description:"start stend in a stand, its sidecar (mock engine + querier + publisher/consumer + websocket + admin API)"`
 	Run      runCommand      `command:"run"      description:"run a .hurl file or directory" long-description:"stend run applies no resets of suite.conf and records nothing in the history. For a run with resets, stend suite --only runs one suite or file on a stand that is up."`
-	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"--only runs a part of the suites, with their resets, as a full run does. Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, --url is ignored, and a stand on which another recorded run is running is refused. Every run is recorded in the history of this machine (~/.stend/, or STEND_HOME), which stend runs and stend server show; STEND_HISTORY=0 turns that off."`
+	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"--only runs a part of the suites, with their resets, as a full run does. Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, --url is an error, STEND_URL is not used, and a stand on which another recorded run is running is refused. Every run is recorded in the history of this machine (~/.stend/, or STEND_HOME), which stend runs and stend server show; STEND_HISTORY=0 turns that off."`
 	Test     testCommand     `command:"test"     description:"bring up the stand of the project, or rebuild what changed in one that is up, run every suite in it and print its addresses" long-description:"stend test [DIR] is stend up followed by stend suite in the project in DIR (default: here), found as every command finds it: DIR means the same as -C DIR, and with -C a relative DIR starts there. A stand that is up is built again with the sources (unless --source names others), ports and coverage stend up last gave it, and compose recreates only what changed, so a stale build is never tested; --no-build tests it as it runs. The coverage report, which restarts the application, is built only with --report. --parallel N (or parallel: N in the manifest) spreads the suites over N copies of the stand, which run them side by side and take the memory of N stands; without it there is one stand. --only runs a part of the suites, with their resets, on no more copies than suites. The stand stays up: stend down removes it, and its copies. A project needs .stend/stend.yaml."`
 	Mocks    mocksCommand    `command:"mocks"    description:"manage mocks: load|list|reset"`
 	DB       dbCommand       `command:"db"       description:"querier from the CLI: query|truncate|exec|insert|update"`
@@ -66,6 +68,7 @@ var startDir string
 // error → 1, a command that ends with an exitCode → that code. go-flags
 // prints the errors of the parse and of the command itself.
 func Execute() {
+	dropServicePort(os.Stderr)
 	startEnviron = os.Environ()
 	// without it the hints of stend test take the directory it runs in
 	startDir, _ = os.Getwd()
@@ -80,6 +83,10 @@ func Execute() {
 	var opts Opts
 	var code exitCode
 	p := skconfig.NewParser(&opts)
+	url := p.Find("suite").FindOptionByLongName("url")
+	opts.Suite.urlFlag = func() bool {
+		return url.IsSet() && !url.IsSetDefault() // STEND_URL is a default
+	}
 	p.CommandHandler = commandHandler(&code)
 	if _, err := p.Parse(); err != nil {
 		if skconfig.IsHelp(err) {
@@ -90,6 +97,20 @@ func Execute() {
 	if code != 0 {
 		os.Exit(int(code))
 	}
+}
+
+// dropServicePort unsets a STEND_PORT that Kubernetes made: for a Service
+// named stend it gives every pod of the namespace STEND_PORT=tcp://<ip>:<port>.
+// go-flags would refuse it as the number of --port, in every command.
+func dropServicePort(stderr io.Writer) {
+	v := os.Getenv("STEND_PORT")
+	if !strings.HasPrefix(v, "tcp://") {
+		return
+	}
+	_ = os.Unsetenv("STEND_PORT")
+	_, _ = fmt.Fprintf(stderr, "[WARN] STEND_PORT=%s is not used: Kubernetes "+
+		"sets it for a Service named stend; enableServiceLinks: false in the "+
+		"spec of the pod turns that off\n", v)
 }
 
 // exitCode is the exit code of a program a command ran for the user, such

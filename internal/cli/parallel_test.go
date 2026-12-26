@@ -958,6 +958,44 @@ func TestParallel_Report_NotCopied(t *testing.T) {
 	}
 }
 
+// TestParallel_Report_NotMerged: a run whose files passed fails, as on one
+// stand, when the reports of its copies cannot be put together: a CI job
+// would else be green without a report, or with that of an earlier run.
+func TestParallel_Report_NotMerged(t *testing.T) {
+	tc, _ := newReportCase(t, 0, noReset("01.s", "02.s"))
+	report := filepath.Join(tc.root, ".stend", "state", "report")
+	if err := os.RemoveAll(report); err != nil {
+		t.Fatal(err)
+	}
+	writeProject(t, tc.root, map[string]string{
+		".stend/state/report": "a file where the report goes"})
+	var reports fakeReports
+	tc.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+		switch {
+		case isHurl(cmd):
+			return reports.run(cmd)
+		case cmd[0] == "tar":
+			return reports.tar(cmd, s.Stdout)
+		}
+		return 0
+	}
+	c := parallelTest(2)
+	c.Report = true
+	out, errOut, err := tc.run(t, c)
+	const want = "merge the reports of the copies: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("err = %v, want %q\n%s", err, want, errOut)
+	}
+	if !strings.Contains(out, "SUITE: passed=4 failed=0 (files=4)\n") ||
+		strings.Contains(out, "[REPORT]") {
+		t.Errorf("stdout:\n%s\nwant the totals and no report", out)
+	}
+	run := onlyRun(t, tc.tb.s.Home)
+	if run.Status != history.Passed || run.Error != err.Error() {
+		t.Errorf("run %+v, want it passed with the error %q", run, err)
+	}
+}
+
 // TestParallel_Report_Warnings: a copy that does not come up leaves the
 // earlier report; an application that does not write its counters costs the
 // coverage report, and one that runs without coverage is named.

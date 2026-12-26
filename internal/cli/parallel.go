@@ -209,10 +209,16 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 		rep.end(err != nil)
 		return err
 	})
+	totals := sumTotals(copies)
 	if c.Report {
 		merged, errMerge := mergeReports(t.report, copies, suites)
 		if errMerge != nil {
+			// the error of the run may be another: a failed file or reset
 			fmt.Fprintf(s.stderr, "[WARN] report: %v\n", errMerge)
+			if totals.reportErr == nil {
+				totals.reportErr = fmt.Errorf("merge the reports of the "+
+					"copies: %w", errMerge)
+			}
 		}
 		if merged {
 			report = t.report
@@ -224,7 +230,7 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 	if report != "" {
 		printReportLink(s.stdout, report)
 	}
-	return report, printTotals(s.stdout, sumTotals(copies))
+	return report, printTotals(s.stdout, totals)
 }
 
 // sumTotals returns the totals of all copies, with the first report that
