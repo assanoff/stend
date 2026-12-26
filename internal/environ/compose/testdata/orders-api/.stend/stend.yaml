@@ -13,6 +13,7 @@ app: { service: app, port: 8080, health: /health }
 stend:
   aliases: [payments]
   postgres: { DB_HOST: postgres, DB_USER: orders, DB_PASS: orders, DB_NAME: orders }
+  grpc: { GRPC_TARGET: "app:9090" }
 vars: { host: "app:8080", stend_host: "localhost:8081" }
 reset:
   remigrate:

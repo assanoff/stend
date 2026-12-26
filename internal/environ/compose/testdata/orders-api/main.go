@@ -2,7 +2,7 @@
 // orders in PostgreSQL and charges each new one at payments, a service its
 // stand stubs with the mock engine of stend.
 //
-//	orders-api           serve the API on :8080
+//	orders-api           serve the API on :8080, gRPC health on :9090
 //	orders-api migrate   drop the orders and create the table again
 //
 // DATABASE_URL names the database, PAYMENTS_URL the payments service;
@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,6 +26,10 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 )
 
 const schema = `CREATE TABLE IF NOT EXISTS orders (
@@ -90,6 +95,18 @@ func run() error {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
+
+	// The gRPC API: the health service of grpc-go, described by reflection.
+	l, err := net.Listen("tcp", ":9090")
+	if err != nil {
+		return err
+	}
+	rpc := grpc.NewServer()
+	healthpb.RegisterHealthServer(rpc, health.NewServer())
+	reflection.Register(rpc)
+	go func() { _ = rpc.Serve(l) }()
+	defer rpc.Stop()
+
 	log.Print("orders-api listens on :8080")
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err

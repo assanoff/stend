@@ -8,4 +8,5 @@
 /postgres.env
 /rabbitmq.env
 /centrifugo.env
+/grpc.env
 /consumer-config.yml

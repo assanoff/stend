@@ -145,6 +145,7 @@ stend:
     CENTRIFUGO_WS_URL: ws://centrifugo:8000/connection/websocket
     CENTRIFUGO_TOKEN_SECRET: ${CENTRIFUGO_SECRET}
     CENTRIFUGO_SUBSCRIPTION_SECRET: ${CENTRIFUGO_SECRET}
+  grpc: { GRPC_TARGET: "app:9090" }
   consumers: [{ name: orders, exchange: orders, queue: stend.orders }]
 ```
 
@@ -156,9 +157,31 @@ stend:
 | `aliases` | none | the names of the stubbed services: `prices` answers as `http://prices:8080` |
 | `docker` | `false` | `true` mounts the Docker socket for `/api/docker` |
 | `postgres`, `rabbitmq`, `centrifugo`, `consumers` | off | the config of the modules, with the keys of [Modules](sidecar.md#modules) |
+| `grpc` | off | the gRPC server of the service, for [`/api/grpc`](#grpc) |
 
 `DB_PORT` defaults to 5432, `EVENTSOURCE_PORT` to 5672, `EVENTSOURCE_USER` and
 `EVENTSOURCE_PASSWORD` to `guest`. `consumers` need `rabbitmq`.
+
+#### gRPC
+
+`stend.grpc` lets a hurl file call the gRPC API of the service with JSON, by
+`POST /api/grpc/<service>/<method>`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `GRPC_TARGET` | | required: the gRPC server, a service of the stand and its port, plaintext |
+| `GRPC_DESCRIPTORS` | server reflection | a descriptor set, for a server without reflection |
+
+The path of the set is relative to `dir`, and the file is in `tests/`, `mocks/` or `scenarios/`,
+which the sidecar sees: `GRPC_DESCRIPTORS: mocks/orders.binpb`. It must hold the imports too:
+
+```sh
+buf build -o e2e/mocks/orders.binpb
+protoc --include_imports --descriptor_set_out=e2e/mocks/orders.binpb orders.proto
+```
+
+Run one of them by hand, or in `build.run`, which runs in the sources. The bridge reads the file at
+every call, so a new set needs no restart.
 
 ## Variables and secrets
 

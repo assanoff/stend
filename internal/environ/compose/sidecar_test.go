@@ -100,6 +100,8 @@ func TestWriteSidecar_Golden(t *testing.T) {
 					"CENTRIFUGO_TOKEN_SECRET":        "token-secret",
 					"CENTRIFUGO_SUBSCRIPTION_SECRET": `ends-in\`,
 				}
+				m.Stend.GRPC = map[string]string{"GRPC_TARGET": "app:9090",
+					"GRPC_DESCRIPTORS": "mocks/orders.binpb"}
 				m.Stend.Consumers = []manifest.Consumer{
 					{Name: "orders", Exchange: "orders", ExchangeType: "topic",
 						RoutingKey: "order.#", Queue: "stend.orders"},
@@ -178,6 +180,7 @@ func TestWriteSidecar_EnvFiles(t *testing.T) {
 		"DB_NAME": "orders"}
 	m.Stend.Rabbitmq = map[string]string{"EVENTSOURCE_HOST": "rabbitmq",
 		"EVENTSOURCE_PASSWORD": `p"`}
+	m.Stend.GRPC = map[string]string{"GRPC_TARGET": "app:9090"}
 	if err := WriteSidecar(env, sidecarConfig(t), "v1.4.0"); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +194,8 @@ func TestWriteSidecar_EnvFiles(t *testing.T) {
 		{"rabbitmq.env", map[string]string{"EVENTSOURCE_HOST": "rabbitmq",
 			"EVENTSOURCE_PORT": "5672", "EVENTSOURCE_USER": "guest",
 			"EVENTSOURCE_PASSWORD": `p"`}},
+		// an optional key that is not set is not written
+		{"grpc.env", map[string]string{"GRPC_TARGET": "app:9090"}},
 	}
 	for _, tt := range tests {
 		got, err := godotenv.Read(filepath.Join(env.StateDir(), tt.file))
@@ -334,6 +339,9 @@ stend:
     CENTRIFUGO_TOKEN_SECRET: 'a b"'
   consumers:
     - queue: stend.orders
+  grpc:
+    GRPC_DESCRIPTORS: ""
+    GRPC_TARGETS: app:9090
 `
 	err := os.WriteFile(filepath.Join(root, ".stend", "stend.yaml"),
 		[]byte(manifestFile), 0o644)
@@ -364,6 +372,9 @@ stend:
 			"centrifugo.env",
 		".stend/stend.yaml: " +
 			"stend.centrifugo.CENTRIFUGO_SUBSCRIPTION_SECRET: required",
+		".stend/stend.yaml:16: stend.grpc.GRPC_TARGETS: unknown key; the " +
+			"keys are GRPC_TARGET, GRPC_DESCRIPTORS",
+		".stend/stend.yaml: stend.grpc.GRPC_TARGET: required",
 		".stend/stend.yaml:13: stend.consumers: the consumers need " +
 			"stend.rabbitmq",
 		".stend/stend.yaml:4: stend.port: 8080 is the port of the mock " +

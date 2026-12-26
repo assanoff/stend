@@ -12,7 +12,7 @@ import (
 // go-flags tag (the skit idiom; internal/cli parses them with skit `config`).
 // Embedded into the CLI Opts as the serve surface. Plugin infrastructure
 // configuration is loaded separately from optional `*.env` files
-// (postgres.env/rabbitmq.env/centrifugo.env) — see loadPluginsConfig.
+// (postgres.env/rabbitmq.env/centrifugo.env/grpc.env) — see loadPluginsConfig.
 type Options struct {
 	Port         int    `long:"port"          env:"STEND_PORT"          default:"8081" description:"HTTP server port (admin + API)"`
 	LogLevel     string `long:"log-level"     env:"STEND_LOG_LEVEL"     default:"info" description:"log level: debug|info|warn|error"`
@@ -45,6 +45,7 @@ type PluginsConfig struct {
 	Consumer   ConsumerConfig
 	WebSocket  WebSocketConfig
 	Docker     DockerConfig
+	GRPC       GRPCConfig
 }
 
 // MockServerConfig is the MockServer plugin configuration
@@ -101,6 +102,16 @@ type DockerConfig struct {
 	Enabled bool
 	Socket  string
 	Project string
+}
+
+// GRPCConfig is the gRPC bridge configuration.
+type GRPCConfig struct {
+	Enabled bool
+	// Target is the gRPC server of the service under test, a host:port.
+	Target string
+	// Descriptors is the path of a descriptor set; empty, the bridge asks the
+	// server by reflection.
+	Descriptors string
 }
 
 // LoadConfig builds the configuration from the global settings (opts come from
@@ -166,8 +177,29 @@ func loadPluginsConfig(opts Options) PluginsConfig {
 	}
 
 	plugins.Docker = loadDockerConfig()
+	plugins.GRPC = loadGRPCConfig()
 
 	return plugins
+}
+
+// loadGRPCConfig enables the gRPC bridge when GRPC_TARGET is set, in grpc.env
+// or in the environment.
+func loadGRPCConfig() GRPCConfig {
+	const envFile = "grpc.env"
+	if err := skitconfig.LoadDotenv(envFile); err != nil {
+		slog.Warn("Failed to load gRPC config", "file", envFile, "error", err)
+		return GRPCConfig{}
+	}
+	target := os.Getenv("GRPC_TARGET")
+	if target == "" {
+		if _, err := os.Stat(envFile); err == nil {
+			slog.Warn("gRPC config incomplete, plugin disabled", "file", envFile)
+		}
+		return GRPCConfig{}
+	}
+	slog.Info("gRPC plugin configuration loaded", "target", target)
+	return GRPCConfig{Enabled: true, Target: target,
+		Descriptors: os.Getenv("GRPC_DESCRIPTORS")}
 }
 
 // loadDockerConfig enables the Docker plugin only if the test environment gave

@@ -1,0 +1,4 @@
+HTTP 404 Not Found
+Content-Type: application/json
+
+{"error":"service stend.echo.v1.Inner: not found"}

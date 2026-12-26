@@ -1,0 +1,4 @@
+HTTP 404 Not Found
+Content-Type: application/json
+
+{"error":"method say of stend.echo.v1.Echo: not found; it has Say, Fail, Meta, Unknown, Wait, Watch, Upload"}

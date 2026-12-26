@@ -1,0 +1,4 @@
+HTTP 400 Bad Request
+Content-Type: application/json
+
+{"error":"stend.echo.v1.Echo/Upload is a streaming method: the bridge makes unary calls"}

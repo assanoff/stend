@@ -116,6 +116,7 @@ type Stend struct {
 	Postgres   map[string]string `yaml:"postgres"`
 	Rabbitmq   map[string]string `yaml:"rabbitmq"`
 	Centrifugo map[string]string `yaml:"centrifugo"`
+	GRPC       map[string]string `yaml:"grpc"`
 	Consumers  []Consumer        `yaml:"consumers"`
 }
 

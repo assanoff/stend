@@ -1,0 +1,69 @@
+// The service of the tests, served by server_test.go. After a change:
+//
+//	cd testdata && protoc --include_imports --descriptor_set_out=echo.binpb \
+//	  echo.proto note.proto
+syntax = "proto3";
+
+package stend.echo.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+
+service Echo {
+  // Say answers with the request.
+  rpc Say(Message) returns (Message);
+  // Fail ends with the status of the request.
+  rpc Fail(Failure) returns (Message);
+  // Meta sends the metadata of the call back, in the header and the trailer.
+  rpc Meta(Message) returns (Message);
+  // Unknown answers with an Any of a type that no file describes: in the
+  // message, or in the details of the status when order_id is set.
+  rpc Unknown(Message) returns (Message);
+  // Wait answers never: it waits until the call ends.
+  rpc Wait(Message) returns (Message);
+  rpc Watch(Message) returns (stream Message);
+  rpc Upload(stream Message) returns (Message);
+}
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_TEA = 1;
+}
+
+message Inner {
+  string name = 1;
+}
+
+// Failure has the fields of google.rpc.Status.
+message Failure {
+  int32 code = 1;
+  string message = 2;
+  repeated google.protobuf.Any details = 3;
+}
+
+message Message {
+  string order_id = 1;
+  int64 total_cents = 2;
+  int32 quantity = 3;
+  Kind kind = 4;
+  bytes data = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Duration ttl = 7;
+  google.protobuf.FieldMask mask = 8;
+  google.protobuf.Struct extra = 9;
+  google.protobuf.Value value = 10;
+  google.protobuf.StringValue note = 11;
+  google.protobuf.Any any = 12;
+  repeated string tags = 13;
+  map<string, uint64> counts = 14;
+  optional int32 discount = 15;
+  Inner inner = 16;
+  oneof pay {
+    string card = 17;
+    bool cash = 18;
+  }
+}

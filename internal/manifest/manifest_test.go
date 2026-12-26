@@ -55,6 +55,7 @@ stend:
   postgres: { DB_HOST: postgres, DB_PORT: 5432, DB_USER: app, DB_PASS: app, DB_NAME: orders }
   rabbitmq: { EVENTSOURCE_HOST: rabbitmq }
   centrifugo: { CENTRIFUGO_WS_URL: "ws://centrifugo:9000/connection/websocket" }
+  grpc: { GRPC_TARGET: "app:9090" }
   consumers:
     - { name: orders, exchange: orders, routing_key: order.created, queue: stend.orders, exchange_type: topic }
 vars:  { host: "app:8080", stend_host: "localhost:8081" }
@@ -98,6 +99,7 @@ func TestLoad_Full(t *testing.T) {
 			Centrifugo: map[string]string{
 				"CENTRIFUGO_WS_URL": "ws://centrifugo:9000/connection/websocket",
 			},
+			GRPC: map[string]string{"GRPC_TARGET": "app:9090"},
 			Consumers: []Consumer{{
 				Name: "orders", Exchange: "orders", RoutingKey: "order.created",
 				Queue: "stend.orders", ExchangeType: "topic",
@@ -123,7 +125,7 @@ func TestLoad_Full(t *testing.T) {
 		t.Errorf("Origin(stend.postgres.DB_PORT) = %+v", o)
 	}
 	// a key inside a list has the origin of the list
-	if o := m.Origin("reset.remigrate[0].run"); o != (Origin{File: file, Line: 28}) {
+	if o := m.Origin("reset.remigrate[0].run"); o != (Origin{File: file, Line: 29}) {
 		t.Errorf("Origin(reset.remigrate[0].run) = %+v", o)
 	}
 }

@@ -1,0 +1,9 @@
+// A file that echo.proto does not import: its message reaches the service only
+// in a google.protobuf.Any.
+syntax = "proto3";
+
+package stend.note.v1;
+
+message Note {
+  string text = 1;
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/assanoff/stend/internal/deps"
 	"github.com/assanoff/stend/internal/plugins/consumer"
 	dockermod "github.com/assanoff/stend/internal/plugins/docker"
+	"github.com/assanoff/stend/internal/plugins/grpcbridge"
 	hurlmod "github.com/assanoff/stend/internal/plugins/hurl"
 	"github.com/assanoff/stend/internal/plugins/mockserver"
 	"github.com/assanoff/stend/internal/plugins/publisher"
@@ -146,6 +147,14 @@ func registerPlugins(ctx context.Context, server *core.Server, config *core.Conf
 		plugin := dockermod.New(config.Plugins.Docker.Socket, config.Plugins.Docker.Project)
 		if err := server.RegisterPlugin(plugin, true, nil); err != nil {
 			slog.Error("Failed to register Docker plugin", "error", err)
+		}
+	}
+
+	// gRPC bridge — calls of the service's gRPC API made with JSON.
+	if cfg := config.Plugins.GRPC; cfg.Enabled {
+		plugin := grpcbridge.New(cfg.Target, cfg.Descriptors)
+		if err := server.RegisterPlugin(plugin, true, nil); err != nil {
+			slog.Error("Failed to register gRPC plugin", "error", err)
 		}
 	}
 

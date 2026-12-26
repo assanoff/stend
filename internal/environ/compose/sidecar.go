@@ -54,9 +54,10 @@ const (
 // turns on: an env file with all of keys, written from a map of the
 // manifest's stend.
 type module struct {
-	key  string   // of the manifest
-	file string   // in the working directory and in the state directory
-	keys []string // of the file; the module needs all of them
+	key      string   // of the manifest
+	file     string   // in the working directory and in the state directory
+	keys     []string // of the file; the module needs all of them
+	optional []string // of the file; written only when the manifest sets them
 	// defaults are the values of the server's official image, which a
 	// stand rarely changes.
 	defaults map[string]string
@@ -94,12 +95,21 @@ var modules = []module{
 			return s.Centrifugo
 		},
 	},
+	{
+		key:      "stend.grpc",
+		file:     "grpc.env",
+		keys:     []string{"GRPC_TARGET"},
+		optional: []string{"GRPC_DESCRIPTORS"},
+		values: func(s *manifest.Stend) map[string]string {
+			return s.GRPC
+		},
+	},
 }
 
 // ModuleKeys returns the keys of the module of the sidecar that the key of
 // the manifest turns on, such as stend.postgres, in the order of its env
-// file; nil for a key of no module. A key the stand rarely changes has a
-// default.
+// file, without the optional ones; nil for a key of no module. A key the
+// stand rarely changes has a default.
 func ModuleKeys(key string) []string {
 	for _, md := range modules {
 		if md.key == key {
@@ -391,22 +401,25 @@ func moduleFiles(m *manifest.Manifest) (map[string][]byte, error) {
 func envFile(m *manifest.Manifest, md module,
 	values map[string]string) ([]byte, error) {
 	var errs []error
+	known := slices.Concat(md.keys, md.optional)
 	for _, k := range slices.Sorted(maps.Keys(values)) {
-		if !slices.Contains(md.keys, k) {
+		if !slices.Contains(known, k) {
 			errs = append(errs, m.Problem(md.key+"."+k,
-				"unknown key; the keys are %s", strings.Join(md.keys, ", ")))
+				"unknown key; the keys are %s", strings.Join(known, ", ")))
 		}
 	}
 	var b strings.Builder
 	b.WriteString("# Written by stend from " + md.key +
 		" of the manifest on every up: edits are lost.\n")
-	for _, k := range md.keys {
+	for _, k := range known {
 		v, ok := values[k]
 		if !ok {
 			v = md.defaults[k]
 		}
 		if v == "" {
-			errs = append(errs, m.Problem(md.key+"."+k, "required"))
+			if !slices.Contains(md.optional, k) {
+				errs = append(errs, m.Problem(md.key+"."+k, "required"))
+			}
 			continue
 		}
 		ev, ok := envValue(v)
