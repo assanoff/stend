@@ -258,7 +258,7 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 | Method and path | Query | Body | Response |
 |---|---|---|---|
 | `GET /mocks` (only under `/api`) | `session`, `id` | - | mocks of the session (or the one with `id`) |
-| `POST /mocks` | `reset=true`, `session=<name>` | list of Mocks | all mocks of the current session |
+| `POST /mocks` | `reset=true`, `session=<name>` | Mock or list of Mocks | all mocks of the current session |
 | `PUT /mocks/{id}` | `session` | Mock | the updated mock; **404** unknown id |
 | `DELETE /mocks/{id}` | `session` | - | **204** |
 | `POST /mocks/lock` | - | list of mock ids | the affected mocks |
@@ -278,9 +278,10 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 Details:
 
 - `POST /mocks`: `reset=true` resets first (as `POST /reset`); `session=<name>` first starts a new
-  session with that name. Each mock gets an id in `state.id`. Send a list, also for one mock: a
-  single JSON object is read as a short form with only the method (default `GET`), path, status,
-  body and times, and the rest of it is dropped.
+  session with that name. Each mock gets an id in `state.id`. One mock may be sent as a
+  JSON object, which means the same as in a list. An object with dotted keys, such as
+  `{"request.path": "/x"}`, and a form-encoded body are a short form. It has only `request.method`
+  (default `GET`), `request.path`, `response.status`, `response.body` and `context.times`.
 - `GET /history` filters: `path` is a regular expression on the request path, `method` an exact
   method, `status` an exact response status, `only_failed=true` keeps responses with status 400
   and above. `limit` keeps the first N matching entries in arrival order: 200 by default, values
@@ -297,7 +298,7 @@ UI-only routes under `/api/mockserver` (HTML):
 | `POST /api/mockserver/fragments/session-verify`, `POST /api/mockserver/fragments/import` | verify, import sessions |
 | `POST /api/mockserver/mocks/source` | save raw YAML to the mocks file and reload the session |
 | `POST /api/mockserver/mocks/reload` | reload the session's mocks from the mocks file |
-| `POST /api/mockserver/fragments/mock`, `PUT /api/mockserver/fragments/mock/{id}` | mock editor: create / update a mock from the editor form (flat JSON); answers HTML, 4xx with an alert |
+| `POST /api/mockserver/fragments/mock`, `PUT /api/mockserver/fragments/mock/{id}` | mock editor: create / update a mock from the editor form (flat JSON); answers HTML, 4xx with an alert. An update keeps the conditions on body fields unless the form sets a body matcher |
 | `POST /api/mockserver/fragments/mock/{id}/lock`, `.../unlock` | lock / unlock a mock of the current session; answers its card |
 
 Note: `GET /api/mockserver/mocks` and `GET /api/mockserver/history` are UI pages; JSON lives under
@@ -332,7 +333,7 @@ A mock is a request matcher plus exactly one of `response`, `dynamic_response` o
     locked: true
 ```
 
-The same mock in JSON, in the list that `POST /mocks` takes:
+The same mock in JSON, as `POST /mocks` takes it:
 
 ```json
 [{

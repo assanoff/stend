@@ -26,8 +26,8 @@ func (p *Plugin) APIDoc() apidocs.Group {
 				Method:      "POST",
 				Path:        "/api/mockserver/api/mocks",
 				Anchor:      "mock-add",
-				Desc:        "Add mocks, sent as a list. A mock is a request match + response (or dynamic_response/proxy). A gRPC call is POST /package.Service/Method with its message as JSON; the header grpc-status of the response is its status.",
-				ParamsLabel: "Body — []Mock",
+				Desc:        "Add mocks: a list, or one mock as a JSON object. A mock is a request match + response (or dynamic_response/proxy). A gRPC call is POST /package.Service/Method with its message as JSON; the header grpc-status of the response is its status.",
+				ParamsLabel: "Body — Mock or []Mock",
 				ParamsHead:  "Field",
 				Params: []apidocs.Param{
 					{Name: "request", Type: "MockRequest", Desc: "method / path / headers / body to match", Required: true},

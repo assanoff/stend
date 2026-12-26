@@ -116,7 +116,7 @@ is in the headers `grpc-status` and `grpc-message`, and its body is the list of 
 A test adds a mock and checks what the service sent as with HTTP:
 
 ```hurl
-# The prices service is down for one call. Mocks are sent as a list.
+# The prices service is down for one call.
 POST http://{{stend_host}}/api/mockserver/api/mocks
 Content-Type: application/json
 [{

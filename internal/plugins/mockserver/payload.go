@@ -20,12 +20,12 @@ import (
 // readStubs decodes the body of POST /mocks. Three payloads are accepted,
 // tried in order:
 //
-//  1. a list of mocks in the mock file format (JSON or YAML by
-//     Content-Type);
+//  1. mocks in the mock file format (JSON or YAML by Content-Type): a list,
+//     or one mock as a JSON object, which means the same as in a list;
 //  2. the flat JSON object the mock editor form posts (form_version=v2);
 //  3. a short form with only request.method, request.path,
-//     response.status, response.body and context.times, as JSON
-//     (possibly nested) or form-encoded.
+//     response.status, response.body and context.times: a JSON object with
+//     these dotted names as keys, or form-encoded.
 func readStubs(r *http.Request) ([]*mock.Stub, error) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -39,40 +39,41 @@ func readStubs(r *http.Request) ([]*mock.Stub, error) {
 		return stubs, nil
 	}
 	st, err := editorStub(body)
-	if err == nil {
-		return []*mock.Stub{st}, nil
+	if errors.Is(err, errNotEditorForm) {
+		st, err = singleStub(ct, body)
 	}
-	if !errors.Is(err, errNotEditorForm) {
-		return nil, fail(http.StatusBadRequest, err.Error())
-	}
-	if st, err = shortStub(body, ct); err != nil {
+	if err != nil {
 		return nil, fail(http.StatusBadRequest, err.Error())
 	}
 	return []*mock.Stub{st}, nil
 }
 
-// stubList decodes a list of stubs in the file format. When the body is a
-// valid empty list, it is read once more as a single stub, accepted if it
-// names a path or an answer.
+// stubList decodes a list of stubs in the file format; anything else gives
+// none.
 func stubList(ct string, body []byte) []*mock.Stub {
 	var list []*mock.Stub
 	if decodeAs(ct, bytes.NewReader(body), &list) != nil {
 		return nil
 	}
-	if len(list) > 0 {
-		return slices.DeleteFunc(list, func(st *mock.Stub) bool {
-			return st == nil
-		})
+	return slices.DeleteFunc(list, func(st *mock.Stub) bool {
+		return st == nil
+	})
+}
+
+// singleStub decodes a mock sent without a list. A JSON object is read as an
+// element of the list is, and what is wrong with it is an error: the short
+// form would drop the fields it does not know. An object with a key of the
+// short form, and a body that is no object, are left to shortStub.
+func singleStub(ct string, body []byte) (*mock.Stub, error) {
+	obj, err := codec.ParseObject(body)
+	if err != nil || len(obj) == 0 || hasShortField(obj) {
+		return shortStub(body, ct)
 	}
-	var one mock.Stub
-	if decodeAs(ct, bytes.NewReader(body), &one) != nil {
-		return nil
+	var st mock.Stub
+	if err := decodeAs(ct, bytes.NewReader(body), &st); err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(one.Expect.Path.Arg) != "" ||
-		one.Reply != nil || one.Script != nil || one.Forward != nil {
-		return []*mock.Stub{&one}
-	}
-	return nil
+	return &st, nil
 }
 
 // errNotEditorForm reports that a body is not a mock editor payload.
@@ -320,6 +321,15 @@ type short map[string]string
 var shortFields = []string{
 	"request.method", "request.path", "response.status", "response.body",
 	"context.times",
+}
+
+// hasShortField reports whether a JSON object has a key of the short form,
+// such as "request.path".
+func hasShortField(obj map[string]any) bool {
+	return slices.ContainsFunc(shortFields, func(name string) bool {
+		_, ok := obj[name]
+		return ok
+	})
 }
 
 // shortStub decodes the short form: JSON (nested objects flatten to

@@ -1,7 +1,10 @@
 package templates
 
 import (
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/assanoff/stend/internal/mock"
 )
@@ -26,6 +29,7 @@ type MockEditorView struct {
 	ProxyHeaderRows    []HeaderRow
 	BodyMatcher        string
 	BodyValue          string
+	BodyFields         string
 	ResponseDelayMin   string
 	ResponseDelayMax   string
 	ProxyDelayMin      string
@@ -67,6 +71,9 @@ func BuildMockEditorView(st *mock.Stub) MockEditorView {
 	view.ResponseHeaderRows = BuildHeaderRows(view.Response.Headers, 2)
 	view.ProxyHeaderRows = BuildHeaderRows(view.Proxy.Headers, 2)
 	view.BodyMatcher, view.BodyValue = ExtractBodyMatcher(view.Request.Body)
+	if body := view.Request.Body; body != nil {
+		view.BodyFields = strings.Join(slices.Sorted(maps.Keys(body.Fields)), ", ")
+	}
 	view.ResponseDelayMin = DurationString(view.Response.Delay.Min)
 	view.ResponseDelayMax = DurationString(view.Response.Delay.Max)
 	view.ProxyDelayMin = DurationString(view.Proxy.Delay.Min)

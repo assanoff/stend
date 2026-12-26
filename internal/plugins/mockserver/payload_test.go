@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -31,19 +32,73 @@ func TestReadStubsFileFormat(t *testing.T) {
 	}
 }
 
-// A single JSON object is not read as a mock: it falls to the short form,
-// which keeps only method, path, status, body and times.
-func TestReadStubsSingleObjectIsShortForm(t *testing.T) {
+// A single JSON object keeps every field: it is read as the element of a list
+// is, method and path included.
+func TestReadStubsSingleObject(t *testing.T) {
 	stubs, err := post(`{"request":{"method":"post","path":" /one ","headers":{"X":"y"}},
 		"response":{"status":201,"body":"b"},"context":{"times":2}}`, "application/json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	st := stubs[0]
-	if st.Expect.Method != mock.Equal("POST") || st.Expect.Path != mock.Equal("/one") ||
-		st.Expect.Headers != nil || st.Reply.Status != 201 || st.Reply.Body != "b" ||
-		st.Quota.Times != 2 {
+	if st.Expect.Method != mock.Equal("post") || st.Expect.Path != mock.Equal(" /one ") ||
+		!reflect.DeepEqual(st.Expect.Headers, mock.CondMap{"X": {mock.Equal("y")}}) ||
+		st.Reply.Status != 201 || st.Reply.Body != "b" || st.Quota.Times != 2 {
 		t.Fatalf("got %+v %+v %+v", st.Expect, st.Reply, st.Quota)
+	}
+}
+
+func TestReadStubsSingleObjectMeansItsList(t *testing.T) {
+	const js = "application/json"
+	for name, tc := range map[string]struct{ ct, body string }{
+		"every matcher and the whole reply": {js, `{"request":{"method":"POST","path":"/a",
+			"headers":{"X-Token":{"matcher":"ShouldMatch","value":"^t"}},
+			"query_params":{"page":"1"},"body":{"sku":"tea"}},
+			"response":{"status":201,"headers":{"X-Reply":"r"},"body":"x","delay":50000000}}`},
+		"no method":  {js, `{"request":{"path":"/a"},"response":{"status":200}}`},
+		"no request": {js, `{"response":{"status":200}}`},
+		"dynamic_response": {js, `{"request":{"path":"/d"},
+			"dynamic_response":{"engine":"lua","script":"return {}"}}`},
+		"proxy":           {js, `{"request":{"path":"/p"},"proxy":{"host":"http://up","keep_host":true}}`},
+		"locked":          {js, `{"request":{"path":"/l"},"response":{},"state":{"locked":true}}`},
+		"no content type": {"", `{"request":{"path":"/y"},"response":{"delay":"50ms"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := post(tc.body, tc.ct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := post("["+tc.body+"]", tc.ct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %+v, want %+v as in a list", *got[0], *want[0])
+			}
+		})
+	}
+}
+
+// What the file format refuses is an error: the short form would take the
+// object without the field that is wrong.
+func TestReadStubsBadSingleObject(t *testing.T) {
+	const js = "application/json"
+	for name, tc := range map[string]struct{ ct, body, want string }{
+		"unknown matcher": {js, `{"request":{"path":{"matcher":"Nope","value":"/a"}},
+			"response":{"status":200}}`, `invalid matcher "Nope"`},
+		"status as text": {js, `{"request":{"path":"/a"},"response":{"status":"201"}}`,
+			"/response/status"},
+		"two objects": {js, `{"request":{"path":"/a"}} {"request":{"path":"/b"}}`,
+			"after top-level value"},
+		"form content type": {"application/x-www-form-urlencoded",
+			`{"request":{"path":"/a"},"response":{"status":200}}`, "unsupported media type"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := post(tc.body, tc.ct)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want an error with %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -53,8 +108,14 @@ func TestReadStubsShortForm(t *testing.T) {
 	if err != nil || stubs[0].Expect.Method != mock.Equal("GET") || stubs[0].Reply.Status != 202 {
 		t.Fatalf("got %+v %v", stubs, err)
 	}
+	stubs, err = post(`{"request.path":"/x","request.method":"post","response":{"status":201}}`,
+		"application/json")
+	if err != nil || stubs[0].Expect.Method != mock.Equal("POST") ||
+		stubs[0].Expect.Path != mock.Equal("/x") || stubs[0].Reply.Status != 201 {
+		t.Fatalf("dotted keys: got %+v %v", stubs, err)
+	}
 	for body, ct := range map[string]string{
-		`{"response":{"status":200}}`:              "application/json",
+		`{"response.status":200}`:                  "application/json",
 		`{"request.path":"/x","context.times":-1}`: "application/json",
 		`[]`:              "application/json",
 		"- request: {}\n": "text/plain",

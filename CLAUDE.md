@@ -35,6 +35,7 @@ Principles that decide design questions:
 | `internal/core` | the sidecar's HTTP server, config and module registry |
 | `internal/plugins/*` | sidecar modules: routes, API docs, UI (`templates/`) |
 | `internal/mock` | mock store and engine |
+| `internal/grpctypes` | message types of gRPC services, for the bridge and the mocks |
 | `internal/hurl` | the only runner: discovery, suites, resets, hurl, reports |
 | `internal/scenario` | scenario bundles, compiled to `.hurl` |
 | `internal/manifest` | `.stend/` files: find, read, expand |

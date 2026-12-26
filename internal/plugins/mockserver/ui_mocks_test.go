@@ -69,6 +69,57 @@ func TestEditorCreatesAndUpdatesMock(t *testing.T) {
 	}
 }
 
+// The form has no inputs for conditions on body fields. Saving it used to drop
+// them, from the source file too, and the mock then matched every body.
+func TestEditorKeepsBodyFieldConditions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mocks.yml")
+	file := "- request:\n    path: /a\n    method: POST\n    body:\n      sku: tea\n" +
+		"  response:\n    status: 200\n"
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, h := newTestPlugin(t, path)
+	if w := do(h, "POST", "/api/mockserver/mocks/reload", "", ""); w.Code != 200 {
+		t.Fatalf("reload: %d %s", w.Code, w.Body)
+	}
+	id := onlyStub(t, p).Meta.ID
+	w := do(h, "GET", "/api/mockserver/fragments/mock-editor?id="+id, "", "")
+	if !strings.Contains(w.Body.String(), `<span class="code">sku</span>`) {
+		t.Errorf("the editor does not name the fields:\n%s", w.Body)
+	}
+	save := func(fields map[string]string) string {
+		t.Helper()
+		fields["request.method.value"], fields["request.path.value"] = "POST", "/a"
+		w := do(h, "PUT", "/api/mockserver/fragments/mock/"+id, "application/json",
+			editorJSON(t, fields))
+		if w.Code != 200 {
+			t.Fatalf("save: %d %s", w.Code, w.Body)
+		}
+		return readText(t, path)
+	}
+
+	got := save(map[string]string{"request.body.matcher": "ShouldEqual",
+		"request.body.value": "", "response.status": "202"})
+	if body := onlyStub(t, p).Expect.Body; body == nil ||
+		body.Fields["sku"] != mock.Equal("tea") {
+		t.Errorf("body condition of the stub = %+v, want sku: tea", body)
+	}
+	if want := strings.Replace(file, "200", "202", 1); got != want {
+		t.Errorf("the file is\n%s\nwant\n%s", got, want)
+	}
+
+	// A condition on the whole body replaces them, and is cleared in the form.
+	save(map[string]string{"request.body.value": "raw"})
+	if body := onlyStub(t, p).Expect.Body; body == nil || body.Whole == nil ||
+		*body.Whole != mock.Equal("raw") {
+		t.Errorf("body condition of the stub = %+v, want the one of the form", body)
+	}
+	save(map[string]string{"request.body.value": ""})
+	if body := onlyStub(t, p).Expect.Body; body != nil {
+		t.Errorf("body condition of the stub = %+v, want none", body)
+	}
+}
+
 func TestEditorRejectsBadForms(t *testing.T) {
 	p, h := newTestPlugin(t, "")
 	w := do(h, "POST", "/api/mockserver/fragments/mock", "application/json", editorJSON(t,

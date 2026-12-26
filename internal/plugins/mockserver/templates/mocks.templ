@@ -308,6 +308,9 @@ templ MockEditorWithView(view MockEditorView) {
 								<input class="form-input code" type="text" name="request.body.matcher" placeholder="ShouldMatch" value={ view.BodyMatcher }/>
 								<input class="form-input code" type="text" name="request.body.value" placeholder="&#123;&quot;status&quot;:&quot;ok&quot;&#125;" value={ view.BodyValue }/>
 							</div>
+							if view.BodyFields != "" {
+								<p class="me-hint">This mock also has conditions on fields of the body: <span class="code">{ view.BodyFields }</span>. The form does not edit them: they stay as they are, unless a body matcher is given here.</p>
+							}
 						</div>
 						<div class="me-field">
 							<label class="form-label">Query params</label>

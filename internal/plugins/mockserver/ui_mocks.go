@@ -65,13 +65,22 @@ func (u *ui) createMock(w http.ResponseWriter, r *http.Request) error {
 
 // updateMock replaces a stub of the current session with the editor form
 // (PUT /fragments/mock/{id}). The store keeps the stub's identity, hits and
-// quota; the lock flag comes from the form.
+// quota; the lock flag comes from the form. The form has no inputs for
+// conditions on body fields: they stay unless it sets a body condition.
 func (u *ui) updateMock(w http.ResponseWriter, r *http.Request) error {
 	st, status, err := editorRequest(r)
 	if err != nil {
 		return editorFailure(w, status, err)
 	}
-	if _, err := u.store.Update(u.sessionOf(r), r.PathValue("id"), st); err != nil {
+	session, id := u.sessionOf(r), r.PathValue("id")
+	old, err := u.store.Stub(session, id)
+	if err != nil {
+		return editorFailure(w, stubStatus(err), err)
+	}
+	if body := old.Expect.Body; st.Expect.Body == nil && body != nil && body.Whole == nil {
+		st.Expect.Body = body
+	}
+	if _, err := u.store.Update(session, id, st); err != nil {
 		return editorFailure(w, stubStatus(err), err)
 	}
 	u.synced()
