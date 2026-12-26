@@ -926,6 +926,75 @@ stend-orders-api_b
 	}
 }
 
+// TestPS_JSON: the array of --json has the stands of the human output with
+// the names of its fields, which scripts read.
+func TestPS_JSON(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, map[string]string{
+		".stend/stend.yaml": minimal, ".stend/state/envs/b/x.yml": "",
+		".stend/state/envs/default/x.yml": "",
+	})
+	d := &fakeDriver{}
+	s, out, _ := testStands(t, root, d)
+	run := func() error {
+		out.Reset()
+		return (&psCommand{JSON: true}).run(t.Context(), s)
+	}
+	if err := run(); err != nil || out.String() != "[]\n" {
+		t.Errorf("without a stand: %q, %v; want []", out, err)
+	}
+
+	d.errs = map[string]error{"Services stend-orders-api": errors.New("boom")}
+	if err := run(); err == nil || out.Len() != 0 {
+		t.Errorf("no stand can be looked at: %q, %v; want an error", out, err)
+	}
+	d.services = map[string][]environ.Service{"stend-orders-api_b": {
+		{Name: "app", State: "exited", ExitCode: 2},
+		{Name: "stend", State: "running", Health: "healthy",
+			Ports: []environ.Port{{Target: 8081, Protocol: "tcp",
+				Addr: "127.0.0.1:49153"}}},
+	}}
+	if err := run(); err == nil || err.Error() != "stend-orders-api: boom" {
+		t.Errorf("err = %v, want stend-orders-api: boom", err)
+	}
+	want := `[
+  {
+    "id": "stend-orders-api_b",
+    "name": "b",
+    "project": "orders-api",
+    "dir": "` + root + `",
+    "ui": "http://127.0.0.1:49153",
+    "app": "",
+    "services": [
+      {
+        "name": "app",
+        "state": "exited",
+        "health": "",
+        "exit_code": 2,
+        "ports": []
+      },
+      {
+        "name": "stend",
+        "state": "running",
+        "health": "healthy",
+        "exit_code": 0,
+        "ports": [
+          {
+            "port": 8081,
+            "protocol": "tcp",
+            "addr": "127.0.0.1:49153"
+          }
+        ]
+      }
+    ]
+  }
+]
+`
+	if out.String() != want {
+		t.Errorf("output:\n%s\nwant:\n%s", out, want)
+	}
+}
+
 func TestPS_None(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, map[string]string{".stend/stend.yaml": minimal})

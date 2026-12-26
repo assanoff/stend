@@ -578,6 +578,53 @@ func TestIntegration_Parallel_Report(t *testing.T) {
 	p.Must(t, "down", "-v")
 }
 
+// TestIntegration_OneShot: the coverage report restarts the application
+// without the one-shot service it depends on, as migrations. stend ps --json
+// names the addresses, and stend db finds the sidecar.
+func TestIntegration_OneShot(t *testing.T) {
+	p := newProject(t)
+	t.Cleanup(func() { standtest.Remove(t, p.ID("")) })
+	file := filepath.Join(p.Dir, "docker-compose.yml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const deps, database = "    depends_on:\n", "\n  postgres:\n"
+	if strings.Count(string(data), deps) != 1 ||
+		strings.Count(string(data), database) != 1 {
+		t.Fatalf("%s: want one depends_on and one postgres", file)
+	}
+	standtest.WriteFile(t, file, strings.NewReplacer(
+		deps, deps+"      seed: { condition: service_completed_successfully }\n",
+		database, "\n  seed:\n    image: postgres:17-alpine\n"+
+			"    command: [\"echo\", \"seed ran\"]\n"+
+			"    networks: [orders]\n"+database).Replace(string(data)))
+	if r := p.report(t); r.coverage == "" {
+		t.Error("no coverage report")
+	}
+	if log := p.Must(t, "logs", "seed").Stdout; strings.Count(log,
+		"seed ran") != 1 {
+		t.Errorf("the one-shot service did not run once:\n%s", log)
+	}
+
+	var stands []struct{ ID, UI, App string }
+	out := p.Must(t, "ps", "--json").Stdout
+	if err := json.Unmarshal([]byte(out), &stands); err != nil {
+		t.Fatalf("stend ps --json: %v\n%s", err, out)
+	}
+	ui, app := p.addrs(t, p.ID(""))
+	if len(stands) != 1 || stands[0].ID != p.ID("") || stands[0].UI != ui ||
+		stands[0].App != app {
+		t.Errorf("stend ps --json: %+v, want %s at %s, %s", stands, p.ID(""),
+			ui, app)
+	}
+	if out := p.Must(t, "db", "query", "SELECT 41+1 AS n").Stdout; !strings.
+		Contains(out, "42") {
+		t.Errorf("stend db query: %s", out)
+	}
+	p.Must(t, "down", "-v")
+}
+
 // TestIntegration_GitSource runs the same tests from a shared repository of
 // tests, whose manifest names the sources by a git URL: they are built from
 // the clone in sources_dir.

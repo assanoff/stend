@@ -10,7 +10,7 @@ import (
 // publishCommand is `stend publish`: publishes a message to the broker through
 // the running stend (POST /api/publisher/publish).
 type publishCommand struct {
-	clientOpts
+	sidecarOpts
 	Exchange   string `long:"exchange"    short:"e" required:"yes" description:"exchange name"`
 	RoutingKey string `long:"routing-key" short:"k" required:"yes" description:"routing key"`
 	Payload    string `long:"payload"     short:"p" required:"yes" description:"JSON body or @file"`
@@ -32,7 +32,7 @@ func (c *publishCommand) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := request("POST", c.base(), "/api/publisher/publish", "application/json", body)
+	out, err := c.request("POST", "/api/publisher/publish", "application/json", body)
 	if err != nil {
 		return err
 	}

@@ -16,11 +16,11 @@ type mocksCommand struct {
 }
 
 type mocksListCmd struct {
-	clientOpts
+	sidecarOpts
 }
 
 func (c *mocksListCmd) Execute(_ []string) error {
-	out, err := request("GET", c.base(), "/api/mockserver/api/mocks", "", nil)
+	out, err := c.request("GET", "/api/mockserver/api/mocks", "", nil)
 	if err != nil {
 		return err
 	}
@@ -28,7 +28,7 @@ func (c *mocksListCmd) Execute(_ []string) error {
 }
 
 type mocksLoadCmd struct {
-	clientOpts
+	sidecarOpts
 	Reset bool `long:"reset" description:"reset existing mocks before loading"`
 	Args  struct {
 		File string `positional-arg-name:"file" required:"yes" description:"YAML/JSON file with mocks"`
@@ -50,7 +50,7 @@ func (c *mocksLoadCmd) Execute(_ []string) error {
 	if c.Reset {
 		path += "?reset=true"
 	}
-	out, err := request("POST", c.base(), path, ct, data)
+	out, err := c.request("POST", path, ct, data)
 	if err != nil {
 		return err
 	}
@@ -58,7 +58,7 @@ func (c *mocksLoadCmd) Execute(_ []string) error {
 }
 
 type mocksResetCmd struct {
-	clientOpts
+	sidecarOpts
 	Force bool `long:"force" description:"also reset locked mocks (?force=true)"`
 }
 
@@ -67,7 +67,7 @@ func (c *mocksResetCmd) Execute(_ []string) error {
 	if c.Force {
 		path += "?force=true"
 	}
-	out, err := request("POST", c.base(), path, "", nil)
+	out, err := c.request("POST", path, "", nil)
 	if err != nil {
 		return err
 	}

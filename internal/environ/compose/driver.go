@@ -101,20 +101,22 @@ type ForeignError struct {
 	Unmanaged bool
 }
 
+// ownCopy tells how to start a stand here beside one that is not of here.
+const ownCopy = "start a copy here with --name, as stend up --name b or " +
+	"stend test --name b"
+
 func (e *ForeignError) Error() string {
 	if e.Unmanaged {
 		return fmt.Sprintf("the compose project %s has containers that "+
 			"stend did not start (no label %s): stend leaves them alone; "+
-			"remove them, or start a copy here with --name", e.ID,
-			environ.ManagedLabel)
+			"remove them, or %s", e.ID, environ.ManagedLabel, ownCopy)
 	}
 	if e.Gone {
 		return fmt.Sprintf("the stand %s was started in %s, which is gone: "+
-			"remove it with stend prune, or start a copy here with --name",
-			e.ID, e.Dir)
+			"remove it with stend prune, or %s", e.ID, e.Dir, ownCopy)
 	}
-	return fmt.Sprintf("the stand %s belongs to %s: run stend there, or "+
-		"start a copy here with --name", e.ID, e.Dir)
+	return fmt.Sprintf("the stand %s belongs to %s, with the same project "+
+		"name: run stend there, or %s", e.ID, e.Dir, ownCopy)
 }
 
 // Is makes a ForeignError match environ.ErrForeign.
@@ -208,7 +210,9 @@ func (d *Driver) freshCounters(ctx context.Context, c *Command,
 	if err := clearDir(env.CoverDir()); err != nil {
 		return err
 	}
-	if err := c.Run(ctx, d.progress(), "start", app); err != nil {
+	// as Start does
+	if err := c.Run(ctx, d.progress(), "restart", "--no-deps",
+		app); err != nil {
 		return err
 	}
 	return d.wait(ctx, c, env, app)
@@ -430,7 +434,9 @@ func (d *Driver) Stop(ctx context.Context, env *environ.Env,
 	return c.Run(ctx, d.progress(), "stop", service)
 }
 
-// Start starts a stopped service again and waits until it is ready.
+// Start starts a stopped service again and waits until it is ready. Compose
+// restart starts a stopped container too, and unlike compose start does not
+// run again the one-shot services that service depends on, as migrations.
 func (d *Driver) Start(ctx context.Context, env *environ.Env,
 	service string) error {
 	if err := checkService(service); err != nil {
@@ -440,15 +446,15 @@ func (d *Driver) Start(ctx context.Context, env *environ.Env,
 	if err != nil {
 		return err
 	}
-	if err := c.Run(ctx, d.progress(), "start", service); err != nil {
+	err = c.Run(ctx, d.progress(), "restart", "--no-deps", service)
+	if err != nil {
 		return err
 	}
 	return d.wait(ctx, c, env, service)
 }
 
 // RestartContainer stops and starts the container of service, by compose
-// restart, and waits until it is ready. Compose start would also run the
-// one-shot services again that service depends on; --no-deps leaves the
+// restart (see Start), and waits until it is ready; --no-deps leaves the
 // services that restart with it alone.
 func (d *Driver) RestartContainer(ctx context.Context, env *environ.Env,
 	service string) error {

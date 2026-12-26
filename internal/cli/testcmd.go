@@ -31,7 +31,7 @@ type testCommand struct {
 // Execute runs stend test in the working directory, which is DIR already
 // (see chdir).
 func (c *testCommand) Execute(args []string) error {
-	if err := noMore("test", args); err != nil {
+	if err := noSuites("test", args); err != nil {
 		return err
 	}
 	return runStands(c.run)

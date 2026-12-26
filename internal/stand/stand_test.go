@@ -413,8 +413,10 @@ func TestSidecarURL(t *testing.T) {
 				"not published on this machine: publish it in the compose " +
 				"files"},
 		{name: "another checkout", err: foreign, is: environ.ErrForeign,
-			want: "the stand stend-orders-api belongs to /home/u/other: run " +
-				"stend there, or start a copy here with --name"},
+			want: "the stand stend-orders-api belongs to /home/u/other, " +
+				"with the same project name: run stend there, or start a copy " +
+				"here with --name, as stend up --name b or stend test " +
+				"--name b"},
 		{name: "driver fails", err: boom, is: boom, want: "boom"},
 	}
 	for _, tt := range tests {

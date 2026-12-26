@@ -6,6 +6,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,7 +47,9 @@ type downCommand struct {
 }
 
 // psCommand is `stend ps`.
-type psCommand struct{}
+type psCommand struct {
+	JSON bool `long:"json" description:"print a JSON array of the stands, for scripts"`
+}
 
 func (c *upCommand) Execute(args []string) error {
 	if err := noMore("up", args); err != nil {
@@ -213,77 +216,161 @@ func (c *downCommand) remove(ctx context.Context, s *stands,
 // run prints the stands of the project, or in the root of a workspace those
 // of all its projects.
 func (c *psCommand) run(ctx context.Context, s *stands) error {
+	if c.JSON {
+		return s.psJSON(ctx)
+	}
+	n := 0
+	none, err := s.eachStand(ctx, func(env *environ.Env, dir string,
+		services []environ.Service) {
+		head := env.ID()
+		if dir != "" {
+			head += " (" + dir + ")"
+		}
+		printStand(s.stdout, head, env.Manifest, services)
+		n++
+	})
+	if n == 0 && err == nil {
+		_, _ = fmt.Fprintf(s.stdout, "no stand of %s is up\n", none)
+	}
+	return err
+}
+
+// standJSON is a stand in the output of stend ps --json, which scripts read:
+// fields are added, never renamed.
+type standJSON struct {
+	ID      string `json:"id"`   // the compose project
+	Name    string `json:"name"` // of the copy, "" for the default stand
+	Project string `json:"project"`
+	Dir     string `json:"dir"` // of the project, absolute
+	// UI and App are the base URLs on this machine of the sidecar, whose
+	// UI and API share a port, and of the application; "" when they do not
+	// run or their port is not published.
+	UI       string        `json:"ui"`
+	App      string        `json:"app"`
+	Services []serviceJSON `json:"services"`
+}
+
+// serviceJSON is a service of a standJSON that has a container.
+type serviceJSON struct {
+	Name     string     `json:"name"`
+	State    string     `json:"state"`     // of Docker: running, exited, ...
+	Health   string     `json:"health"`    // "" without a health check
+	ExitCode int        `json:"exit_code"` // of an exited container
+	Ports    []portJSON `json:"ports"`
+}
+
+// portJSON is a port of a serviceJSON published on this machine.
+type portJSON struct {
+	Port     int    `json:"port"` // in the container
+	Protocol string `json:"protocol"`
+	Addr     string `json:"addr"` // on this machine, host:port
+}
+
+// psJSON prints the stands that run prints as a JSON array, [] without any.
+// When some cannot be looked at, it prints the others and returns the error.
+func (s *stands) psJSON(ctx context.Context) error {
+	found := []standJSON{}
+	_, err := s.eachStand(ctx, func(env *environ.Env, _ string,
+		services []environ.Service) {
+		found = append(found, newStandJSON(env, services))
+	})
+	if err != nil && len(found) == 0 {
+		return err
+	}
+	enc := json.NewEncoder(s.stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return errors.Join(err, enc.Encode(found))
+}
+
+// newStandJSON returns the stand env, which has services, for stend ps
+// --json.
+func newStandJSON(env *environ.Env, services []environ.Service) standJSON {
+	m := env.Manifest
+	out := standJSON{ID: env.ID(), Name: env.Name, Project: m.Project,
+		Dir: m.Paths.Root}
+	// a service without its port has no URL: no error of ps
+	out.UI, _ = stand.ServiceURL(env, services, m.Stend.Service, m.Stend.Port)
+	out.App, _ = stand.ServiceURL(env, services, m.App.Service, m.App.Port)
+	for _, sv := range services {
+		ports := []portJSON{}
+		for _, p := range sv.Ports {
+			ports = append(ports, portJSON{Port: p.Target,
+				Protocol: p.Protocol, Addr: p.Addr})
+		}
+		out.Services = append(out.Services, serviceJSON{Name: sv.Name,
+			State: sv.State, Health: sv.Health, ExitCode: sv.ExitCode,
+			Ports: ports})
+	}
+	return out
+}
+
+// eachStand calls show for every stand of the project that has containers,
+// or in the root of a workspace for those of all its projects; dir is then the
+// directory of the project in the workspace, else "". none names what was
+// looked at, for a message that nothing is up.
+func (s *stands) eachStand(ctx context.Context, show func(env *environ.Env,
+	dir string, services []environ.Service)) (none string, err error) {
 	paths, err := manifest.Find(s.dir)
 	if err == nil {
 		m, vars, err := s.Load(paths)
 		if err != nil {
-			return err
+			return "", err
 		}
-		n, err := s.ps(ctx, m, vars, "")
-		if n == 0 && err == nil {
-			fmt.Fprintf(s.stdout, "no stand of %s is up\n", m.Project)
-		}
-		return err
+		return m.Project, s.projectStands(ctx, m, vars, "", show)
 	}
 	if !errors.Is(err, manifest.ErrNotFound) {
-		return err
+		return "", err
 	}
 	// Find takes no project from the root of a workspace: it holds the
 	// workspace file and the projects below.
 	if !hurl.FileExists(manifest.WorkspaceFile(s.dir)) {
-		return notFound(err)
+		return "", notFound(err)
 	}
 	roots, err := findProjects(s.dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var errs []error
-	n := 0
 	for _, root := range roots {
 		rel, err := filepath.Rel(s.dir, root)
 		if err != nil {
 			rel = root
 		}
-		k, err := s.psProject(ctx, root, rel)
-		n += k
-		if err != nil {
+		if err := s.workspaceStands(ctx, root, rel, show); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", rel, err))
 		}
 	}
-	if n == 0 && len(errs) == 0 {
-		fmt.Fprintln(s.stdout, "no stand of the projects here is up")
-	}
-	return errors.Join(errs...)
+	return "the projects here", errors.Join(errs...)
 }
 
-// psProject prints the stands of the project in root, dir in the
+// workspaceStands is projectStands of the project in root, dir in the
 // workspace.
-func (s *stands) psProject(ctx context.Context, root,
-	dir string) (int, error) {
+func (s *stands) workspaceStands(ctx context.Context, root, dir string,
+	show func(*environ.Env, string, []environ.Service)) error {
 	paths, err := manifest.Find(root)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	m, vars, err := s.Load(paths)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return s.ps(ctx, m, vars, dir)
+	return s.projectStands(ctx, m, vars, dir, show)
 }
 
-// ps prints the stands of the project m that have containers and returns
-// how many; dir, when set, is the directory of the project in the
-// workspace. Stands are found by their state directories (environ.Names).
-// A stand whose containers belong to another checkout is left out: it is
-// not a stand of this directory.
-func (s *stands) ps(ctx context.Context, m *manifest.Manifest,
-	vars *manifest.Env, dir string) (int, error) {
+// projectStands calls show with dir for the stands of the project m that
+// have containers. Stands are found by their state directories
+// (environ.Names). A stand whose containers belong to another checkout is
+// left out: it is not a stand of this directory.
+func (s *stands) projectStands(ctx context.Context, m *manifest.Manifest,
+	vars *manifest.Env, dir string,
+	show func(*environ.Env, string, []environ.Service)) error {
 	names, err := environ.Names(m)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	var errs []error
-	n := 0
 	for _, name := range names {
 		env := s.Env(m, vars, name)
 		// ps builds nothing: sources that cannot be found are left out
@@ -301,14 +388,9 @@ func (s *stands) ps(ctx context.Context, m *manifest.Manifest,
 		case len(services) == 0:
 			continue
 		}
-		head := env.ID()
-		if dir != "" {
-			head += " (" + dir + ")"
-		}
-		printStand(s.stdout, head, m, services)
-		n++
+		show(env, dir, services)
 	}
-	return n, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 // writeStateIgnore creates .stend/state/ of the project m with a .gitignore

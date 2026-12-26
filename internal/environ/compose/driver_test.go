@@ -353,7 +353,7 @@ func TestDriver_Provision_Counters(t *testing.T) {
 			i := slices.Index(lines, "compose up -d")
 			var want []string
 			if tt.fresh {
-				want = []string{"compose stop app", "compose start app",
+				want = []string{"compose stop app", "compose restart --no-deps app",
 					"compose ps --all --format json app"}
 			}
 			after := slices.DeleteFunc(slices.Clone(lines[i+1:]),
@@ -555,13 +555,16 @@ func TestDriver_Foreign(t *testing.T) {
 		{
 			name: "another checkout", dirs: stend(root, other),
 			want: "the stand stend-orders-api belongs to " + other +
-				": run stend there, or start a copy here with --name",
+				", with the same project name: run stend there, or start a " +
+				"copy here with --name, as stend up --name b or stend test " +
+				"--name b",
 		},
 		{
 			name: "gone", dirs: stend(gone), gone: true,
 			want: "the stand stend-orders-api was started in " + gone +
 				", which is gone: remove it with stend prune, or start a " +
-				"copy here with --name",
+				"copy here with --name, as stend up --name b or stend test " +
+				"--name b",
 		},
 		{
 			name: "started by hand", unmanaged: true,
@@ -569,7 +572,7 @@ func TestDriver_Foreign(t *testing.T) {
 			want: "the compose project stend-orders-api has containers " +
 				"that stend did not start (no label stend.io/managed): " +
 				"stend leaves them alone; remove them, or start a copy " +
-				"here with --name",
+				"here with --name, as stend up --name b or stend test --name b",
 		},
 	}
 	methods := []struct {
@@ -1222,9 +1225,9 @@ func TestDriver_StopStart(t *testing.T) {
 	}
 	want := []string{
 		"compose stop app",
-		"compose start app",
+		"compose restart --no-deps app",
 		"compose ps --all --format json app",
-		"compose start postgres",
+		"compose restart --no-deps postgres",
 		"compose ps --all --format json postgres",
 	}
 	if got := s.lines(); !slices.Equal(got, want) {

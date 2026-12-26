@@ -18,14 +18,14 @@ type dbCommand struct {
 
 // dbQueryCmd is `stend db query "<SELECT …>"`.
 type dbQueryCmd struct {
-	clientOpts
+	sidecarOpts
 	Args struct {
 		SQL string `positional-arg-name:"sql" required:"yes" description:"raw SELECT / read-only SQL"`
 	} `positional-args:"yes" required:"yes"`
 }
 
 func (c *dbQueryCmd) Execute(_ []string) error {
-	out, err := request("QUERY", c.base(), "/api/querier", "text/plain", []byte(c.Args.SQL))
+	out, err := c.request("QUERY", "/api/querier", "text/plain", []byte(c.Args.SQL))
 	if err != nil {
 		return err
 	}
@@ -34,14 +34,14 @@ func (c *dbQueryCmd) Execute(_ []string) error {
 
 // dbExecCmd is `stend db exec "<UPDATE/DELETE/… >"`.
 type dbExecCmd struct {
-	clientOpts
+	sidecarOpts
 	Args struct {
 		SQL string `positional-arg-name:"sql" required:"yes" description:"raw mutating SQL"`
 	} `positional-args:"yes" required:"yes"`
 }
 
 func (c *dbExecCmd) Execute(_ []string) error {
-	out, err := request("POST", c.base(), "/api/querier", "text/plain", []byte(c.Args.SQL))
+	out, err := c.request("POST", "/api/querier", "text/plain", []byte(c.Args.SQL))
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func (c *dbExecCmd) Execute(_ []string) error {
 
 // dbTruncateCmd is `stend db truncate t1,t2 [--restart-identity]`.
 type dbTruncateCmd struct {
-	clientOpts
+	sidecarOpts
 	RestartIdentity bool `long:"restart-identity" description:"RESTART IDENTITY — reset SERIAL/BIGSERIAL counters"`
 	Args            struct {
 		Tables string `positional-arg-name:"t1,t2" required:"yes" description:"comma-separated tables"`
@@ -63,7 +63,7 @@ func (c *dbTruncateCmd) Execute(_ []string) error {
 		return fmt.Errorf("no tables given")
 	}
 	body, _ := json.Marshal(map[string]any{"operation": "truncate", "tables": tables, "restart_identity": c.RestartIdentity})
-	out, err := request("POST", c.base(), "/api/querier", "application/json", body)
+	out, err := c.request("POST", "/api/querier", "application/json", body)
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ type dbUpdateCmd struct{ dbMutateJSON }
 func (c *dbUpdateCmd) Execute(_ []string) error { return c.run("update") }
 
 type dbMutateJSON struct {
-	clientOpts
+	sidecarOpts
 	Args struct {
 		Body string `positional-arg-name:"json" required:"yes" description:"request body (unified JSON model, without operation)"`
 	} `positional-args:"yes" required:"yes"`
@@ -95,7 +95,7 @@ func (c *dbMutateJSON) run(op string) error {
 	}
 	m["operation"] = op
 	body, _ := json.Marshal(m)
-	out, err := request("POST", c.base(), "/api/querier", "application/json", body)
+	out, err := c.request("POST", "/api/querier", "application/json", body)
 	if err != nil {
 		return err
 	}

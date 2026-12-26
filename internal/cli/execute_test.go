@@ -75,6 +75,15 @@ func TestExecute_Exit(t *testing.T) {
 		{name: "help of a command", args: []string{"up", "--help"},
 			stdout: "--fixed-ports"},
 		{name: "version", args: []string{"version"}},
+		{name: "suite with a suite", args: []string{"suite", "tests/01.s"},
+			code: 1, stderr: "suite: too many arguments: tests/01.s: stend " +
+				"suite runs every suite of the project; stend run " +
+				"<suite|dir|file.hurl> runs one"},
+		{name: "test with two arguments", args: []string{"test", ".", "01.s"},
+			code: 1, stderr: "test: too many arguments: 01.s: stend test " +
+				"runs every suite"},
+		{name: "run with two files", args: []string{"run", "a.hurl",
+			"b.hurl"}, code: 1, stderr: "run: too many arguments: b.hurl"},
 		{name: "unknown command", args: []string{"nope"}, code: 1,
 			stderr: "Unknown command `nope'"},
 		{name: "error of the command", args: []string{"config"}, code: 1,

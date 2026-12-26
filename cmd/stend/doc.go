@@ -337,7 +337,9 @@
 // stend up --name N starts a copy of the stand, which runs beside the others:
 // compose project stend-<project>_<N>, state and report in
 // .stend/state/envs/<N>/. down, logs, exec, restart, remigrate, open, suite,
-// run, report and coverage take --name too.
+// run, report, coverage, mocks, db and publish take --name too. Two checkouts
+// of one project give their stands the same name: the second one needs a
+// --name too.
 //
 // Bring copies of one checkout up one after the other: the build.run of each
 // writes into the same sources (stend test --parallel does so itself). Their suites can then run at the same time,
@@ -688,7 +690,7 @@
 //	                               build and start the stand, print its addresses
 //	down [-v]                      stop and remove it with its parallel copies;
 //	                               -v also their volumes and state
-//	ps                             the stands with their addresses; in a workspace
+//	ps [--json]                    the stands with their addresses; in a workspace
 //	                               root, those of all its projects
 //	logs [-f] [-n N] [SERVICE]     the log of the stand or of one service
 //	exec SERVICE -- CMD [ARG...]   run a command in a service, exit with its code
@@ -698,6 +700,21 @@
 //	                               suite.conf; without a manifest, make remigrate
 //	open [app|report|coverage]     open the UI, the application or a report
 //	prune [-y]                     remove the stands whose project directory is gone
+//
+// stend ps --json prints an array for scripts, [] when nothing is up. A stand
+// has the fields
+//
+//	id        the compose project, stend-<project> or stend-<project>_<name>
+//	name      the name of the copy, "" for the default stand
+//	project   the project of the manifest
+//	dir       the directory of the project
+//	ui, app   the URLs of the sidecar (UI and API) and of the application, "" when
+//	          they do not run or publish no port
+//	services  the services that have a container: name, state, health ("" without
+//	          a health check), exit_code and ports, each with port (in the
+//	          container), protocol and addr (host:port on this machine)
+//
+// as in stend ps --json | jq -r '.[] | select(.name == "") | .ui'.
 //
 // The local loop of a project, see Test:
 //
@@ -709,7 +726,7 @@
 //
 //	run <suite|dir|file.hurl>      run on the current state, without resets
 //	suite                          run every suite of the project with resets,
-//	                               matrix and app env
+//	                               matrix and app env; stend run runs a part
 //	report open                    open the latest HTML report
 //	coverage report [--src DIR]    build a coverage report
 //	coverage open                  open the coverage report
@@ -742,12 +759,13 @@
 // An <id> may be the start of the id of a run, in any case, when no other
 // run starts so.
 //
-// The client commands talk to a running stend at --url, STEND_URL or
-// http://localhost:8081, also in a project: they do not look up its stands, so
-// give them the UI address stend ps prints. So does stend suite without a
-// manifest, for its truncate resets and its live progress; with one it talks
-// to the sidecar and ignores --url. stend scenario run runs hurl on this
-// machine.
+// The client commands mocks, db and publish talk to a running stend: the one at
+// --url or STEND_URL; without them, in a project, the sidecar of its stand,
+// which has to be up, or of its copy with --name N; without a manifest, or with
+// STEND_MANIFEST=0, the one at http://localhost:8081. stend suite without a
+// manifest talks to --url, STEND_URL or http://localhost:8081, for its truncate
+// resets and its live progress; with one it talks to the sidecar and ignores
+// --url. stend scenario run runs hurl on this machine.
 //
 //	serve                          start stend in a stand, its sidecar
 //	mocks list                     print the mocks of the current session

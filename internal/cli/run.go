@@ -23,7 +23,10 @@ type runCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *runCommand) Execute(_ []string) error {
+func (c *runCommand) Execute(args []string) error {
+	if err := noMore("run", args); err != nil {
+		return err
+	}
 	t, err := findTarget(c.Name, newStands)
 	if err != nil {
 		return err

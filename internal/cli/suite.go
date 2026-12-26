@@ -37,7 +37,22 @@ type suiteOpts struct {
 	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
 }
 
-func (c *suiteCommand) Execute(_ []string) error {
+// noSuites returns an error for the arguments args of the command cmd, which
+// runs every suite, and says how to run a part.
+func noSuites(cmd string, args []string) error {
+	err := noMore(cmd, args)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: stend %s runs every suite of the project; stend "+
+		"run <suite|dir|file.hurl> runs one on a stand that is up, without "+
+		"the resets", err, cmd)
+}
+
+func (c *suiteCommand) Execute(args []string) error {
+	if err := noSuites("suite", args); err != nil {
+		return err
+	}
 	if c.Run != "" {
 		ctx, stop := signalContext()
 		defer stop()
