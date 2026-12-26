@@ -1,0 +1,122 @@
+# The application, its database and stend beside them, as ../running-env/compose.yml
+# has them. The names of the Services are the hosts of the compose files.
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: shop }
+            - { name: POSTGRES_PASSWORD, value: shop }
+            - { name: POSTGRES_DB, value: shop }
+          readinessProbe:
+            exec: { command: [pg_isready, -h, 127.0.0.1, -U, shop] }
+            periodSeconds: 1
+---
+apiVersion: v1
+kind: Service
+metadata: { name: app }
+spec:
+  type: NodePort
+  selector: { app: app }
+  ports: [{ port: 8080, nodePort: 30080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: app }
+spec:
+  selector: { matchLabels: { app: app } }
+  template:
+    metadata: { labels: { app: app } }
+    spec:
+      containers:
+        - name: app
+          image: example-app:dev
+          env:
+            - { name: DATABASE_URL, value: "postgres://shop:shop@postgres:5432/shop" }
+            - { name: PRICES_URL, value: "http://prices:8080" }
+          readinessProbe:
+            httpGet: { path: /health, port: 8080 }
+            periodSeconds: 1
+---
+# The external API of the application: the mock server of stend.
+apiVersion: v1
+kind: Service
+metadata: { name: prices }
+spec:
+  selector: { app: stend }
+  ports: [{ port: 8080 }]
+---
+# The API and the UI of stend. It has no authentication and runs any SQL: here
+# only this machine reaches it, elsewhere never expose it outside the namespace.
+apiVersion: v1
+kind: Service
+metadata: { name: stend }
+spec:
+  type: NodePort
+  selector: { app: stend }
+  ports: [{ port: 8081, nodePort: 30081 }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: stend }
+data:
+  # The way to the database, for SQL in the tests and the truncate resets.
+  postgres.env: |
+    DB_HOST=postgres
+    DB_PORT=5432
+    DB_USER=shop
+    DB_PASS=shop
+    DB_NAME=shop
+  # The addresses inside the cluster, for a run in the pod of stend.
+  cluster.env: |
+    host=app:8080
+    stend_host=localhost:8081
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: stend }
+spec:
+  selector: { matchLabels: { app: stend } }
+  template:
+    metadata: { labels: { app: stend } }
+    spec:
+      # Without this Kubernetes sets STEND_PORT=tcp://... for the Service stend,
+      # which stend reads as its --port.
+      enableServiceLinks: false
+      containers:
+        - name: stend
+          image: example-stend:dev
+          env:
+            - { name: STEND_INITIAL_MOCKS, value: mocks/mocks.yml }
+            # The hurl variables of the runs started in the UI.
+            - { name: HURL_VAR_host, value: "app:8080" }
+            - { name: HURL_VAR_stend_host, value: "localhost:8081" }
+          readinessProbe:
+            httpGet: { path: /api/health, port: 8081 }
+            periodSeconds: 1
+          volumeMounts:
+            - { name: mocks, mountPath: /opt/stend/mocks }
+            - { name: config, mountPath: /opt/stend/postgres.env, subPath: postgres.env }
+            - { name: config, mountPath: /opt/stend/cluster.env, subPath: cluster.env }
+            - { name: tests, mountPath: /opt/stend/tests }
+      volumes:
+        - name: mocks
+          configMap: { name: stend-mocks }
+        - name: config
+          configMap: { name: stend }
+        - name: tests
+          hostPath: { path: /stend/tests, type: Directory }
