@@ -399,10 +399,13 @@ func TestHub_ReadErrors(t *testing.T) {
 	var logs syncBuffer
 	b.h.log = slog.New(slog.NewTextHandler(&logs, nil))
 	var failing atomic.Bool
+	failed := make(chan struct{})
+	var once sync.Once
 	read := b.h.read
 	b.h.read = func(ctx context.Context,
 		cur history.Cursor) (history.Changes, error) {
 		if failing.Load() {
+			once.Do(func() { close(failed) })
 			return history.Changes{}, errors.New("disk I/O error")
 		}
 		return read(ctx, cur)
@@ -414,7 +417,13 @@ func TestHub_ReadErrors(t *testing.T) {
 	}
 
 	failing.Store(true)
-	time.Sleep(5 * time.Millisecond) // a poll that already read goes on
+	// The poll reads and hands out in turn: once a read has failed, what
+	// the reads before it found is already in ch.
+	select {
+	case <-failed:
+	case <-t.Context().Done():
+		t.Fatal("no read after the history began to fail")
+	}
 	for len(ch) > 0 {
 		<-ch
 	}
