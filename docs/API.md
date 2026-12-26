@@ -16,7 +16,7 @@ a local machine or in CI, never on an untrusted network.
 | `8080` (fixed) | mock engine | every request, matched against the mocks of the current session (section 5.5) |
 
 - Module routes are mounted under `/api/<module>` on the API port. A disabled module has no
-  routes (404). See the README for when each module is enabled.
+  routes (404). See [sidecar.md](sidecar.md#modules) for when each module is enabled.
 - Requests and responses are JSON unless stated otherwise. Errors are `{"error": "..."}`; the
   mock server uses `{"message": "..."}`.
 - Every API request is access-logged; a panicking handler returns 500. No CORS headers are set.

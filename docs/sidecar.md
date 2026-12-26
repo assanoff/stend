@@ -1,0 +1,172 @@
+# The sidecar
+
+The sidecar is stend inside the stand: the mock server, access to the database and the broker, and
+the UI. Tests reach it over HTTP, you reach it with the client commands and a browser.
+
+## Use it from the command line
+
+```sh
+stend mocks list                                  # the mocks of the current session
+stend mocks load --reset mocks/mocks.yml          # replace them from a YAML or JSON file
+stend mocks reset                                 # reset the sessions; --force drops locked mocks
+stend db query "SELECT * FROM orders"             # read-only SQL, prints the rows as JSON
+stend db exec "UPDATE orders SET quantity = 2"    # SQL that changes data, prints rows_affected
+stend db truncate orders --restart-identity       # TRUNCATE ... CASCADE
+stend db insert '{"table": "orders", "rows": [{"sku": "tea", "quantity": 1, "total": 450}]}'
+stend db update '{"table": "orders", "set": {"total": 0}, "where": [{"column": "id", "value": 1}]}'
+stend publish -e orders -k order.created -p '{"id": 42}'     # -p @file reads a file
+```
+
+They talk to a running stend. The first that applies:
+
+1. the one at `--url` or `STEND_URL`;
+2. in a project, the sidecar of its stand, which has to be up, or of its copy with `--name N`;
+3. without a manifest, or with `STEND_MANIFEST=0`, the one at `http://localhost:8081`.
+
+`insert` and `update` take the [JSON model](API.md#json-model) of the querier without `operation`.
+
+## Modules
+
+Every module has its routes under `/api/<module>` on the API port. [API.md](API.md) describes them,
+and so does `/api/docs` on a running stend.
+
+| Module | Routes | On when |
+|---|---|---|
+| Mock server | `/api/mockserver` | always |
+| Hurl runner | `/api/hurl` | always |
+| Scenario builder | `/api/scenario` | always |
+| Querier: SQL | `/api/querier` | `postgres.env` is complete |
+| Publisher | `/api/publisher` | `rabbitmq.env` is complete |
+| Consumer | `/api/consumer` | `rabbitmq.env` is complete, and `consumer-config.yml` has at least one consumer |
+| WebSocket | `/api/websocket` | `centrifugo.env` is complete |
+| Docker | `/api/docker` | `STEND_DOCKER_PROJECT` is set and the Docker socket exists |
+
+In a stand the files come from [the manifest](manifest.md#the-sidecar): `stend.postgres`,
+`stend.rabbitmq`, `stend.consumers`, `stend.centrifugo` and `stend.docker`. Otherwise
+`stend serve` reads them from its working directory, `/opt/stend` in the image. A missing file
+turns its module off, an incomplete one turns it off with a warning in the log. A variable already
+set in the environment wins over the same key in a file.
+
+### Mock server
+
+The mock engine listens on port 8080, which is fixed. Point the upstream URLs of the service at
+it: at `http://prices:8080` when `prices` is one of `stend.aliases`, else at
+`http://<stend-host>:8080`. Put the mocks every test needs into `mocks/mocks.yml`:
+
+```yaml
+- request:
+    method: GET
+    path: /prices/tea
+  response:
+    status: 200
+    headers: { Content-Type: application/json }
+    body: '{"price": 450}'
+```
+
+A test adds a mock of its own with `POST /api/mockserver/api/mocks` and checks what the service
+sent with `GET /api/mockserver/api/history`; see
+[examples/basic](../examples/basic/tests/03.prices/). [Mock format](API.md#53-mock-format) has the
+matchers, delays, dynamic responses and the proxy.
+
+- The mocks file is loaded only when the current session has no mocks. Sessions and their history
+  survive restarts.
+- Mocks edited in the UI or loaded with `stend mocks load` are written back to that file, so it can
+  live in git next to the tests. Mocks added through `/api/mockserver/api/*` stay in memory.
+
+### Querier
+
+`postgres.env`; the connection does not use TLS:
+
+```sh
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=postgres
+DB_PASS=postgres
+DB_NAME=testdb
+```
+
+### Publisher and consumer
+
+`rabbitmq.env`, shared by both:
+
+```sh
+EVENTSOURCE_HOST=localhost
+EVENTSOURCE_PORT=5672
+EVENTSOURCE_USER=guest
+EVENTSOURCE_PASSWORD=guest
+```
+
+The publisher does not declare exchanges: the exchange must exist. `amq.default` is the default
+exchange, so the message goes to the queue named by the routing key.
+
+`consumer-config.yml` lists the consumers, with the keys of `stend.consumers`:
+
+```yaml
+consumers:
+  - name: orders              # key in /api/consumer/*; default "<exchange>:<queue>"
+    exchange: orders          # default "exchange"
+    exchange_type: topic      # default "direct"
+    routing_key: order.#      # default "routing.key"
+    queue: stend.orders       # default "queue"
+```
+
+Each consumer declares a durable exchange and a durable queue bound with the routing key, keeps
+the last 1000 messages in memory and acknowledges all it receives. Give it a queue of its own, so
+it does not take the messages of the service's queues.
+
+### WebSocket
+
+`centrifugo.env`, for a client of Centrifugo:
+
+```sh
+CENTRIFUGO_WS_URL=ws://localhost:9000/connection/websocket
+CENTRIFUGO_TOKEN_SECRET=secret          # HMAC secret of connection tokens
+CENTRIFUGO_SUBSCRIPTION_SECRET=secret   # HMAC secret of subscription tokens
+```
+
+### Docker
+
+In a stand set `stend.docker: true`. Otherwise set `STEND_DOCKER_PROJECT` to the compose project
+name and mount the Docker socket (`STEND_DOCKER_SOCKET`, default `/var/run/docker.sock`). stend
+sees only the containers labelled `com.docker.compose.project=<STEND_DOCKER_PROJECT>`.
+
+## The UI
+
+```sh
+stend open
+```
+
+It has the mock server (history, mocks, flow), the querier, the Hurl runner and editor (suites,
+cases, live runs, reports), the scenario builder and the API reference. All its assets are in the
+binary, so it works offline.
+
+The Hurl page shows every run live, started in the UI or by `stend suite`. Its report pages serve
+the latest run only; earlier ones are in the [history](history.md). The UI writes its report to
+`report/` in the container, and `stend suite` to the report of the stand, which the sidecar mounts
+read-only at `host-report/`. Without a manifest, mount the `report/` of your project there
+yourself.
+
+When `tests/` of the workspace holds suites, the workspace is one service. Otherwise every
+subdirectory whose `tests/` holds suites is a service, and the UI lets you pick one.
+
+## stend without a stand
+
+```sh
+stend serve --initial-mocks mocks/mocks.yml
+```
+
+`stend serve` is what runs in the sidecar. Alone it is a mock server for a frontend or a mobile
+client ([examples/mocks-only](../examples/mocks-only/)), or a container beside an environment stend
+did not start ([examples/running-env](../examples/running-env/)). It logs JSON on stdout.
+
+| Flag | Variable | Default | Meaning |
+|---|---|---|---|
+| `--port` | `STEND_PORT` | `8081` | the API and the UI |
+| `--log-level` | `STEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `--workspace` | `STEND_WORKSPACE` | working directory | the root of the tests of the UI |
+| `--mocks-dir` | `STEND_MOCKS_DIR` | `sessions` | where mock sessions are kept |
+| `--initial-mocks` | `STEND_INITIAL_MOCKS` | none | a YAML file of mocks loaded at startup |
+
+`HURL_VAR_<name>` is passed as `--variable <name>=<value>` to the runs started in the UI, on top of
+`vars.env`. To edit tests in the UI of a `stend serve` on this machine, have `hurlfmt` on `PATH`: it
+checks and formats them.

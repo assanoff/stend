@@ -1,0 +1,232 @@
+# Tests
+
+Tests are Hurl files, grouped into suites. This page covers how to lay them out, reset the data
+between them and run them, on one stand or on several.
+
+## Run them
+
+```sh
+stend test                            # bring the stand up or rebuild it, run every suite
+stend suite                           # run every suite on the stand that is up
+stend run 03.prices/01.request.hurl   # run one file or suite, without resets
+```
+
+| | `stend test` | `stend suite` | `stend run` |
+|---|---|---|---|
+| builds and starts the stand | yes | no | no |
+| resets of `suite.conf` | yes | yes | no |
+| matrix | yes | yes | yes for a suite, without app env |
+| recorded in the [history](history.md) | yes | yes | no |
+
+`--report` leaves the [HTML report and `junit.xml`](reports.md), `-v` prints verbose hurl output,
+`--name N` tests a [copy](stands.md#named-copies). Exit code 0 means that every file passed.
+Ctrl-C stops the run.
+
+`stend run` looks a suite or a file up in the working directory, then in `dir` and in `tests/` of
+`dir`. It runs on the data that is there.
+
+### `stend test`
+
+`stend test [DIR]` is `stend up`, then `stend suite`. `DIR` means the same as `-C DIR`; with `-C` a
+relative `DIR` starts in the directory of `-C`. Without a manifest, or with `STEND_MANIFEST=0`, it
+fails.
+
+- A stand that is up is built again, so a change of the code is never left untested. Caches are
+  reused and compose recreates only what changed: the database and the broker stay warm.
+- The stand keeps the `--source`, `--fixed-ports` and `--no-cover` of the last `stend up`;
+  `--source` replaces the first.
+- `--no-build` tests a stand whose application and sidecar run as it is. It is faster, and tests
+  the build the stand has.
+- A stand on which another recorded run is running is refused, not rebuilt under it.
+- The coverage report, which restarts the application, is made only with `--report`.
+- The stand stays up: the last lines are its addresses and the `stend down` that removes it.
+
+## Lay out the suites
+
+```text
+tests/
+  suite.list              optional: suites to run, in order, one per line
+  .suiteignore            optional: suites to skip, unless suite.list exists
+  02.orders/
+    vars.env              optional: hurl variables of every file of the suite
+    suite.conf            optional: resets and matrix
+    doc.md                optional: a description shown in the UI
+    suite.json            optional: the case of the suite
+    01.create.hurl        files run one by one, in name order
+    01.create.json        optional: the case of 01.create.hurl
+mocks/mocks.yml           optional: the mocks the sidecar starts with
+scenarios/
+  checkout.scenario.yaml
+```
+
+A suite is any directory under `tests/` with `*.hurl` files; the `NN.` prefix only fixes the order.
+See [examples/basic](../examples/basic/tests/) for three suites.
+
+## Write a test
+
+A test calls the service, then checks what it stored and what it sent:
+
+````hurl
+POST http://{{host}}/orders
+{"sku": "tea", "quantity": 3}
+HTTP 201
+[Captures]
+id: jsonpath "$.id"
+
+QUERY http://{{stend_host}}/api/querier
+```
+SELECT total FROM orders WHERE id = {{id}}
+```
+HTTP 200
+[Asserts]
+jsonpath "$[0].total" == 1350
+
+GET http://{{stend_host}}/api/mockserver/api/history
+[Query]
+path: ^/prices/tea$
+HTTP 200
+[Asserts]
+jsonpath "$" count >= 1
+````
+
+[API.md](API.md) lists what tests can call on stend.
+
+## Variables
+
+```yaml
+vars: { host: "app:8080", stend_host: "localhost:8081" }   # .stend/stend.yaml
+```
+
+hurl runs inside the stand, so these are addresses inside it: the service and port of the compose
+files, and `localhost:<stend.port>` for stend itself. `stend_host` is a convention: stend does not
+set it.
+
+Each file runs as
+
+```text
+hurl --test --jobs 1 <file> --variables-file vars.env --variable <name>=<value>...
+```
+
+`--variable` gets `vars` of the manifest, then the values of the matrix, so both win over
+`vars.env`. Runs started in the UI of a sidecar stend adds get `vars` too. `stend run --vars FILE`
+replaces `vars.env`; repeat it to overlay files, the later wins.
+
+## Resets
+
+`suite.conf` says how to reset the database before the suite and between its files:
+
+```ini
+before  = truncate-restart:orders   # before the suite; default: remigrate
+between = none                      # between its files; default: none
+```
+
+| Reset | Does |
+|---|---|
+| `none` | nothing |
+| `truncate:t1,t2` | `TRUNCATE t1, t2 CASCADE` through the querier |
+| `truncate-restart:t1,t2` | the same with `RESTART IDENTITY` |
+| `remigrate` | each step of `reset.remigrate`, run with `sh -e` in its service |
+
+```yaml
+reset:
+  remigrate:
+    - { service: app, run: app migrate reset }   # a command of your service
+```
+
+Without `suite.conf` a suite uses `before = remigrate`. When a suite needs `remigrate` and the
+manifest has no `reset.remigrate`, the run stops before anything runs. An unknown reset falls back
+to `remigrate` with a warning.
+
+## Matrix
+
+A matrix runs the suite once for every combination, 64 at most, each with the resets:
+
+```ini
+env = FEATURE_X           # keys that are environment of the service
+
+[matrix]
+locale    = en, de        # a hurl variable
+FEATURE_X = off, on       # listed in env: the application is recreated with it
+```
+
+- Before a combination of keys listed in `env`, `stend suite` recreates the application with that
+  environment, and with its own again after the suite.
+- `""` is the empty value: `FEATURE_X = "", on` runs once with `FEATURE_X` set to the empty string.
+  A value left out, as in `FEATURE_X =` or after a trailing comma, is none, and a key without
+  values is not in the matrix.
+- The UI runner skips the keys of `env` with a warning. `stend run` passes them as hurl variables
+  and does not recreate the application.
+
+## Wait for a result
+
+Wait for a result that comes later, such as a row a worker writes or a webhook, with hurl's retry
+on the entry that checks it. It runs again until its asserts pass, so the test waits only as long
+as needed:
+
+```hurl
+GET http://{{stend_host}}/api/mockserver/api/history
+[Options]
+retry: 20
+retry-interval: 500ms
+[Query]
+path: ^/prices/tea$
+HTTP 200
+[Asserts]
+jsonpath "$" count == 1
+```
+
+Use a fixed pause, `/api/sleep`, only to show that something did not happen or that a TTL expired.
+[examples/faults](../examples/faults/tests/02.database/01.away.hurl) waits for a database that
+comes back.
+
+## Parallel runs
+
+```sh
+stend test --parallel 4     # or parallel: 4 in the manifest, which the flag overrides
+```
+
+It spreads the suites over copies of the stand, 8 at most, each with the memory of a stand. The
+first copy is the stand itself; the others are the named copies `default--2`, `default--3` and so
+on, or `b--2` with `--name b`. There are never more copies than suites.
+
+- A free copy takes the next suite and runs it whole, with its resets and matrix. A suite that
+  needs what another suite left behind does not fit such a run.
+- The suites that took longest in the last run of the history that passed or failed go first, after
+  those that run does not know. Without such a run the order is that of `stend suite`.
+- `build.run` runs once: the first copy starts, then the others together, with its sources and
+  coverage and on free ports. `compose build` runs for each and takes the images from its cache.
+  Suites start when every copy is up.
+- With `--no-build` the copies that run stay as they are; one that does not is still built.
+- It is one run of the history, on the first stand, with one `SUITE` line and one exit code. Every
+  line of a copy starts with its name, `[default--2]`. The Hurl page of a copy shows its files.
+- An error that is not a failed file, as of a reset or of a copy that does not come up, and Ctrl-C
+  stop all copies.
+- The copies stay up for the next run. The output ends with the `stend down` of each, and the one
+  that removes them all.
+
+With `--report` there is [one report](reports.md#a-parallel-run) for all copies.
+
+## Without a manifest
+
+`stend suite`, `run`, `report`, `coverage`, `remigrate` and the client commands also work without
+`.stend/stend.yaml`, or with `STEND_MANIFEST=0`, which makes them ignore it: use that to compare
+both ways during a migration.
+
+```sh
+stend suite --url http://localhost:18081
+stend run 01.smoke --vars staging.env
+```
+
+- hurl runs on this machine and must be on `PATH`; `vars.env` holds the addresses.
+- `stend suite` talks to the stend at `--url`, `STEND_URL` or `http://localhost:8081`, for its
+  `truncate` resets and its live progress. With a manifest it ignores `--url`.
+- `remigrate` runs `make -C <project> remigrate`. The matrix keys of `env` run
+  `make -C <project> app-env-set ENV="FEATURE_X=on"`, then `app-env-reset`.
+- The report goes to `report/`.
+
+[examples/running-env](../examples/running-env/) tests an environment stend did not start.
+
+## Test cases and scenarios
+
+A description of a test for a reader, and tests written as steps in YAML, are in
+[cases.md](cases.md).

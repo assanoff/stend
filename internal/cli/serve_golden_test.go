@@ -19,7 +19,7 @@ func TestServeOptions(t *testing.T) {
 }
 
 // The flags, environment variables and defaults of stend server are those
-// the reference (cmd/stend/doc.go) and docs/API.md give
+// docs/history.md and docs/API.md give
 // (testdata/golden/server-options.txt).
 func TestServerOptions(t *testing.T) {
 	golden.Check(t, "server-options", commandOptions(t, "server"))

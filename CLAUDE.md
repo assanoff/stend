@@ -23,7 +23,7 @@ Principles that decide design questions:
 
 | Path | Holds |
 |---|---|
-| `cmd/stend` | `main`, and `doc.go`, the reference |
+| `cmd/stend` | `main`, and `doc.go`, a short overview |
 | `internal/cli` | commands and flags (go-flags), one file per command or group |
 | `internal/core` | the sidecar's HTTP server, config and module registry |
 | `internal/plugins/*` | sidecar modules: routes, API docs, UI (`templates/`) |
@@ -39,9 +39,10 @@ Principles that decide design questions:
 | `internal/ui` | shell, assets, SSE, API docs model |
 | `internal/golden`, `internal/standtest` | test helpers: goldens; real Docker |
 
-Docs: `cmd/stend/doc.go` is the reference and changes with behavior; `README.md`
-stays short; HTTP API in `docs/API.md`; design in `docs/design`; plans in
-`docs/plans`. The UI is templ + htmx with its own CSS; assets are embedded, with no
+Docs: the user documentation is `docs/*.md`, a page for a subject (`docs/README.md`
+is the index), and changes with behavior; `README.md` and `cmd/stend/doc.go` stay
+short: a quick start and links, nothing more. HTTP API in `docs/API.md`; small
+projects that run in `examples/`; design in `docs/design`; plans in `docs/plans`. The UI is templ + htmx with its own CSS; assets are embedded, with no
 CDN, frontend build or UI kit.
 
 ## Go rules
@@ -109,7 +110,8 @@ advice, not the cobra or viper API.
 - Test through the command (`runStend` in `execute_test.go` for exit code, stdout
   and stderr). Options of `serve` and `server` are goldens; a change there is a
   change of contract.
-- A new command or flag goes into `doc.go`; a new route into the module's API docs
+- A new command or flag goes into `docs/commands.md` and the page of its subject;
+  a new route into the module's API docs
   and `docs/API.md`.
 
 ## skit
@@ -166,7 +168,7 @@ Every change of behavior has a test; a bug fix has one that fails without the fi
    gofmt findings on your lines, or say why not. Its `golangci-lint` is stricter
    than `make lint` (unchecked `fmt.Fprint*` shows there); `gostyle` and `gosec`
    are advice: fix what points at a real problem.
-4. Docs match the behavior (`doc.go`, `--help` text, `docs/API.md`); 80-column rule.
+4. Docs match the behavior (`docs/*.md`, `--help` text); 80-column rule.
 5. Report: what changed, what you ran and its result, what you did not check, and
    every decision you made beyond the task.
 
