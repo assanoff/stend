@@ -6,12 +6,12 @@
 >
 > - **Built and in the code:** `.stend/` and its manifest, sources on this machine, stands and the
 >   compose driver, the history in `~/.stend/`, `stend server` as a viewer of it, the proxy to the UI
->   of a stand, the security of the local mode. `parallel: N` runs over plain copies of the stand,
->   without leases.
+>   of a stand, the security of the local mode, the gRPC bridge (unary calls). `parallel: N` runs
+>   over plain copies of the stand, without leases.
 > - **Built and removed after v0.7:** the queue, the agent and the holds of stands: `stend server
 >   --agent`, `stend rerun`, `stend cancel`, `stend env hold`.
-> - **Still planned:** the gRPC bridge. Kubernetes too, but as an environment the tests run in, not as
->   a driver that deploys.
+> - **Still planned:** Kubernetes, but as an environment the tests run in, not as a driver that
+>   deploys.
 > - **No longer planned:** the warm pool, reruns of failed suites, the console, test history and
 >   coverage trend (the rest of phase 3), and phases 5 and 6 whole: separate agents, Postgres, S3,
 >   authentication, GitLab and GitHub, `stend submit`, the k8s driver, BuildKit, the helm chart.
@@ -292,11 +292,13 @@ expiry; the agent removes orphans after a restart.
 ## gRPC
 
 Tests stay in hurl, which speaks only HTTP. The sidecar bridges JSON to gRPC:
-`POST /api/grpc/<service>/<method>` with `x-grpc-target` and `x-grpc-meta-*` headers, descriptors
-from server reflection or from a descriptor set. It answers `{code, message, headers, trailers,
-body}`: HTTP 200 when the call was made, 502 when the service was not reached. Server streams return
-an array; long and bidirectional streams work like the websocket module. The descriptor layer is
-shared with the gRPC mocks in the roadmap.
+`POST /api/grpc/<service>/<method>` with `x-grpc-meta-*` and `x-grpc-timeout` headers, descriptors
+from server reflection or from a descriptor set. It answers `{code, message, details, headers,
+trailers, body}`: HTTP 200 when the call was made, 502 when the service was not reached
+([API.md](../API.md#9-grpc-apigrpc)). It calls one address, `GRPC_TARGET` of the manifest, and no
+request can change it, so the bridge is not a proxy into the stand. Unary calls only: streaming
+methods are refused. The descriptor layer is the ground of the gRPC mocks in the roadmap. How it was
+decided: [the plan](../plans/20261227-grpc-bridge.md).
 
 ## UI
 

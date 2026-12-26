@@ -40,9 +40,10 @@ and so does `/api/docs` on a running stend.
 | Consumer | `/api/consumer` | `rabbitmq.env` is complete, and `consumer-config.yml` has at least one consumer |
 | WebSocket | `/api/websocket` | `centrifugo.env` is complete |
 | Docker | `/api/docker` | `STEND_DOCKER_PROJECT` is set and the Docker socket exists |
+| gRPC bridge | `/api/grpc` | `GRPC_TARGET` is set, in `grpc.env` or in the environment |
 
 In a stand the files come from [the manifest](manifest.md#the-sidecar): `stend.postgres`,
-`stend.rabbitmq`, `stend.consumers`, `stend.centrifugo` and `stend.docker`. Otherwise
+`stend.rabbitmq`, `stend.consumers`, `stend.centrifugo`, `stend.docker` and `stend.grpc`. Otherwise
 `stend serve` reads them from its working directory, `/opt/stend` in the image. A missing file
 turns its module off, an incomplete one turns it off with a warning in the log. A variable already
 set in the environment wins over the same key in a file.
@@ -129,6 +130,88 @@ CENTRIFUGO_SUBSCRIPTION_SECRET=secret   # HMAC secret of subscription tokens
 In a stand set `stend.docker: true`. Otherwise set `STEND_DOCKER_PROJECT` to the compose project
 name and mount the Docker socket (`STEND_DOCKER_SOCKET`, default `/var/run/docker.sock`). stend
 sees only the containers labelled `com.docker.compose.project=<STEND_DOCKER_PROJECT>`.
+
+### gRPC bridge
+
+hurl speaks only HTTP. The bridge takes the request message as JSON, calls the gRPC server of the
+service and answers with the outcome as JSON. In a stand:
+
+```yaml
+stend:
+  grpc: { GRPC_TARGET: "app:9090" }   # a service of the stand and its port, plaintext
+```
+
+Otherwise the same keys are in `grpc.env` or in the environment of `stend serve`.
+
+The bridge learns the messages from the server reflection of the service: turn it on in the stand.
+For a service without reflection name a descriptor set, a file that holds its `.proto` files
+compiled, with their imports:
+
+```yaml
+stend:
+  grpc: { GRPC_TARGET: "app:9090", GRPC_DESCRIPTORS: mocks/orders.binpb }
+```
+
+```sh
+buf build -o e2e/mocks/orders.binpb
+protoc --include_imports --descriptor_set_out=e2e/mocks/orders.binpb orders.proto
+```
+
+Run one of the two by hand, or in `build.run`, which runs in the sources. `GRPC_DESCRIPTORS` is
+relative to the [`dir`](manifest.md#grpc) of the manifest, here `e2e`, or to the working directory
+of `stend serve`. The file is read at every call, so a new set needs no restart.
+
+A changed value of `stend.grpc`, as of the config of any module, needs `stend up` and then
+`stend restart stend`: `stend up` alone leaves a running sidecar with the old one
+([backlog](backlog/up-keeps-old-module-config.md)).
+
+A test calls `POST /api/grpc/<service>/<method>`. The service of these examples, `shop.v1.Orders`,
+is made up: no project here serves it.
+
+```hurl
+# The body is the request message as JSON. int64 is a string in the answer, as
+# the JSON of protobuf has it.
+POST http://{{stend_host}}/api/grpc/shop.v1.Orders/Create
+x-grpc-meta-authorization: Bearer {{token}}
+{"sku": "tea", "quantity": 3}
+HTTP 200
+[Captures]
+id: jsonpath "$.body.id"
+[Asserts]
+jsonpath "$.code" == "OK"
+jsonpath "$.body.totalCents" == "1350"
+
+POST http://{{stend_host}}/api/grpc/shop.v1.Orders/Get
+x-grpc-meta-authorization: Bearer {{token}}
+{"id": "{{id}}"}
+HTTP 200
+[Asserts]
+jsonpath "$.body.sku" == "tea"
+jsonpath "$.body.quantity" == 3
+```
+
+```hurl
+# A refused call is HTTP 200 too. Here its details name the wrong field.
+POST http://{{stend_host}}/api/grpc/shop.v1.Orders/Create
+x-grpc-meta-authorization: Bearer {{token}}
+{"sku": "tea", "quantity": 0}
+HTTP 200
+[Asserts]
+jsonpath "$.code" == "INVALID_ARGUMENT"
+jsonpath "$.details[0]['@type']" endsWith "/google.rpc.BadRequest"
+jsonpath "$.details[0].fieldViolations[0].field" == "quantity"
+jsonpath "$.body" == null
+```
+
+- **200: the call was made.** `code` says how it ended, so assert on it: `HTTP 200` alone also
+  passes for `INTERNAL`.
+- **502: the call was not made.** There is no gRPC server at `GRPC_TARGET`, or it has no reflection;
+  `error` says which. While the service starts, `retry` waits for it.
+- 400 is a bad request or a streaming method, 404 a wrong name of the service or the method, 500 a
+  bad descriptor set.
+
+The bridge makes unary calls only. Metadata, deadlines, the types and every error are in
+[API.md](API.md#9-grpc-apigrpc).
 
 ## The UI
 

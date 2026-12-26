@@ -111,6 +111,12 @@ jsonpath "$" count >= 1
 
 [API.md](API.md) lists what tests can call on stend.
 
+### A gRPC service
+
+hurl speaks only HTTP, so a test calls a gRPC service through the sidecar, with JSON:
+`POST http://{{stend_host}}/api/grpc/<service>/<method>`. [The gRPC
+bridge](sidecar.md#grpc-bridge) has the config and examples. Unary calls only.
+
 ## Variables
 
 ```yaml

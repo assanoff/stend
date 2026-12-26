@@ -1,7 +1,7 @@
 # stend HTTP API
 
-Reference for every HTTP endpoint of `stend serve`, the sidecar of a stand (sections 1 to 10),
-and of `stend server`, the server of the history of this machine (section 11). They are two
+Reference for every HTTP endpoint of `stend serve`, the sidecar of a stand (sections 1 to 11),
+and of `stend server`, the server of the history of this machine (section 12). They are two
 servers: neither serves the routes of the other. A running sidecar also renders a browsable
 reference of its routes at `GET /api/docs`, built from the enabled modules.
 
@@ -636,7 +636,101 @@ Stopping the service stend itself runs in stops stend.
 
 - **200** `{"status": "ok", "containers": 1}`.
 
-## 9. UI modules
+## 9. gRPC: `/api/grpc`
+
+Calls the gRPC server of the service under test with JSON, so that a hurl file can test it. On when
+`GRPC_TARGET` is set; [sidecar.md](sidecar.md#grpc-bridge) has the config and examples. The bridge
+calls that one address, over plaintext HTTP/2, and no request can change it. It makes unary calls
+only.
+
+### `POST /api/grpc/{service}/{method}`
+
+The full name of the service with its package, then the method, both as in the `.proto`:
+`/api/grpc/shop.v1.Orders/Create`.
+
+| Header | Meaning |
+|---|---|
+| `x-grpc-meta-<name>` | metadata `<name>`, in lower case; a repeated header is several values. The value of a name that ends in `-bin` is standard base64 with padding, sent as bytes |
+| `x-grpc-timeout` | the deadline of the call, a Go duration such as `500ms`; default `10s`, at most `1m`. The service gets it too |
+| any other `x-grpc-*` | **400**, also `x-grpc-meta-` without a name |
+
+gRPC sets the metadata `grpc-*`, `te`, `content-type` and `user-agent` itself: as `x-grpc-meta-`
+they are a **400**.
+
+The body is the request message in the JSON mapping of protobuf, at most 4 MiB. An empty body is
+the empty message, and an unknown field is a **400**. `Content-Type` is not looked at.
+
+| Type | In the request | In the answer |
+|---|---|---|
+| field names | `totalCents` or `total_cents` | `totalCents` |
+| enum | the name or the number | the name; the number when it has none |
+| `int64`, `uint64` | a string or a number | a string: `"1350"` |
+| `bytes` | base64 | standard base64 |
+| `Timestamp`, `Duration` | `"2026-12-27T10:00:00Z"`, `"1.5s"` | the same; fractions have 3, 6 or 9 digits: `"1.500s"` |
+| `FieldMask` | `"sku,totalCents"` | the same |
+| wrappers, `Struct`, `Value` | the plain JSON value | the same |
+| `Any` | `{"@type": "type.googleapis.com/<message>", ...}` | the same |
+
+Fields with their default value are in the answer (`0`, `""`, `[]`); messages and `optional` fields
+that are not set are left out.
+
+### Answer
+
+**200** says that the call was made; `code` says how it ended. The answer always has these six
+fields:
+
+```json
+{
+  "code": "INVALID_ARGUMENT",
+  "message": "bad order",
+  "details": [
+    {"@type": "type.googleapis.com/google.rpc.BadRequest",
+     "fieldViolations": [{"field": "quantity", "description": "1 to 1000", "reason": ""}]}
+  ],
+  "headers": {},
+  "trailers": {"content-type": ["application/grpc"],
+               "grpc-status-details-bin": ["CAMSCWJhZCBvcmRlchpE..."]},
+  "body": null
+}
+```
+
+| Field | Holds |
+|---|---|
+| `code` | the name of the gRPC code, `OK` included; an unknown code is its number as a string |
+| `message` | the message of the status, `""` for `OK` |
+| `details` | the details of the status (`google.rpc.Status`); one of a type nobody knows is `{"@type": "...", "value": "<base64>"}` |
+| `headers`, `trailers` | the metadata as received: name to list of values, those of `-bin` names in base64. A server that refuses at once sends one block, which gRPC counts as trailers. A status with details is there too, as `grpc-status-details-bin` |
+| `body` | the answer message; `null` when `code` is not `OK` |
+
+The client makes some codes itself: `DEADLINE_EXCEEDED`, `UNAVAILABLE` when the connection breaks
+during the call, `RESOURCE_EXHAUSTED` for an answer over 4 MiB, `INTERNAL` for metadata that is not
+printable ASCII. Their `message` may change with a release: assert on `code`.
+
+### Errors
+
+Any other status is an error of the bridge, `{"error": "..."}`. The call was not made, but for the
+last row.
+
+| Status | When | `error` |
+|---|---|---|
+| **400** | a header | `x-grpc-timeout: want a duration up to 1m, such as 500ms` |
+| | | `unknown header x-grpc-target: want x-grpc-timeout or x-grpc-meta-<name>` |
+| | | `x-grpc-meta-trace-bin: want base64` |
+| | | `x-grpc-meta-user-agent: gRPC sets this metadata itself` |
+| **400** | the body | `the body is not a shop.v1.CreateRequest: ...` |
+| | a body over 4 MiB | `read the request: http: request body too large` |
+| **400** | a streaming method | `shop.v1.Orders/Watch is a streaming method: the bridge makes unary calls` |
+| **404** | no such service | `service shop.Orders: not found` |
+| **404** | no such method | `method create of shop.v1.Orders: not found; it has Create, Get` |
+| **502** | no connection | `connect to app:9090: ...` |
+| **502** | no reflection | `descriptors of shop.v1.Orders: the server has no reflection: turn it on in the stand, or set GRPC_DESCRIPTORS` |
+| **500** | the descriptor set cannot be read, or lacks an import | `descriptors of shop.v1.Orders: read descriptor set mocks/orders.binpb: ...` |
+| **500** | an `Any` of an unknown type in the answer | `write the answer as JSON: ...` |
+
+Connecting and reading the descriptors have 5 s together, outside `x-grpc-timeout`: a deadline of
+100 ms tests the service, not the reflection.
+
+## 10. UI modules
 
 These routes serve the browser UI (HTML fragments and server-sent events). They are listed for
 completeness and are not a stable API.
@@ -672,7 +766,7 @@ Scenario builder, `/api/scenario`:
 | `POST /api/scenario/mutate`, `/preview`, `/save`, `/run` | edit, preview the compiled `.hurl`, save, run |
 | `GET /api/scenario/events` | run output as server-sent events |
 
-## 10. Route index
+## 11. Route index
 
 ```
 API port (8081)
@@ -690,6 +784,7 @@ API port (8081)
   DELETE /api/websocket/disconnect            GET  /api/websocket/status
   POST   /api/docker/exec                     GET  /api/docker/logs
   POST   /api/docker/stop                     POST /api/docker/start
+  POST   /api/grpc/{service}/{method}
 
   mock server, JSON namespace /api/mockserver/api
   GET|POST /mocks   PUT|DELETE /mocks/{id}   POST /mocks/lock   POST /mocks/unlock
@@ -701,13 +796,13 @@ API port (8081)
   the same without GET /mocks and GET /history, plus pages, /fragments/*,
   POST /mocks/source, POST /mocks/reload
 
-  /api/hurl/*, /api/scenario/*                UI modules (section 9)
+  /api/hurl/*, /api/scenario/*                UI modules (section 10)
 
 Mock engine port (8080)
   ANY    /*                                   matched against the current session's mocks
 ```
 
-## 11. stend server
+## 12. stend server
 
 `stend server` shows the history of the runs of this machine (`~/.stend/`, or `STEND_HOME`) in a
 browser and through the JSON API below. It listens on `127.0.0.1:7070` (`--addr`,
@@ -715,14 +810,14 @@ browser and through the JSON API below. It listens on `127.0.0.1:7070` (`--addr`
 the history, so what the server answers may change between two requests without a request to
 it.
 
-### 11.1 Conventions
+### 12.1 Conventions
 
 - **No authentication.** The server listens only on a loopback address, as `127.0.0.1`, `[::1]`
   or `localhost`; it refuses to start on any other, also on a name that resolves to another
   address.
 - **By host.** A request goes by its `Host` first, lower-cased, without its port:
   - `localhost` and every loopback address (`127.0.0.0/8`, `[::1]`): the routes of this section;
-  - `<project>.localhost`, `<name>.<project>.localhost`: the UI of a stand (section 11.7);
+  - `<project>.localhost`, `<name>.<project>.localhost`: the UI of a stand (section 12.7);
   - any other: **421** `{"error": "unknown host \"example.com\": stend server answers at
     localhost and its loopback addresses, as 127.0.0.1 and [::1], and the UI of a stand at
     <project>.localhost"}`. A page of another site whose name was made to resolve to this
@@ -731,7 +826,7 @@ it.
   `OPTIONS`) that a page of another origin sends, as its `Sec-Fetch-Site` or `Origin` header
   shows, gets **403** on the routes of this section: `{"error": "a page of another origin cannot
   change the history of stend server"}`. On the UI of a stand any request of such a page does,
-  a read too (section 11.7). A request without those headers, as curl sends it, passes.
+  a read too (section 12.7). A request without those headers, as curl sends it, passes.
 - Requests and responses are JSON, bodies up to 1 MiB; an empty body takes the defaults.
   Errors are `{"error": "..."}` with the status of their kind: **400** bad input, **404** not
   found, **409** a change the state of the history refuses, **500** anything else, which the
@@ -744,7 +839,7 @@ it.
   stend v0.7 left waiting.
 - Every request is access-logged (JSON on stdout); a panicking handler returns 500.
 
-### 11.2 `GET /health`
+### 12.2 `GET /health`
 
 ```json
 {"pid": 41237}
@@ -754,7 +849,7 @@ it.
 status`, `stop` and `restart` tell by it that the server `server.json` of stend's home names is the
 one that answers.
 
-### 11.3 Projects
+### 12.3 Projects
 
 A project is recorded by its first run, or by `POST /api/projects` (`stend project add`).
 
@@ -795,7 +890,7 @@ Hides the project from `GET /api/projects`; its runs stay, and its next run brin
 - **409** while it has a running run: `{"error": "project orders-api has 2 runs running: wait
   for them to end, or stop them"}`.
 
-### 11.4 Runs
+### 12.4 Runs
 
 ```json
 {
@@ -859,7 +954,7 @@ A run leaves `running` once: `passed`, `failed`, `aborted` (an error or Ctrl-C) 
 
 - **404** `{"error": "no run NAGUDZL4DFSZGTEQ"}`.
 
-### 11.5 Environments
+### 12.5 Environments
 
 An environment is a stand a run of a manifest ran on.
 
@@ -880,7 +975,7 @@ An environment is a stand a run of a manifest ran on.
 
 **200** `{"envs": [...]}`, by id.
 
-### 11.6 Files of a run
+### 12.6 Files of a run
 
 | Route | Serves |
 |---|---|
@@ -894,7 +989,7 @@ of a run runs its scripts in an origin of its own, so it cannot use the API of t
 run id of another form, a file that is not kept, or a path
 or symbolic link that leads out of the directory of the run is a plain-text **404**.
 
-### 11.7 The UI of a stand
+### 12.7 The UI of a stand
 
 The UI of a stand is its sidecar's, served at a host of its own, because the sidecar's pages
 link to each other by absolute paths:
@@ -947,7 +1042,7 @@ A host below `localhost` of another form (more labels, `_`, the copy name `defau
 `/envs/{id}/`. **404** plain text `no stand stend-orders-api in the history` for an id that is
 not one of a stand or that the history does not know.
 
-### 11.8 Live events: `GET /events`
+### 12.8 Live events: `GET /events`
 
 Server-sent events of HTML fragments that htmx swaps into the pages while the history changes.
 The server reads the history once a second while a page listens. They are listed for
@@ -964,7 +1059,7 @@ Every message is unnamed. A stream starts with the whole state of its page, so a
 connects again is whole again. **400** another query, **404** an unknown run, **503** a server
 that is stopping.
 
-### 11.9 Pages
+### 12.9 Pages
 
 | Route | Page |
 |---|---|
@@ -976,7 +1071,7 @@ that is stopping.
 | `GET /envs` | the environments, live |
 | `GET /assets/<file>` | the embedded assets of the UI, as on the sidecar (`Cache-Control: no-cache`) |
 
-### 11.10 Route index
+### 12.10 Route index
 
 ```
 stend server (127.0.0.1:7070), hosts localhost, 127.0.0.1, [::1]

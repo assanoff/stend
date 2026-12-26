@@ -173,15 +173,8 @@ stend:
 | `GRPC_DESCRIPTORS` | server reflection | a descriptor set, for a server without reflection |
 
 The path of the set is relative to `dir`, and the file is in `tests/`, `mocks/` or `scenarios/`,
-which the sidecar sees: `GRPC_DESCRIPTORS: mocks/orders.binpb`. It must hold the imports too:
-
-```sh
-buf build -o e2e/mocks/orders.binpb
-protoc --include_imports --descriptor_set_out=e2e/mocks/orders.binpb orders.proto
-```
-
-Run one of them by hand, or in `build.run`, which runs in the sources. The bridge reads the file at
-every call, so a new set needs no restart.
+which the sidecar sees: `GRPC_DESCRIPTORS: mocks/orders.binpb`. [The gRPC
+bridge](sidecar.md#grpc-bridge) says how to make one and shows the tests.
 
 ## Variables and secrets
 

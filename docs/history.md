@@ -108,7 +108,7 @@ The pages follow the history live, also a `stend suite` in a terminal:
 | a run | its status, inputs, results as a tree with the failed first, links to its report and coverage report |
 | Environments | the stands, whether they are up, their last run and the link to their UI |
 
-The JSON API is in [API.md](API.md#11-stend-server).
+The JSON API is in [API.md](API.md#12-stend-server).
 
 ### Projects
 
