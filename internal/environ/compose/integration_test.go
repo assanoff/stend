@@ -407,7 +407,9 @@ func TestIntegration_Profiles(t *testing.T) {
 	if strings.Count(string(data), networks) != 1 {
 		t.Fatalf("%s: want one %q", path, networks)
 	}
-	// the file ends with its volumes
+	// The file ends with its volumes. The one of the watcher is mounted at the
+	// VOLUME of its image: otherwise docker makes an anonymous volume there,
+	// which the down without -v below would leave with nothing to find it by.
 	file := strings.Replace(string(data), networks, `
   watcher:
     image: postgres:17-alpine
@@ -415,7 +417,7 @@ func TestIntegration_Profiles(t *testing.T) {
     init: true
     entrypoint: [sh, -c, "echo watcher is here; exec sleep 3600"]
     networks: [watching]
-    volumes: ["observed:/observed"]
+    volumes: ["observed:/var/lib/postgresql/data"]
 
 networks:
   watching: {}
