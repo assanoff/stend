@@ -11,7 +11,8 @@ import (
 
 // runCommand is `stend run <suite|file>`: runs a single .hurl file or a directory
 // (in ascending name order) through the shared internal/hurl engine. It does not
-// reset the DB (that is the job of `suite`/`make`); it runs against the current state.
+// reset the DB (that is the job of `suite`, with --only for a part); it runs
+// against the current state.
 // With .stend/stend.yaml hurl runs inside the stand of the manifest.
 type runCommand struct {
 	Verbose bool     `long:"verbose" short:"v" description:"verbose hurl output"`

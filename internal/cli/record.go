@@ -366,19 +366,14 @@ func (r *recorder) done(file, variant string, o hurl.Outcome) {
 	})
 }
 
-// lastComplete returns the newest run of the project that ran its suites to
-// the end, with its results, and false when there is none. A nil recorder
-// has no history to read. An error leaves the recorder on.
-func (r *recorder) lastComplete(ctx context.Context) (history.Run, bool,
-	error) {
+// fileTimes returns the time in milliseconds that each file of the project
+// last took (see history.Store.FileTimes). A nil recorder has no history to
+// read. An error leaves the recorder on.
+func (r *recorder) fileTimes(ctx context.Context) (map[string]int, error) {
 	if r == nil {
-		return history.Run{}, false, nil
+		return nil, nil
 	}
-	run, err := r.store.LastComplete(ctx, r.project)
-	if errors.Is(err, history.ErrNotFound) {
-		return history.Run{}, false, nil
-	}
-	return run, err == nil, err
+	return r.store.FileTimes(ctx, r.project)
 }
 
 // finish ends the run after the suites ended with err: passed for nil,

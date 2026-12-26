@@ -35,18 +35,21 @@ type suiteOpts struct {
 	Verbose bool   `long:"verbose" short:"v" description:"verbose hurl output"`
 	Report  bool   `long:"report"  short:"r" description:"HTML, JSON and JUnit (junit.xml) reports in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
 	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
+
+	Only []string `long:"only" value-name:"SUITE" description:"run only this suite (02.orders) or .hurl file of a suite (02.orders/01.create.hurl), with the resets and the matrix of the suite (repeatable; they run in the order of the project); default: every suite"`
+	Vars []string `long:"vars" description:"path to --variables-file (repeatable — overlay stack, later wins; otherwise vars.env of each suite)"`
 }
 
 // noSuites returns an error for the arguments args of the command cmd, which
-// runs every suite, and says how to run a part.
+// takes suites only with --only, and says how to run a part.
 func noSuites(cmd string, args []string) error {
 	err := noMore(cmd, args)
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: stend %s runs every suite of the project; stend "+
-		"run <suite|dir|file.hurl> runs one on a stand that is up, without "+
-		"the resets", err, cmd)
+	return fmt.Errorf("%w: stend %s runs every suite of the project, or "+
+		"those of --only <suite|file.hurl>; stend run <suite|dir|file.hurl> "+
+		"runs one on a stand that is up, without the resets", err, cmd)
 }
 
 func (c *suiteCommand) Execute(args []string) error {
@@ -74,6 +77,9 @@ func (c *suiteCommand) Execute(args []string) error {
 // run runs the suites of the target t until ctx ends, recorded in the
 // history as a new run.
 func (c *suiteCommand) run(ctx context.Context, t *target) error {
+	if err := c.checkOnly(t.root); err != nil {
+		return err
+	}
 	rec, err := startRecord(ctx, t)
 	if err != nil {
 		return err
@@ -119,19 +125,16 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 		report = t.report
 	}
 	root := t.root
-	col, err := hurl.Discover(root)
+	suites, err := c.suites(root)
 	if err != nil {
 		return err
 	}
-	if len(col.Suites) == 0 {
-		return fmt.Errorf("no suites found under %s/tests/", root)
-	}
-	names := make([]string, len(col.Suites))
-	for i, s := range col.Suites {
+	names := make([]string, len(suites))
+	for i, s := range suites {
 		names[i] = s.Name
 	}
 	fmt.Fprintf(t.stderr, "[INFO] Suites: %v\n", names)
-	if err := t.checkResets(col.Suites); err != nil {
+	if err := t.checkResets(suites); err != nil {
 		return err
 	}
 
@@ -148,7 +151,7 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 		fmt.Fprintf(t.stderr, "[INFO] Stand: %s, stend at %s\n", t.env.ID(), ms.base)
 		st, base = ms, ms.base
 	}
-	ran, err := c.loop(ctx, t, st, base, col, rec)
+	ran, err := c.loop(ctx, t, st, base, suites, rec)
 	if ran.reportErr != nil {
 		report = "" // what is there is of an earlier run
 	}
@@ -165,22 +168,22 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 	return err
 }
 
-// loop runs the suites of col on the stand st, whose stend is at base; rec
+// loop runs suites on the stand st, whose stend is at base; rec
 // records them. The totals are of the files that ran, also with an error.
 func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
-	base string, col *hurl.Collection,
+	base string, suites []hurl.Suite,
 	rec *recorder) (suiteTotals, error) {
 	// The stend page shows the run live (best effort: a stend that is down or old
 	// only gets a warning), under the id of the run in the history. A run that
 	// returns early, on an error, ends aborted.
 	rep := newReporter(base, t.root, rec, t.stderr)
-	files, total := fileRuns(col.Suites)
+	files, total := fileRuns(suites)
 	rec.start(total)
 	rep.start(files, total)
 	finished := false
 	defer func() { rep.end(!finished) }()
 
-	ran, err := c.runSuites(ctx, t, st, rep, suiteQueue(col.Suites))
+	ran, err := c.runSuites(ctx, t, st, rep, suiteQueue(suites))
 	if err != nil {
 		return ran, err
 	}
@@ -231,7 +234,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 		// also after an error or a Ctrl-C: the report has the files that ran
 		defer func() { ran.reportErr = st.saveReport(ctx) }()
 	}
-	opts := hurl.Options{Mode: hurl.ModeTest}
+	opts := hurl.Options{Mode: hurl.ModeTest, VarFiles: c.Vars}
 	if c.Verbose {
 		opts.Mode = hurl.ModeVerbose
 	}

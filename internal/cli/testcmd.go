@@ -12,7 +12,6 @@ import (
 	"os"
 
 	"github.com/assanoff/stend/internal/environ"
-	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
 	"github.com/assanoff/stend/internal/stand"
 )
@@ -49,16 +48,16 @@ func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
 	if err != nil {
 		return err
 	}
+	suites, err := c.suites(t.root)
+	if err != nil && len(c.Only) > 0 {
+		return err
+	}
 	if err := c.findSource(s, t); err != nil {
 		return err
 	}
-	if n > 1 {
-		// one suite, none or an error: the run on one stand below
-		col, err := hurl.Discover(t.root)
-		if err == nil && len(col.Suites) > 1 {
-			return c.parallel(ctx, s, t, col.Suites,
-				min(n, len(col.Suites)))
-		}
+	// one suite, none or an error: the run on one stand below
+	if n > 1 && len(suites) > 1 {
+		return c.parallel(ctx, s, t, suites, min(n, len(suites)))
 	}
 	rec, err := startRecord(ctx, t)
 	if err != nil {

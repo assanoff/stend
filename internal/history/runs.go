@@ -845,23 +845,38 @@ WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER (
 	return latest, nil
 }
 
-// LastComplete returns the newest run of the project that ran its suites to
-// the end, passed or failed, with its results; ErrNotFound when there is
-// none.
-func (s *Store) LastComplete(ctx context.Context,
-	projectID int64) (Run, error) {
-	id, err := dbx.NamedQueryOne[string](ctx, s.db, `SELECT id FROM runs
-WHERE project_id = :project AND status IN ('passed', 'failed')
-ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-		map[string]any{"project": projectID})
-	if errors.Is(err, dbx.ErrDBNotFound) {
-		return Run{}, errorf(ErrNotFound, "no complete run of the project "+
-			"with id %d", projectID)
+// timedRuns is how many of the newest complete runs of a project FileTimes
+// reads: its cost does not grow with the history.
+const timedRuns = 100
+
+// FileTimes returns the time in milliseconds that each file of the project
+// took, all its matrix variants, in the newest run that has it, of the
+// newest timedRuns that ran their suites to the end, passed or failed. A run
+// may be of a part of the suites, so the times may be of several runs.
+func (s *Store) FileTimes(ctx context.Context,
+	projectID int64) (map[string]int, error) {
+	type fileTime struct {
+		File string `db:"file"`
+		MS   int    `db:"ms"`
 	}
+	times, err := dbx.NamedQueryList[fileTime](ctx, s.db, `
+WITH complete AS (
+  SELECT id, row_number() OVER (ORDER BY created_at DESC, rowid DESC) AS age
+  FROM runs WHERE project_id = :project AND status IN ('passed', 'failed')
+  ORDER BY age LIMIT :limit),
+timed AS (
+  SELECT file, time_ms, rank() OVER (PARTITION BY file ORDER BY age) AS n
+  FROM results JOIN complete ON run_id = id)
+SELECT file, SUM(time_ms) AS ms FROM timed WHERE n = 1 GROUP BY file`,
+		map[string]any{"project": projectID, "limit": timedRuns})
 	if err != nil {
-		return Run{}, err
+		return nil, err
 	}
-	return s.Run(ctx, id)
+	out := make(map[string]int, len(times))
+	for _, t := range times {
+		out[t.File] = t.MS
+	}
+	return out, nil
 }
 
 // Latest returns the Cursor of the latest writes of runs and of

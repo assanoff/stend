@@ -20,11 +20,13 @@ the application, without stend, plays the environment:
 
 ```sh
 APP_PORT=18090 docker compose -p example-staging up -d --build --wait app
-stend run 01.smoke --vars staging.env      # no resets; exit code 1 when a file fails
+stend suite --url http://localhost:18081 --only 01.smoke --vars staging.env
 docker compose -p example-staging down -v
 ```
 
-`stend suite` would run `02.orders` too, which empties a table: keep it to test environments.
+The exit code is 1 when a file fails, and `stend runs list` shows the run. The suite has no resets,
+so nothing has to answer at `--url`; without a stend there is one more warning. Without `--only`
+`stend suite` would run `02.orders` too, which empties a table: keep that to test environments.
 
 ## A Kubernetes namespace
 

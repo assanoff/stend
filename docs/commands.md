@@ -72,7 +72,7 @@ the root of a workspace, and `remigrate` without a manifest. See [stands.md](sta
 |---|---|
 | `stend test [DIR]` | bring the stand up or rebuild what changed, then run every suite |
 | `stend suite` | run every suite with its resets, matrix and app env |
-| `stend run <suite\|dir\|file.hurl>` | run a part on the current state, without resets |
+| `stend run <suite\|dir\|file.hurl>` | run a part on the current state, without resets; `stend suite --only` runs it with them |
 | `stend report open` | open the latest HTML report |
 | `stend coverage report` | build a coverage report |
 | `stend coverage open` | open the coverage report |
@@ -86,7 +86,8 @@ the root of a workspace, and `remigrate` without a manifest. See [stands.md](sta
 | `--no-build` | `test` | test a stand that is up as it runs |
 | `--parallel N` | `test` | run the suites on N copies, 1 to 8; default: `parallel` of the manifest, else 1 |
 | `--url URL` | `suite` | the stend without a manifest; `STEND_URL`, default `http://localhost:8081` |
-| `--vars FILE` | `run` | a variables file in place of `vars.env`; repeat it, the later wins |
+| `--only SUITE` | `test`, `suite` | only this suite or `.hurl` file of one, [with its resets](tests.md#run-a-part); repeat it for more |
+| `--vars FILE` | `test`, `suite`, `run` | a variables file in place of `vars.env`; repeat it, the later wins |
 | `--data DIR` | `coverage report` | the counters; default: those of the stand, else `report/coverage/data` |
 | `--src DIR` | `coverage report` | the root of the service's module; default: the sources; required without a manifest |
 | `--title TITLE` | `coverage report` | the title of the report |

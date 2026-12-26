@@ -5,6 +5,7 @@ and runs the hurl files of `tests/` inside that stand.
 
 ```sh
 stend test                            # start the stand, run every suite
+stend suite --only 02.orders          # one suite, or a file of it, with its resets
 stend run 03.prices/01.request.hurl   # one file, on the data that is there: no resets
 stend db query "SELECT * FROM orders"
 stend open                            # the UI: mocks and their history, SQL, the tests

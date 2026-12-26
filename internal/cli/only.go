@@ -1,0 +1,109 @@
+package cli
+
+// --only of stend suite and stend test: a part of the suites, run as a full
+// run runs them.
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/assanoff/stend/internal/hurl"
+)
+
+// suites returns the suites to run of the project whose tests/ is in the
+// absolute directory root, in their order: those that --only names, or all
+// of them without it. No suite at all is an error.
+func (o suiteOpts) suites(root string) ([]hurl.Suite, error) {
+	col, err := hurl.Discover(root)
+	if err != nil {
+		return nil, err
+	}
+	if len(col.Suites) == 0 {
+		return nil, fmt.Errorf("no suites found under %s/tests/", root)
+	}
+	if len(o.Only) == 0 {
+		return col.Suites, nil
+	}
+	return selectSuites(root, col.Suites, o.Only)
+}
+
+// checkOnly returns an error when --only names something that is not there,
+// so that such a command ends before it records a run or starts a stand.
+func (o suiteOpts) checkOnly(root string) error {
+	if len(o.Only) == 0 {
+		return nil
+	}
+	_, err := o.suites(root)
+	return err
+}
+
+// selectSuites returns those of suites that only names, in the order of
+// suites: whole ones, and of a suite of which it names files only these, in
+// the order of the suite. A value that names none of them is an error.
+func selectSuites(root string, suites []hurl.Suite,
+	only []string) ([]hurl.Suite, error) {
+	chosen := map[string]bool{} // files
+	for _, value := range only {
+		files := namedFiles(root, suites, value)
+		if len(files) == 0 {
+			return nil, unknownOnly(root, suites, value)
+		}
+		for _, f := range files {
+			chosen[f] = true
+		}
+	}
+	var out []hurl.Suite
+	for _, s := range suites {
+		s.Files = slices.DeleteFunc(slices.Clone(s.Files),
+			func(f string) bool { return !chosen[f] })
+		if len(s.Files) > 0 {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// namedFiles returns the files of suites that value names: all of a suite,
+// or one. value is a path in tests/ of root, in root, or in the working
+// directory, as for stend run; only suites are looked at, so that another
+// directory with the name of a suite does not hide it.
+func namedFiles(root string, suites []hurl.Suite, value string) []string {
+	if value == "" {
+		return nil
+	}
+	paths := []string{filepath.Join(root, "tests", value),
+		filepath.Join(root, value)}
+	if abs, err := filepath.Abs(value); err == nil {
+		paths = append(paths, abs)
+	}
+	for _, p := range paths {
+		for _, s := range suites {
+			if p == filepath.Join(root, "tests", s.Name) {
+				return s.Files
+			}
+			if slices.Contains(s.Files, p) {
+				return []string{p}
+			}
+		}
+	}
+	return nil
+}
+
+// unknownOnly is the error of a value of --only that names none of suites:
+// it lists them, and tells apart what suite.list or .suiteignore leaves out.
+func unknownOnly(root string, suites []hurl.Suite, value string) error {
+	names := make([]string, len(suites))
+	for i, s := range suites {
+		names[i] = s.Name
+	}
+	why := "no such suite or .hurl file of a suite"
+	files, _, err := resolveHurlPath(value, root)
+	if err == nil && filepath.Ext(files[0]) == ".hurl" {
+		why = "not in a suite of the project, which tests/suite.list and " +
+			"tests/.suiteignore choose (stend run runs it, without resets)"
+	}
+	return fmt.Errorf("--only %s: %s; the suites are %s", value, why,
+		strings.Join(names, ", "))
+}

@@ -223,10 +223,9 @@ type fileTime struct {
 	ms            int
 }
 
-// earlier records a run of the project of tc that ended with status, and
-// returns its id.
+// earlier records a run of the project of tc that ended with status.
 func (tc *testCase) earlier(t *testing.T, status history.Status,
-	times ...fileTime) string {
+	times ...fileTime) {
 	t.Helper()
 	ctx := t.Context()
 	s := openHistory(t, tc.tb.s.Home)
@@ -249,10 +248,10 @@ func (tc *testCase) earlier(t *testing.T, status history.Status,
 	if ok, err := s.FinishRun(ctx, r.ID, status, ""); err != nil || !ok {
 		t.Fatalf("FinishRun: %t, %v", ok, err)
 	}
-	return r.ID
 }
 
-// breakResults makes the results of the history of tc unreadable; it still
+// breakResults makes the durations of the history of tc unreadable: those of
+// a file with two variants add up to more than an integer holds. It still
 // takes runs and results.
 func (tc *testCase) breakResults(t *testing.T) {
 	t.Helper()
@@ -262,7 +261,7 @@ func (tc *testCase) breakResults(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.ExecContext(t.Context(),
-		"UPDATE results SET time_ms = 'broken'"); err != nil {
+		"UPDATE results SET time_ms = 9223372036854775807"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -292,8 +291,9 @@ func inTurn(d *fakeDriver, n int) {
 	}
 }
 
-// TestParallel_Order: the suites are handed out by their durations in the
-// last complete run, longest first, after those it does not know; without
+// TestParallel_Order: the suites are handed out by the durations of their
+// files in the last complete run of each, longest first, after those without
+// one, also when the last run was of a part of the suites (--only); without
 // durations, and on one copy, in discovery order.
 func TestParallel_Order(t *testing.T) {
 	discovery := []string{"01.s", "02.s", "03.s", "04.s", "05.s"}
@@ -302,54 +302,60 @@ func TestParallel_Order(t *testing.T) {
 		{"03.s/a.hurl", "", 40}, {"04.s/a.hurl", "x=1", 35},
 		{"04.s/a.hurl", "x=2", 35}, {"05.s/a.hurl", "", 30}}
 	const (
-		info = "[INFO] Longest suites first, by their durations in run "
+		info = "[INFO] Longest suites first, by the last durations of their " +
+			"files\n"
 		warn = "[WARN] history: read the durations of the suites: "
 	)
 	tests := []struct {
 		name   string
 		copies int
-		setup  func(t *testing.T, tc *testCase) string // the run used
+		setup  func(t *testing.T, tc *testCase)
+		timed  bool // by durations
 		want   []string
 		warn   bool
 	}{
 		{name: "history", copies: 2,
-			setup: func(t *testing.T, tc *testCase) string {
-				id := tc.earlier(t, history.Failed, times...)
+			setup: func(t *testing.T, tc *testCase) {
+				tc.earlier(t, history.Failed, times...)
 				tc.earlier(t, history.Aborted, fileTime{"01.s/a.hurl", "", 99})
-				return id
 			},
-			want: []string{"04.s", "03.s", "02.s", "05.s", "01.s"}},
+			timed: true,
+			want:  []string{"04.s", "03.s", "02.s", "05.s", "01.s"}},
 		{name: "unknown suites", copies: 2,
-			setup: func(t *testing.T, tc *testCase) string {
-				return tc.earlier(t, history.Passed, times[0], times[2],
+			setup: func(t *testing.T, tc *testCase) {
+				tc.earlier(t, history.Passed, times[0], times[2],
 					times[5], fileTime{"04.s/gone.hurl", "", 99})
 			},
-			want: []string{"02.s", "04.s", "03.s", "05.s", "01.s"}},
+			timed: true,
+			want:  []string{"02.s", "04.s", "03.s", "05.s", "01.s"}},
+		{name: "after a part", copies: 2,
+			setup: func(t *testing.T, tc *testCase) {
+				tc.earlier(t, history.Passed, times...)
+				tc.earlier(t, history.Passed, fileTime{"01.s/a.hurl", "", 35})
+			},
+			timed: true,
+			want:  []string{"04.s", "03.s", "01.s", "02.s", "05.s"}},
 		{name: "no history", copies: 2, want: discovery},
 		{name: "no complete run", copies: 2,
-			setup: func(t *testing.T, tc *testCase) string {
+			setup: func(t *testing.T, tc *testCase) {
 				tc.earlier(t, history.Aborted, times...)
-				return ""
 			},
 			want: discovery},
 		{name: "no suite known", copies: 2,
-			setup: func(t *testing.T, tc *testCase) string {
+			setup: func(t *testing.T, tc *testCase) {
 				tc.earlier(t, history.Passed, fileTime{"old/a.hurl", "", 9})
-				return ""
 			},
 			want: discovery},
 		{name: "unreadable results", copies: 2, warn: true,
-			setup: func(t *testing.T, tc *testCase) string {
+			setup: func(t *testing.T, tc *testCase) {
 				tc.earlier(t, history.Passed, times...)
 				tc.breakResults(t)
-				return ""
 			},
 			want: discovery},
 		{name: "one copy does not read", copies: 1,
-			setup: func(t *testing.T, tc *testCase) string {
+			setup: func(t *testing.T, tc *testCase) {
 				tc.earlier(t, history.Passed, times...)
 				tc.breakResults(t)
-				return ""
 			},
 			want: discovery},
 	}
@@ -361,9 +367,8 @@ func TestParallel_Order(t *testing.T) {
 				files[s+"/suite.conf"] = "before = none\n"
 			}
 			tc := newParallelCase(t, standManifest, files)
-			id := ""
 			if tt.setup != nil {
-				id = tt.setup(t, tc)
+				tt.setup(t, tc)
 			}
 			if tt.copies > 1 {
 				inTurn(tc.d, len(discovery))
@@ -381,10 +386,9 @@ func TestParallel_Order(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("order %q, want %q", got, want)
 			}
-			if n := strings.Count(errOut, info); n != min(1, len(id)) ||
-				!strings.Contains(errOut, info+id) && id != "" {
-				t.Errorf("stderr names the run %d times, want run %q:\n%s",
-					n, id, errOut)
+			if got := strings.Contains(errOut, info); got != tt.timed {
+				t.Errorf("by durations %t, want %t:\n%s", got, tt.timed,
+					errOut)
 			}
 			if got := strings.Contains(errOut, warn); got != tt.warn ||
 				strings.Count(errOut, "[WARN] history") > 1 {

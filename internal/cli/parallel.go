@@ -265,27 +265,21 @@ func mergeReports(dir string, copies []*standCopy,
 
 // longestFirst returns suites of the project at root in the order in which a
 // parallel run hands them out, so that no long suite is left for the end,
-// when the other copies are idle: by the time their files took in the last
-// complete run of the project in the history of rec, longest first. A suite
-// that run does not know may be long, so it goes before those it knows.
-// Otherwise suites keep their order; all of them do without such a run, and
-// when the history cannot be read, which is a warning on stderr.
+// when the other copies are idle: by the time each of their files last took
+// in the history of rec, longest first; a run of a part of the suites
+// (--only) thus leaves the times of the others. A suite without a time may
+// be long, so it goes before those with one. Otherwise suites keep their
+// order; all of them do without a history, and when it cannot be read,
+// which is a warning on stderr.
 func longestFirst(ctx context.Context, stderr io.Writer, root string,
 	suites []hurl.Suite, rec *recorder) []hurl.Suite {
-	last, ok, err := rec.lastComplete(ctx)
+	files, err := rec.fileTimes(ctx)
 	if err != nil {
 		if ctx.Err() == nil { // after a Ctrl-C the run stops: no warning
 			fmt.Fprintf(stderr, "[WARN] history: read the durations of the "+
 				"suites: %v; they run in discovery order\n", err)
 		}
 		return suites
-	}
-	if !ok {
-		return suites
-	}
-	files := map[string]int{} // ms of a file, all its matrix variants
-	for _, r := range last.Results {
-		files[r.File] += r.TimeMS
 	}
 	known := map[string]int{} // ms of a suite, by its name
 	for _, s := range suites {
@@ -304,8 +298,8 @@ func longestFirst(ctx context.Context, stderr io.Writer, root string,
 		}
 		return math.MaxInt
 	}
-	fmt.Fprintf(stderr, "[INFO] Longest suites first, by their durations in "+
-		"run %s\n", last.ID)
+	_, _ = fmt.Fprintln(stderr, "[INFO] Longest suites first, by the last "+
+		"durations of their files")
 	return slices.SortedStableFunc(slices.Values(suites),
 		func(a, b hurl.Suite) int {
 			return cmp.Compare(duration(b), duration(a))

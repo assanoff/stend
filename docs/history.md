@@ -136,7 +136,8 @@ takes the queued run when it starts. `rerun` notes when no agent answers at `--a
 person holds the stand.
 
 A rerun has the project, directory, stand and copy of the run it repeats. It tests the files and
-sources as they are when it starts, not the old revision. A run tested without a manifest has no
+sources as they are when it starts, not the old revision. It runs every suite with their `vars.env`,
+also when the run it repeats had `--only` or `--vars`: these are not recorded. A run tested without a manifest has no
 stand and cannot be repeated.
 
 A run of `stend suite` in a terminal cannot be canceled: press Ctrl-C there.

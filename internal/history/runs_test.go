@@ -2,6 +2,7 @@ package history
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -919,50 +920,53 @@ func TestLatestRuns(t *testing.T) {
 	}
 }
 
-// TestLastComplete: the newest run of the project that passed or failed,
-// with its results; runs that did not reach their end, and those of other
-// projects, do not count.
-func TestLastComplete(t *testing.T) {
+// TestFileTimes: every file has its time, over its variants, in the newest
+// run of the project that passed or failed and has the file; runs that did
+// not reach their end, and those of other projects, do not count.
+func TestFileTimes(t *testing.T) {
 	f := newRunFixture(t)
 	ctx := t.Context()
 	users, err := f.s.EnsureProject(ctx, "users", "/src/users", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := func() string {
+	add := func(project int64, status Status, results ...Result) {
 		t.Helper()
-		r, err := f.s.LastComplete(ctx, f.orders.ID)
-		if errors.Is(err, ErrNotFound) {
-			return ""
-		}
+		run, err := f.s.CreateRun(ctx, NewRun{ProjectID: project,
+			Dir: "/src", Trigger: TriggerCLI, PID: cliPID})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return r.ID
+		for _, r := range results {
+			if _, err := f.s.AddResult(ctx, run.ID, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.finish(run.ID, status, "")
 	}
-	addRun(t, f.s, users.ID, Passed)
-	addRun(t, f.s, f.orders.ID, Aborted)
-	if got := last(); got != "" {
-		t.Errorf("LastComplete = %s, want none", got)
+	check := func(want map[string]int) {
+		t.Helper()
+		got, err := f.s.FileTimes(ctx, f.orders.ID)
+		if err != nil || !maps.Equal(got, want) {
+			t.Errorf("FileTimes = %v, %v, want %v", got, err, want)
+		}
 	}
-	addRun(t, f.s, f.orders.ID, Passed)
-	run := f.cli(standA, cliPID) // the same millisecond, later
-	if _, err := f.s.AddResult(ctx, run.ID, Result{
-		File: "tests/01.s/01.a.hurl", TimeMS: 7}); err != nil {
-		t.Fatal(err)
-	}
-	f.finish(run.ID, Failed, "")
+	add(users.ID, Passed, Result{File: "a", TimeMS: 1})
+	add(f.orders.ID, Aborted, Result{File: "a", TimeMS: 2})
+	check(nil)
+	add(f.orders.ID, Passed, Result{File: "a", TimeMS: 3},
+		Result{File: "b", Variant: "x=1", TimeMS: 4},
+		Result{File: "b", Variant: "x=2", TimeMS: 5})
+	// a part of the suites, in the same millisecond, later
+	add(f.orders.ID, Failed, Result{File: "a", TimeMS: 7})
 	f.clock.move(time.Second)
-	for _, st := range []Status{Aborted, Canceled, Interrupted, Running} {
-		addRun(t, f.s, f.orders.ID, st)
+	add(f.orders.ID, Canceled, Result{File: "a", TimeMS: 8})
+	add(f.orders.ID, Interrupted, Result{File: "b", TimeMS: 9})
+	check(map[string]int{"a": 7, "b": 9})
+	for range timedRuns - 1 { // the full run is now too old, the part is not
+		add(f.orders.ID, Passed)
 	}
-	if got := last(); got != run.ID {
-		t.Errorf("LastComplete = %s, want the failed run %s", got, run.ID)
-	}
-	r, err := f.s.LastComplete(ctx, f.orders.ID)
-	if err != nil || len(r.Results) != 1 || r.Results[0].TimeMS != 7 {
-		t.Errorf("LastComplete = %+v, %v, want its result", r, err)
-	}
+	check(map[string]int{"a": 7})
 }
 
 // TestChanged: Changed returns what was written since its cursor, runs and

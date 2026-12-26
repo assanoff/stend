@@ -77,8 +77,8 @@ func TestExecute_Exit(t *testing.T) {
 		{name: "version", args: []string{"version"}},
 		{name: "suite with a suite", args: []string{"suite", "tests/01.s"},
 			code: 1, stderr: "suite: too many arguments: tests/01.s: stend " +
-				"suite runs every suite of the project; stend run " +
-				"<suite|dir|file.hurl> runs one"},
+				"suite runs every suite of the project, or those of --only " +
+				"<suite|file.hurl>; stend run <suite|dir|file.hurl> runs one"},
 		{name: "test with two arguments", args: []string{"test", ".", "01.s"},
 			code: 1, stderr: "test: too many arguments: 01.s: stend test " +
 				"runs every suite"},

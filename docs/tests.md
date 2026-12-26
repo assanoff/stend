@@ -8,6 +8,7 @@ between them and run them, on one stand or on several.
 ```sh
 stend test                            # bring the stand up or rebuild it, run every suite
 stend suite                           # run every suite on the stand that is up
+stend suite --only 02.orders          # run one suite or file, with its resets
 stend run 03.prices/01.request.hurl   # run one file or suite, without resets
 ```
 
@@ -17,13 +18,30 @@ stend run 03.prices/01.request.hurl   # run one file or suite, without resets
 | resets of `suite.conf` | yes | yes | no |
 | matrix | yes | yes | yes for a suite, without app env |
 | recorded in the [history](history.md) | yes | yes | no |
+| runs a part | `--only` | `--only` | its argument |
 
 `--report` leaves the [HTML report and `junit.xml`](reports.md), `-v` prints verbose hurl output,
 `--name N` tests a [copy](stands.md#named-copies). Exit code 0 means that every file passed.
 Ctrl-C stops the run.
 
 `stend run` looks a suite or a file up in the working directory, then in `dir` and in `tests/` of
-`dir`. It runs on the data that is there.
+`dir`. It runs on the data that is there; for a run with resets use `--only`.
+
+### Run a part
+
+```sh
+stend suite --only 02.orders                   # one suite, with its resets and matrix
+stend suite --only 02.orders --only 03.prices  # two suites
+stend suite --only 02.orders/01.create.hurl    # one file, after the before reset of its suite
+stend test --only 02.orders --report           # the same with the stand brought up, and a report
+```
+
+- The parts run in the order of the project, not of the flags. Of several files of one suite,
+  `before` runs once and `between` between them. A file and its whole suite is the suite.
+- A value that names no suite or file of one is an error that lists the suites; nothing runs. A
+  suite that `suite.list` or `.suiteignore` leaves out is one too: only `stend run` runs it.
+- The run is recorded with the files that ran. With `--parallel` there are never more copies than
+  suites that run.
 
 ### `stend test`
 
@@ -108,8 +126,12 @@ hurl --test --jobs 1 <file> --variables-file vars.env --variable <name>=<value>.
 ```
 
 `--variable` gets `vars` of the manifest, then the values of the matrix, so both win over
-`vars.env`. Runs started in the UI of a sidecar stend adds get `vars` too. `stend run --vars FILE`
-replaces `vars.env`; repeat it to overlay files, the later wins.
+`vars.env`. Runs started in the UI of a sidecar stend adds get `vars` too.
+
+`--vars FILE` of `stend test`, `suite` and `run` replaces the `vars.env` of every suite; repeat it
+to overlay files, the later wins. `vars` of the manifest and the matrix still win over it. A file
+that does not exist is skipped. With a manifest the files must be in `tests/`, `mocks/` or
+`scenarios/`, which the sidecar sees.
 
 ## Resets
 
@@ -191,8 +213,9 @@ on, or `b--2` with `--name b`. There are never more copies than suites.
 
 - A free copy takes the next suite and runs it whole, with its resets and matrix. A suite that
   needs what another suite left behind does not fit such a run.
-- The suites that took longest in the last run of the history that passed or failed go first, after
-  those that run does not know. Without such a run the order is that of `stend suite`.
+- The suites that took longest go first, after those without a time. The time of a file is that of
+  the last run of the history that has it and passed or failed, so a run with `--only` keeps the
+  times of the other suites. Without any the order is that of `stend suite`.
 - `build.run` runs once: the first copy starts, then the others together, with its sources and
   coverage and on free ports. `compose build` runs for each and takes the images from its cache.
   Suites start when every copy is up.
@@ -214,7 +237,7 @@ both ways during a migration.
 
 ```sh
 stend suite --url http://localhost:18081
-stend run 01.smoke --vars staging.env
+stend suite --url http://localhost:18081 --only 01.smoke --vars staging.env
 ```
 
 - hurl runs on this machine and must be on `PATH`; `vars.env` holds the addresses.
