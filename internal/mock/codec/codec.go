@@ -19,8 +19,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Write holds the options for every JSON document the engine produces.
-var Write = json.JoinOptions(
+// writing holds the options for every JSON document the engine produces.
+var writing = json.JoinOptions(
 	json.Deterministic(true),
 	json.FormatNilSliceAsNull(true),
 	json.FormatNilMapAsNull(true),
@@ -29,15 +29,15 @@ var Write = json.JoinOptions(
 	jsontext.AllowInvalidUTF8(true),
 )
 
-// Read holds the options for decoding client input.
-var Read = json.JoinOptions(
+// reading holds the options for decoding client input.
+var reading = json.JoinOptions(
 	json.MatchCaseInsensitiveNames(true),
 	jsontext.AllowDuplicateNames(true),
 	jsontext.AllowInvalidUTF8(true),
 )
 
 var indented = json.JoinOptions(
-	Write,
+	writing,
 	jsontext.Multiline(true),
 	jsontext.WithIndent("    "),
 	jsontext.SpaceAfterColon(true),
@@ -45,33 +45,32 @@ var indented = json.JoinOptions(
 
 // Marshal returns the compact JSON encoding of v.
 func Marshal(v any) ([]byte, error) {
-	return json.Marshal(v, Write)
+	return json.Marshal(v, writing)
 }
 
-// WriteIndented writes v to w as indented JSON followed by a newline.
-func WriteIndented(w io.Writer, v any) error {
+// MarshalIndented returns the indented JSON encoding of v and a newline.
+func MarshalIndented(v any) ([]byte, error) {
 	data, err := json.Marshal(v, indented)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = w.Write(append(data, '\n'))
-	return err
+	return append(data, '\n'), nil
 }
 
 // Unmarshal decodes data, which must hold exactly one JSON value, into v.
 func Unmarshal(data []byte, v any) error {
-	return json.Unmarshal(data, v, Read)
+	return json.Unmarshal(data, v, reading)
 }
 
 // DecodeFirst decodes the first JSON value of r into v and ignores the rest
 // of the stream. An input without any value yields io.EOF.
 func DecodeFirst(r io.Reader, v any) error {
-	dec := jsontext.NewDecoder(r, Read)
+	dec := jsontext.NewDecoder(r, reading)
 	value, err := dec.ReadValue()
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(value, v, Read)
+	return json.Unmarshal(value, v, reading)
 }
 
 var errTrailing = errors.New("invalid character after top-level value")
@@ -103,7 +102,7 @@ func ParseObject(data []byte) (map[string]any, error) {
 	}
 	switch v := v.(type) {
 	case nil:
-		return map[string]any(nil), nil
+		return nil, nil
 	case map[string]any:
 		return v, nil
 	}

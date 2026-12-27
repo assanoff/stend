@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,8 @@ func post(body, contentType string) ([]*mock.Stub, error) {
 func TestReadStubsFileFormat(t *testing.T) {
 	stubs, err := post(`[{"request":{"method":"GET","path":"/a","headers":{"X":"1"}},
 		"response":{"status":201}}]`, "application/json")
-	if err != nil || len(stubs) != 1 || stubs[0].Expect.Headers["X"][0] != mock.Equal("1") {
+	if err != nil || len(stubs) != 1 ||
+		!slices.Equal(stubs[0].Expect.Headers["X"], []mock.Cond{mock.Equal("1")}) {
 		t.Fatalf("got %+v %v", stubs, err)
 	}
 	stubs, err = post("- request:\n    path: /y\n  response:\n    status: 200\n", "")
@@ -175,7 +177,7 @@ func TestEditorFormStatic(t *testing.T) {
 	if st.Expect.Method != mock.Equal("GET") ||
 		st.Expect.Path != (mock.Cond{Op: "ShouldStartWith", Arg: "/orders"}) ||
 		st.Expect.Body.Whole.Arg != "needle" || len(st.Expect.Query) != 1 ||
-		st.Expect.Headers["X-Token"][0].Op != "ShouldMatch" {
+		!slices.Equal(st.Expect.Headers["X-Token"], []mock.Cond{{Op: "ShouldMatch", Arg: "^t"}}) {
 		t.Fatalf("request: %+v", st.Expect)
 	}
 	headers := mock.Headers{"Expires": {"Wed, 21 Oct"}, "X-Two": {"a", ""}}

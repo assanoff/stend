@@ -1,7 +1,6 @@
 package mockserver
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -67,23 +66,16 @@ func wantsYAML(r *http.Request) bool {
 // respond answers 200 with v as YAML when the client accepts it, otherwise
 // as indented JSON.
 func respond(w http.ResponseWriter, r *http.Request, v any) error {
+	encode, contentType := codec.MarshalIndented, "application/json; charset=UTF-8"
 	if wantsYAML(r) {
-		data, err := codec.YAML(v)
-		if err != nil {
-			return err
-		}
-		w.Header().Set("Content-Type", mimeYAML)
-		w.WriteHeader(http.StatusOK)
-		_, err = w.Write(data)
+		encode, contentType = codec.YAML, mimeYAML
+	}
+	data, err := encode(v)
+	if err != nil {
 		return err
 	}
-	var buf bytes.Buffer
-	if err := codec.WriteIndented(&buf, v); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-	w.WriteHeader(http.StatusOK)
-	_, err := w.Write(buf.Bytes())
+	w.Header().Set("Content-Type", contentType)
+	_, err = w.Write(data)
 	return err
 }
 
@@ -117,18 +109,6 @@ func decodeJSON(r *http.Request, v any) error {
 		return fail(http.StatusBadRequest, err.Error())
 	}
 	return nil
-}
-
-// decodeOptionalJSON is decodeJSON for an optional body.
-func decodeOptionalJSON(r *http.Request, v any) error {
-	if r.Body == nil {
-		return nil
-	}
-	err := codec.DecodeFirst(r.Body, v)
-	if err == nil || errors.Is(err, io.EOF) {
-		return nil
-	}
-	return fail(http.StatusBadRequest, err.Error())
 }
 
 // notifyChanged asks htmx to refresh the fragments that depend on the

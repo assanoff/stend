@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,12 +29,12 @@ type BodyCond struct {
 // before field conditions are checked.
 const formContentType = "application/x-www-form-urlencoded"
 
-// Test reports whether a request body satisfies the condition. Field
+// test reports whether a request body satisfies the condition. Field
 // conditions need a JSON object (a form-encoded body is converted first);
 // a field the document lacks is compared as an empty string.
-func (b *BodyCond) Test(h http.Header, raw string) bool {
+func (b *BodyCond) test(h http.Header, raw string) bool {
 	if b.Whole != nil {
-		return b.Whole.Test(raw)
+		return b.Whole.test(raw)
 	}
 	text := raw
 	if h.Get("Content-Type") == formContentType {
@@ -44,7 +45,7 @@ func (b *BodyCond) Test(h http.Header, raw string) bool {
 		return false
 	}
 	for sel, c := range b.Fields {
-		if !c.Test(textOf(lookup(doc, sel))) {
+		if !c.test(textOf(lookup(doc, sel))) {
 			return false
 		}
 	}
@@ -142,7 +143,7 @@ func nextStep(sel string) (key, rest string) {
 // splitIndexes strips trailing "[n]" groups from a key and returns them in
 // reading order. An index too large for an int is reported as -1.
 func splitIndexes(key string) (string, []int) {
-	var rev []int
+	var indexes []int
 	for {
 		m := lastIndex.FindStringSubmatch(key)
 		if m == nil {
@@ -152,13 +153,11 @@ func splitIndexes(key string) (string, []int) {
 		if err != nil {
 			n = -1
 		}
-		rev = append(rev, n)
+		indexes = append(indexes, n)
 		key = m[1]
 	}
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
-	}
-	return key, rev
+	slices.Reverse(indexes)
+	return key, indexes
 }
 
 // MarshalJSONTo writes the single condition, or the map of field

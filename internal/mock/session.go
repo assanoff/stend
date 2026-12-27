@@ -1,7 +1,6 @@
 package mock
 
 import (
-	"iter"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,10 +31,7 @@ func (s *Session) clone() *Session {
 	if c.History == nil {
 		c.History = []*Record{}
 	}
-	c.Mocks = make([]*Stub, len(s.Mocks))
-	for i, st := range s.Mocks {
-		c.Mocks[i] = st.copyState()
-	}
+	c.Mocks = copyStubs(s.Mocks)
 	return &c
 }
 
@@ -50,35 +46,24 @@ type Filter struct {
 
 // Apply returns the records that pass the filter, oldest first.
 func (f Filter) Apply(records []*Record) []*Record {
-	out := []*Record{}
-	for r := range f.matching(records) {
-		out = append(out, r)
-		if f.Limit > 0 && len(out) >= f.Limit {
-			break
-		}
-	}
-	return out
-}
-
-func (f Filter) matching(records []*Record) iter.Seq[*Record] {
 	var path *regexp.Regexp
 	if f.Path != "" {
 		path, _ = regexp.Compile(f.Path)
 	}
-	return func(yield func(*Record) bool) {
-		for _, r := range records {
-			switch {
-			case path != nil && !path.MatchString(r.Request.Path):
-			case f.Method != "" && !strings.EqualFold(r.Request.Method, f.Method):
-			case f.Status > 0 && r.Response.Status != f.Status:
-			case f.OnlyFailed && r.Response.Status < 400:
-			default:
-				if !yield(r) {
-					return
-				}
-			}
+	out := []*Record{}
+	for _, r := range records {
+		if path != nil && !path.MatchString(r.Request.Path) ||
+			f.Method != "" && !strings.EqualFold(r.Request.Method, f.Method) ||
+			f.Status > 0 && r.Response.Status != f.Status ||
+			f.OnlyFailed && r.Response.Status < 400 {
+			continue
+		}
+		out = append(out, r)
+		if len(out) == f.Limit {
+			break
 		}
 	}
+	return out
 }
 
 // Report is the verification result of a session.
@@ -123,24 +108,15 @@ func verify(s *Session) Report {
 		}
 	}
 
-	rep := Report{SessionID: s.ID}
-	rep.Mocks.Verified = len(failed) == 0
-	rep.Mocks.AllUsed = len(unused) == 0
-	rep.Mocks.Message = "All mocks match expectations"
-	if !rep.Mocks.Verified || !rep.Mocks.AllUsed {
-		rep.Mocks.Message = "Some mocks don't match expectations"
-		if !rep.Mocks.Verified {
-			rep.Mocks.Failures = failed
-		}
-		if !rep.Mocks.AllUsed {
-			rep.Mocks.Unused = unused
-		}
+	mocks := StubsReport{Verified: len(failed) == 0, AllUsed: len(unused) == 0,
+		Message: "All mocks match expectations", Failures: failed, Unused: unused}
+	if !mocks.Verified || !mocks.AllUsed {
+		mocks.Message = "Some mocks don't match expectations"
 	}
-	rep.History.Verified = len(broken) == 0
-	rep.History.Message = "History is clean"
-	if !rep.History.Verified {
-		rep.History.Message = "There are errors in the history"
-		rep.History.Failures = broken
+	history := RecordsReport{Verified: len(broken) == 0,
+		Message: "History is clean", Failures: broken}
+	if !history.Verified {
+		history.Message = "There are errors in the history"
 	}
-	return rep
+	return Report{SessionID: s.ID, Mocks: mocks, History: history}
 }

@@ -40,8 +40,8 @@ type operator struct {
 var operators = []operator{
 	{DefaultOp, func(g, w string) bool { return g == w }},
 	{"ShouldNotEqual", func(g, w string) bool { return g != w }},
-	{opMatch, func(g, w string) bool { return matchesPattern(g, w) }},
-	{opNotMatch, func(g, w string) bool { return !matchesPattern(g, w) }},
+	{opMatch, matchesPattern},
+	{opNotMatch, negate(matchesPattern)},
 	{"ShouldContainSubstring", strings.Contains},
 	{"ShouldNotContainSubstring", negate(strings.Contains)},
 	{"ShouldStartWith", strings.HasPrefix},
@@ -88,10 +88,7 @@ func compiled(pattern string) *regexp.Regexp {
 	if re, ok := patterns.Load(pattern); ok {
 		return re.(*regexp.Regexp)
 	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		re = nil
-	}
+	re, _ := regexp.Compile(pattern)
 	patterns.Store(pattern, re)
 	return re
 }
@@ -133,9 +130,9 @@ func Equal(s string) Cond {
 	return Cond{Op: DefaultOp, Arg: s}
 }
 
-// Valid reports an error for an unknown comparison or a regular expression
+// valid reports an error for an unknown comparison or a regular expression
 // that does not compile.
-func (c Cond) Valid() error {
+func (c Cond) valid() error {
 	if _, ok := operatorByName[c.Op]; !ok {
 		return fmt.Errorf("invalid matcher %q", c.Op)
 	}
@@ -148,8 +145,8 @@ func (c Cond) Valid() error {
 	return nil
 }
 
-// Test reports whether s satisfies the condition.
-func (c Cond) Test(s string) bool {
+// test reports whether s satisfies the condition.
+func (c Cond) test(s string) bool {
 	test, ok := operatorByName[c.Op]
 	if !ok {
 		slog.Error("Invalid matcher", "matcher", c.Op)
@@ -158,10 +155,11 @@ func (c Cond) Test(s string) bool {
 	return test(s, c.Arg)
 }
 
-// condFields is the object form of a Cond on the wire.
+// condFields is the object form of a Cond on the wire. Both members are flow
+// scalars in YAML: a multi-line operand is written double-quoted.
 type condFields struct {
-	Op  string `json:"matcher" yaml:"matcher"`
-	Arg string `json:"value" yaml:"value"`
+	Op  string `json:"matcher" yaml:"matcher,flow"`
+	Arg string `json:"value" yaml:"value,flow"`
 }
 
 // UnmarshalJSONFrom accepts a bare string (the default comparison), null
@@ -181,7 +179,7 @@ func (c *Cond) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		return err
 	}
 	*c = Cond{Op: Op(f.Op), Arg: f.Arg}
-	return c.Valid()
+	return c.valid()
 }
 
 // UnmarshalYAML accepts a scalar (the default comparison) or a
@@ -197,14 +195,7 @@ func (c *Cond) UnmarshalYAML(n *yaml.Node) error {
 		return err
 	}
 	*c = Cond{Op: Op(f.Op), Arg: f.Arg}
-	return c.Valid()
-}
-
-// condYAML is the mapping form written to YAML. Both members are flow
-// scalars: a multi-line operand is written double-quoted.
-type condYAML struct {
-	Op  Op     `yaml:"matcher,flow"`
-	Arg string `yaml:"value,flow"`
+	return c.valid()
 }
 
 // MarshalYAML writes a default condition as a bare scalar, so a saved mock
@@ -213,7 +204,7 @@ func (c Cond) MarshalYAML() (any, error) {
 	if c.Op == "" || c.Op == DefaultOp {
 		return c.Arg, nil
 	}
-	return condYAML(c), nil
+	return condFields{Op: string(c.Op), Arg: c.Arg}, nil
 }
 
 // OneOrMany is a list that may also be written as its single element.
@@ -264,10 +255,10 @@ func (l *OneOrMany[T]) UnmarshalYAML(n *yaml.Node) error {
 // of a name must hold for at least one of its values.
 type CondMap map[string]OneOrMany[Cond]
 
-// Test reports whether values satisfy the map. A map naming more fields
+// test reports whether values satisfy the map. A map naming more fields
 // than values has, or a list with more conditions than the field has
 // values, never matches.
-func (m CondMap) Test(values map[string][]string) bool {
+func (m CondMap) test(values map[string][]string) bool {
 	if len(m) > len(values) {
 		return false
 	}
@@ -285,7 +276,7 @@ func anyValue(conds []Cond, values []string) bool {
 		return false
 	}
 	for _, c := range conds {
-		if !slices.ContainsFunc(values, c.Test) {
+		if !slices.ContainsFunc(values, c.test) {
 			return false
 		}
 	}

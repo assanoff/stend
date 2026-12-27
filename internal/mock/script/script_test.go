@@ -48,7 +48,8 @@ body: '{{ .Request.Headers.Get "Authorization" | trimPrefix "Bearer " }} {{ seq 
 	if r.Status != 201 || r.Body != "at.42 12" || r.Delay.Min != 5*time.Millisecond {
 		t.Fatalf("got %+v", r)
 	}
-	if strings.Join(r.Headers["X-List"], ",") != "a,b" || r.Headers["X-Path"][0] != "/orders/7" {
+	if strings.Join(r.Headers["X-List"], ",") != "a,b" ||
+		strings.Join(r.Headers["X-Path"], ",") != "/orders/7" {
 		t.Fatalf("got %+v", r.Headers)
 	}
 
@@ -170,7 +171,7 @@ error("boom")`
 	if r.Status != 201 || r.Body != `{"list":[1,2],"path":"/orders/7","q":"3"}` {
 		t.Fatalf("got %+v", r)
 	}
-	if r.Headers["Content-type"][0] != "application/json" ||
+	if strings.Join(r.Headers["Content-type"], ",") != "application/json" ||
 		strings.Join(r.Headers["XTwo"], ",") != "a,b" {
 		t.Fatalf("header names are matched in their Lua spelling: %+v", r.Headers)
 	}

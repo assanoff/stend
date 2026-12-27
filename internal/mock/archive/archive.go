@@ -35,7 +35,7 @@ func Load(dir string) ([]*mock.Session, error) {
 	}
 	var sessions []*mock.Session
 	if err := readYAML(filepath.Join(dir, indexFile), &sessions); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the session index: %w", err)
 	}
 	// A null entry of the index names no session and no directory.
 	sessions = slices.DeleteFunc(sessions, func(s *mock.Session) bool {
@@ -44,10 +44,10 @@ func Load(dir string) ([]*mock.Session, error) {
 	for _, sess := range sessions {
 		folder := filepath.Join(dir, sess.ID)
 		if err := readYAML(filepath.Join(folder, historyFile), &sess.History); err != nil {
-			return nil, fmt.Errorf("history of session %q: %w", sess.ID, err)
+			return nil, fmt.Errorf("read the history of session %q: %w", sess.ID, err)
 		}
 		if err := readYAML(filepath.Join(folder, stubsFile), &sess.Mocks); err != nil {
-			return nil, fmt.Errorf("mocks of session %q: %w", sess.ID, err)
+			return nil, fmt.Errorf("read the mocks of session %q: %w", sess.ID, err)
 		}
 		// The file lists stubs oldest first; the session matches newest first.
 		slices.Reverse(sess.Mocks)
@@ -78,26 +78,29 @@ type Archive struct {
 
 // batch is the work collected since the last write.
 type batch struct {
-	replace  bool            // rewrite the directory from all
-	all      []*mock.Session //
-	index    []mock.Summary  // nil: unchanged
-	stubs    map[string][]*mock.Stub
-	history  map[string][]*mock.Record
-	sessions []string // session directories touched, in order
+	replace bool           // empty the directory first
+	files   map[string]any // the new content of session files, by path in the directory
+	index   []mock.Summary // nil: unchanged
 }
 
-func (b *batch) touch(id string) {
-	if !slices.Contains(b.sessions, id) {
-		b.sessions = append(b.sessions, id)
-	}
+func (b *batch) setStubs(id string, stubs []*mock.Stub) {
+	// Oldest first, so the file can be loaded back as a mock file.
+	ordered := slices.Clone(stubs)
+	slices.Reverse(ordered)
+	b.files[filepath.Join(id, stubsFile)] = ordered
+}
+
+func (b *batch) setHistory(id string, records []*mock.Record) {
+	b.files[filepath.Join(id, historyFile)] = records
 }
 
 // New starts an archive writing to dir.
 func New(dir string) *Archive {
 	a := &Archive{
-		dir:  dir,
-		wake: make(chan struct{}, 1),
-		done: make(chan struct{}),
+		dir:     dir,
+		wake:    make(chan struct{}, 1),
+		done:    make(chan struct{}),
+		pending: batch{files: map[string]any{}},
 	}
 	go a.run()
 	return a
@@ -140,53 +143,40 @@ func (a *Archive) update(change func(*batch)) {
 
 // Stubs implements mock.Sink.
 func (a *Archive) Stubs(sessionID string, stubs []*mock.Stub) {
-	a.update(func(b *batch) {
-		if b.stubs == nil {
-			b.stubs = map[string][]*mock.Stub{}
-		}
-		b.stubs[sessionID] = stubs
-		b.touch(sessionID)
-	})
+	a.update(func(b *batch) { b.setStubs(sessionID, stubs) })
 }
 
 // History implements mock.Sink.
 func (a *Archive) History(sessionID string, records []*mock.Record) {
-	a.update(func(b *batch) {
-		if b.history == nil {
-			b.history = map[string][]*mock.Record{}
-		}
-		b.history[sessionID] = records
-		b.touch(sessionID)
-	})
+	a.update(func(b *batch) { b.setHistory(sessionID, records) })
 }
 
 // Session implements mock.Sink.
 func (a *Archive) Session(index []mock.Summary, s *mock.Session) {
 	a.update(func(b *batch) {
-		if b.stubs == nil {
-			b.stubs = map[string][]*mock.Stub{}
-		}
-		if b.history == nil {
-			b.history = map[string][]*mock.Record{}
-		}
-		b.stubs[s.ID] = s.Mocks
-		b.history[s.ID] = s.History
+		b.setStubs(s.ID, s.Mocks)
+		b.setHistory(s.ID, s.History)
 		b.index = index
-		b.touch(s.ID)
 	})
 }
 
 // All implements mock.Sink. It supersedes everything still pending.
 func (a *Archive) All(sessions []*mock.Session) {
 	a.update(func(b *batch) {
-		*b = batch{replace: true, all: sessions}
+		*b = batch{replace: true, files: map[string]any{},
+			index: make([]mock.Summary, 0, len(sessions))}
+		for _, s := range sessions {
+			b.setStubs(s.ID, s.Mocks)
+			b.setHistory(s.ID, s.History)
+			b.index = append(b.index, s.Summary)
+		}
 	})
 }
 
 func (a *Archive) flush() {
 	a.mu.Lock()
 	b := a.pending
-	a.pending = batch{}
+	a.pending = batch{files: map[string]any{}}
 	a.mu.Unlock()
 
 	if err := a.write(b); err != nil {
@@ -195,28 +185,17 @@ func (a *Archive) flush() {
 }
 
 func (a *Archive) write(b batch) error {
-	var errs []error
 	if b.replace {
 		if err := a.clear(); err != nil {
 			return err
 		}
-		index := make([]mock.Summary, 0, len(b.all))
-		for _, s := range b.all {
-			index = append(index, s.Summary)
-			errs = append(errs, a.writeStubs(s.ID, s.Mocks), a.writeHistory(s.ID, s.History))
-		}
-		errs = append(errs, a.writeFile("", indexFile, index))
 	}
-	for _, id := range b.sessions {
-		if stubs, ok := b.stubs[id]; ok {
-			errs = append(errs, a.writeStubs(id, stubs))
-		}
-		if records, ok := b.history[id]; ok {
-			errs = append(errs, a.writeHistory(id, records))
-		}
+	var errs []error
+	for name, content := range b.files {
+		errs = append(errs, a.writeFile(name, content))
 	}
-	if b.index != nil {
-		errs = append(errs, a.writeFile("", indexFile, b.index))
+	if b.index != nil { // last: it names sessions whose files are there
+		errs = append(errs, a.writeFile(indexFile, b.index))
 	}
 	return errors.Join(errs...)
 }
@@ -238,27 +217,16 @@ func (a *Archive) clear() error {
 	return nil
 }
 
-// writeStubs saves stubs oldest first, so the file can be loaded back as a
-// mock file.
-func (a *Archive) writeStubs(id string, stubs []*mock.Stub) error {
-	ordered := slices.Clone(stubs)
-	slices.Reverse(ordered)
-	return a.writeFile(id, stubsFile, ordered)
-}
-
-func (a *Archive) writeHistory(id string, records []*mock.Record) error {
-	return a.writeFile(id, historyFile, records)
-}
-
-// writeFile writes v as YAML to dir/sub/name, creating dir/sub.
-func (a *Archive) writeFile(sub, name string, v any) error {
-	folder := filepath.Join(a.dir, sub)
-	if err := os.MkdirAll(folder, 0o755); err != nil {
+// writeFile writes v as YAML to the file name of the archive, creating its
+// directory.
+func (a *Archive) writeFile(name string, v any) error {
+	path := filepath.Join(a.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	data, err := codec.YAML(v)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(folder, name), data, 0o644)
+	return os.WriteFile(path, data, 0o644)
 }

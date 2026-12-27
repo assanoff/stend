@@ -119,7 +119,7 @@ func loopback(t *testing.T) net.Listener {
 func startCalls(t *testing.T, store *mock.Store) *grpc.ClientConn {
 	t.Helper()
 	l := loopback(t)
-	mockPort(t, NewWithCalls(store, grpctypes.FromDir("testdata")), l)
+	mockPort(t, New(store, grpctypes.FromDir("testdata")), l)
 	return dial(t, l)
 }
 
@@ -331,7 +331,7 @@ func TestCall_TooLarge(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := ruleStore(t, priceRules)
 		l := bufconn.Listen(1 << 16)
-		mockPort(t, NewWithCalls(s, grpctypes.FromDir("testdata")), l)
+		mockPort(t, New(s, grpctypes.FromDir("testdata")), l)
 		_, err := invoke(t.Context(), t, dial(t, l),
 			`{"sku": "`+strings.Repeat("a", 4<<20)+`"}`)
 		if status.Code(err) != codes.ResourceExhausted {
@@ -419,7 +419,7 @@ func TestCall_NoSet(t *testing.T) {
   response: { body: '{"status": "SERVING"}' }
 `)
 	l := loopback(t)
-	mockPort(t, NewWithCalls(s, grpctypes.FromDir("nowhere")), l)
+	mockPort(t, New(s, grpctypes.FromDir("nowhere")), l)
 	conn := dial(t, l)
 	got, err := healthpb.NewHealthClient(conn).Check(t.Context(),
 		&healthpb.HealthCheckRequest{})
@@ -437,7 +437,7 @@ func TestCall_Panic(t *testing.T) {
 	s := ruleStore(t, priceRules)
 	find, broken := grpctypes.FromDir("testdata"), true
 	l := loopback(t)
-	mockPort(t, NewWithCalls(s, func(name string) (*protoregistry.Files,
+	mockPort(t, New(s, func(name string) (*protoregistry.Files,
 		error) {
 		if broken {
 			broken = false
@@ -462,7 +462,7 @@ func TestCall_DelayOverDeadline(t *testing.T) {
   response: { delay: 1h }
 `)
 		l := bufconn.Listen(1 << 16)
-		mockPort(t, NewWithCalls(s, grpctypes.FromDir("testdata")), l)
+		mockPort(t, New(s, grpctypes.FromDir("testdata")), l)
 		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 		defer cancel()
 		start := time.Now()
@@ -486,7 +486,7 @@ func TestCall_OnePort(t *testing.T) {
   response: { status: 418, body: hello }
 `)
 	l := loopback(t)
-	mockPort(t, NewWithCalls(s, grpctypes.FromDir("testdata")), l)
+	mockPort(t, New(s, grpctypes.FromDir("testdata")), l)
 	if _, err := invoke(t.Context(), t, dial(t, l), ""); err != nil {
 		t.Errorf("a gRPC call = %v, want an answer", err)
 	}
@@ -520,7 +520,7 @@ func TestCall_OnePort(t *testing.T) {
 func TestCall_IdleConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := bufconn.Listen(1 << 16)
-		srv := mockPort(t, NewWithCalls(ruleStore(t, priceRules),
+		srv := mockPort(t, New(ruleStore(t, priceRules),
 			grpctypes.FromDir("testdata")), l)
 		conn := dial(t, l)
 		for range 2 {

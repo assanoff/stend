@@ -5,6 +5,7 @@ package mockserver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,16 +34,16 @@ type Plugin struct {
 	store      *mock.Store
 	archive    *archive.Archive
 	engine     *http.Server
+	serving    sync.WaitGroup // the goroutine of engine
 	admin      *admin
 	ui         *ui
 	sourceFile string
-	stopAfter  time.Duration
 	loaded     loadStatus
 
 	// ephemeral holds the IDs of stubs added through the JSON namespace
 	// (/api/mockserver/api/mocks): fixtures for a single test run. They are
-	// kept out of the source file, which every UI edit rewrites from the
-	// whole session.
+	// kept out of the source file, to which a UI edit writes the changes of
+	// the whole session.
 	ephemeralMu sync.Mutex
 	ephemeral   map[string]bool
 
@@ -66,54 +67,50 @@ func New() *Plugin {
 	return &Plugin{}
 }
 
-func (p *Plugin) Name() string        { return "mockserver" }
-func (p *Plugin) DisplayName() string { return "Mock Server" }
-func (p *Plugin) HasUI() bool         { return true }
-func (p *Plugin) UIPath() string      { return "/plugins/mockserver" }
-func (p *Plugin) Icon() string        { return "🎭" }
+// Name returns the name of the module in its routes.
+func (p *Plugin) Name() string { return "mockserver" }
 
+// DisplayName returns the name of the module in the UI.
+func (p *Plugin) DisplayName() string { return "Mock Server" }
+
+// HasUI reports that the module has pages.
+func (p *Plugin) HasUI() bool { return true }
+
+// UIPath returns the path of the module in the UI.
+func (p *Plugin) UIPath() string { return "/plugins/mockserver" }
+
+// Icon returns the icon of the module in the UI.
+func (p *Plugin) Icon() string { return "🎭" }
+
+// Description says what the module does.
 func (p *Plugin) Description() string {
 	return "HTTP and gRPC mock server with dynamic mocks and request history"
 }
 
-// configInt reads an integer setting (JSON numbers arrive as float64).
-func configInt(cfg map[string]any, key string, fallback int) int {
-	switch v := cfg[key].(type) {
-	case int:
-		return v
-	case float64:
-		return int(v)
-	}
-	return fallback
-}
+// How long the mock engine waits for the header of a request, and Close for
+// the requests that are being answered.
+const (
+	readHeaderTimeout = 30 * time.Second
+	shutdownTimeout   = 5 * time.Second
+)
 
-// Initialize reads the settings, restores the archived sessions, loads the
-// initial mock file and starts the mock engine. Settings: mock_port
-// (8080), history_retention (0: unlimited), persistence_directory
-// (STEND_MOCKS_DIR, then "sessions"), initial_mocks_file
-// (STEND_INITIAL_MOCKS) and shutdown_timeout_sec (5).
+// Initialize restores the archived sessions, loads the initial mock file and
+// starts the mock engine. Settings: mock_port, history_retention (0:
+// unlimited), persistence_directory and initial_mocks_file (by default
+// STEND_INITIAL_MOCKS).
 func (p *Plugin) Initialize(config core.PluginConfig) error {
-	cfg := config.Config
-	port := configInt(cfg, "mock_port", 8080)
-	dir, _ := cfg["persistence_directory"].(string)
-	if dir == "" {
-		dir = os.Getenv("STEND_MOCKS_DIR")
-	}
-	if dir == "" {
-		dir = "sessions"
-	}
-	p.sourceFile, _ = cfg["initial_mocks_file"].(string)
-	if p.sourceFile == "" {
-		p.sourceFile = os.Getenv("STEND_INITIAL_MOCKS")
-	}
-	p.stopAfter = time.Duration(configInt(cfg, "shutdown_timeout_sec", 5)) * time.Second
+	port, _ := config.Config["mock_port"].(int)
+	retention, _ := config.Config["history_retention"].(int)
+	dir, _ := config.Config["persistence_directory"].(string)
+	file, _ := config.Config["initial_mocks_file"].(string)
+	p.sourceFile = cmp.Or(file, os.Getenv("STEND_INITIAL_MOCKS"))
 
 	sessions, err := archive.Load(dir)
 	if err != nil {
 		slog.Warn("Unable to load sessions", "error", err)
 	}
 	p.archive = archive.New(dir)
-	p.store = mock.NewStore(sessions, configInt(cfg, "history_retention", 0), p.archive)
+	p.store = mock.NewStore(sessions, retention, p.archive)
 	p.admin = &admin{store: p.store}
 	p.ui = &ui{store: p.store, status: p.loadStatus, sourceFile: p.sourceFile,
 		sync: p.syncSourceFile}
@@ -129,17 +126,17 @@ func (p *Plugin) Initialize(config core.PluginConfig) error {
 	protocols.SetUnencryptedHTTP2(true) // for gRPC calls
 	p.engine = &http.Server{
 		Addr:              ":" + strconv.Itoa(port),
-		Handler:           engine.NewWithCalls(p.store, grpctypes.FromDir(types)),
+		Handler:           engine.New(p.store, grpctypes.FromDir(types)),
 		Protocols:         protocols,
-		ReadHeaderTimeout: 30 * time.Second,
+		ReadHeaderTimeout: readHeaderTimeout,
 	}
-	go func() {
+	p.serving.Go(func() {
 		slog.Info("Starting mock server", "port", port)
 		err := p.engine.ListenAndServe()
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("Mock server failed", "error", err)
 		}
-	}()
+	})
 	slog.Info("MockServer plugin initialized successfully")
 	return nil
 }
@@ -180,7 +177,7 @@ func (p *Plugin) loadInitialMocks() loadStatus {
 			Success: true,
 		}
 	}
-	loaded := 0
+	var valid []*mock.Stub
 	for _, st := range stubs {
 		if st == nil {
 			continue
@@ -189,18 +186,18 @@ func (p *Plugin) loadInitialMocks() loadStatus {
 			slog.Warn("Skipping invalid mock from initial file", "error", err)
 			continue
 		}
-		if _, err := p.store.Add(current.ID, st); err != nil {
-			slog.Warn("Failed to add mock from initial file", "error", err)
-			continue
-		}
-		loaded++
+		valid = append(valid, st)
 	}
-	if loaded == 0 {
+	if len(valid) == 0 {
 		slog.Warn("Initial mocks file had no valid entries", "file", path)
 		return loadStatus{Message: "Initial mocks file had no valid entries"}
 	}
-	slog.Info("Initial mocks loaded", "file", path, "count", loaded)
-	return loadStatus{Message: fmt.Sprintf("Initial mocks loaded: %d", loaded), Success: true}
+	if _, err := p.store.Add(current.ID, valid...); err != nil {
+		slog.Warn("Failed to add the initial mocks", "file", path, "error", err)
+		return loadStatus{Message: fmt.Sprintf("Failed to add initial mocks (%s)", err)}
+	}
+	slog.Info("Initial mocks loaded", "file", path, "count", len(valid))
+	return loadStatus{Message: fmt.Sprintf("Initial mocks loaded: %d", len(valid)), Success: true}
 }
 
 // Install registers the admin API and the UI. Every route exists in the
@@ -248,14 +245,14 @@ func (p *Plugin) Install(register func(pattern string, h http.Handler)) {
 
 	// Stub changes: synced to the source file in the UI namespace only.
 	register("POST "+base+"/mocks", serve(p.checked(p.synced(dropIDs(a.addMocks)))))
-	register("POST "+base+"/mocks/lock", serve(p.synced(a.lockMocks)))
-	register("POST "+base+"/mocks/unlock", serve(p.synced(a.unlockMocks)))
+	register("POST "+base+"/mocks/lock", serve(p.synced(a.setLocked(true))))
+	register("POST "+base+"/mocks/unlock", serve(p.synced(a.setLocked(false))))
 	register("PUT "+base+"/mocks/{id}", serve(p.checked(p.synced(a.updateMock))))
 	register("DELETE "+base+"/mocks/{id}", serve(p.checked(p.synced(a.deleteMock))))
 	register("GET "+api+"/mocks", serve(a.listMocks))
 	register("POST "+api+"/mocks", serve(p.ephemeralAdd(a.addMocks)))
-	register("POST "+api+"/mocks/lock", serve(a.lockMocks))
-	register("POST "+api+"/mocks/unlock", serve(a.unlockMocks))
+	register("POST "+api+"/mocks/lock", serve(a.setLocked(true)))
+	register("POST "+api+"/mocks/unlock", serve(a.setLocked(false)))
 	register("PUT "+api+"/mocks/{id}", serve(a.updateMock))
 	register("DELETE "+api+"/mocks/{id}", serve(a.deleteMock))
 	register("GET "+api+"/history", serve(a.history))
@@ -328,7 +325,7 @@ func (p *Plugin) checked(fn endpoint) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			return fail(http.StatusBadRequest, "failed to read payload")
+			return fail(http.StatusBadRequest, "read the payload: "+err.Error())
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		next, _ := readStubs(r) // what is wrong with them is for fn to say
@@ -348,7 +345,7 @@ func (p *Plugin) checked(fn endpoint) endpoint {
 			w.Header().Set("HX-Retarget", "#mocks-file-status")
 			w.Header().Set("HX-Reswap", "innerHTML")
 		}
-		return editorFailure(w, http.StatusConflict, err)
+		return alertError(w, http.StatusConflict, err.Error())
 	}
 }
 
@@ -436,7 +433,7 @@ func (p *Plugin) withoutEphemeral(stubs []*mock.Stub) []*mock.Stub {
 	alive := map[string]bool{}
 	kept := make([]*mock.Stub, 0, len(stubs))
 	for _, st := range stubs {
-		if st != nil && st.Meta != nil && p.ephemeral[st.Meta.ID] {
+		if st.Meta != nil && p.ephemeral[st.Meta.ID] {
 			alive[st.Meta.ID] = true
 			continue
 		}
@@ -449,7 +446,7 @@ func (p *Plugin) withoutEphemeral(stubs []*mock.Stub) []*mock.Stub {
 // syncSourceFile writes the current session back to the source file. A
 // failure is logged: the change itself has been applied.
 func (p *Plugin) syncSourceFile() {
-	if p.sourceFile == "" || p.store == nil {
+	if p.sourceFile == "" {
 		return
 	}
 	p.fileMu.Lock()
@@ -480,9 +477,10 @@ func (p *Plugin) Close() error {
 	var errs []error
 	if p.engine != nil {
 		slog.Info("Shutting down mock server")
-		ctx, cancel := context.WithTimeout(context.Background(), p.stopAfter)
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		errs = append(errs, p.engine.Shutdown(ctx))
+		p.serving.Wait()
 	}
 	if p.archive != nil {
 		errs = append(errs, p.archive.Close())

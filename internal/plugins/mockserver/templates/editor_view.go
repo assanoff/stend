@@ -1,3 +1,5 @@
+// Package templates holds the pages and the htmx fragments of the mock server,
+// and what they show of its sessions.
 package templates
 
 import (
@@ -46,10 +48,9 @@ func orDefault[T any](p *T, def T) *T {
 
 // BuildMockEditorView prepares the editor for st; nil means a new stub.
 func BuildMockEditorView(st *mock.Stub) MockEditorView {
-	view := MockEditorView{
-		Mode:            DetermineResponseMode(st),
-		MatcherOptions:  MatcherOptions,
-		TemplateEngines: mock.Engines(),
+	view := MockEditorView{TemplateEngines: mock.Engines()}
+	for _, op := range mock.Ops() {
+		view.MatcherOptions = append(view.MatcherOptions, string(op))
 	}
 	var src mock.Stub
 	if st != nil {
@@ -60,24 +61,25 @@ func BuildMockEditorView(st *mock.Stub) MockEditorView {
 			view.MockID = st.Meta.ID
 		}
 	}
+	view.Mode = src.Kind()
 	view.Request = src.Expect
 	view.Response = orDefault(src.Reply, mock.Reply{Status: http.StatusOK})
 	view.Dynamic = orDefault(src.Script, mock.Script{})
 	view.Proxy = orDefault(src.Forward, mock.Forward{})
 	view.Context = orDefault(src.Quota, mock.Quota{})
 
-	view.RequestHeaderRows = BuildMatcherRows(view.Request.Headers, 2)
-	view.QueryRows = BuildMatcherRows(view.Request.Query, 2)
-	view.ResponseHeaderRows = BuildHeaderRows(view.Response.Headers, 2)
-	view.ProxyHeaderRows = BuildHeaderRows(view.Proxy.Headers, 2)
-	view.BodyMatcher, view.BodyValue = ExtractBodyMatcher(view.Request.Body)
+	view.RequestHeaderRows = matcherRows(view.Request.Headers)
+	view.QueryRows = matcherRows(view.Request.Query)
+	view.ResponseHeaderRows = headerRows(view.Response.Headers)
+	view.ProxyHeaderRows = headerRows(view.Proxy.Headers)
+	view.BodyMatcher, view.BodyValue = bodyMatcher(view.Request.Body)
 	if body := view.Request.Body; body != nil {
 		view.BodyFields = strings.Join(slices.Sorted(maps.Keys(body.Fields)), ", ")
 	}
-	view.ResponseDelayMin = DurationString(view.Response.Delay.Min)
-	view.ResponseDelayMax = DurationString(view.Response.Delay.Max)
-	view.ProxyDelayMin = DurationString(view.Proxy.Delay.Min)
-	view.ProxyDelayMax = DurationString(view.Proxy.Delay.Max)
+	view.ResponseDelayMin = durationText(view.Response.Delay.Min)
+	view.ResponseDelayMax = durationText(view.Response.Delay.Max)
+	view.ProxyDelayMin = durationText(view.Proxy.Delay.Min)
+	view.ProxyDelayMax = durationText(view.Proxy.Delay.Max)
 	return view
 }
 

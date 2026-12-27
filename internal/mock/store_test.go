@@ -78,10 +78,20 @@ func TestClaimOrderAndQuota(t *testing.T) {
 	}
 }
 
+// add puts stubs into the session sid and returns their IDs.
+func add(t *testing.T, s *Store, sid string, stubs ...*Stub) []string {
+	t.Helper()
+	ids, err := s.Add(sid, stubs...)
+	if err != nil || len(ids) != len(stubs) {
+		t.Fatalf("add %d stubs: got %v, %v", len(stubs), ids, err)
+	}
+	return ids
+}
+
 func TestClaimRelease(t *testing.T) {
 	s := NewStore(nil, 0, nil)
 	sid := s.CurrentID()
-	ids, _ := s.Add(sid, stub("GET", "/once", 1))
+	ids := add(t, s, sid, stub("GET", "/once", 1))
 	c := s.Claim(get("/once"))
 	s.Release(c.SessionID, ids[0])
 	if again := s.Claim(get("/once")); again.Stub == nil {
@@ -94,13 +104,13 @@ func TestClaimDefaultStatusSticks(t *testing.T) {
 	sid := s.CurrentID()
 	st := stub("GET", "/s", 0)
 	st.Reply.Status = 0
-	ids, _ := s.Add(sid, st)
+	ids := add(t, s, sid, st)
 	if c := s.Claim(get("/s")); c.Stub.Reply.Status != 200 {
 		t.Fatalf("served as 200, got %d", c.Stub.Reply.Status)
 	}
-	got, _ := s.Stub(sid, ids[0])
-	if got.Reply.Status != 200 {
-		t.Fatalf("the stored stub keeps 200, got %d", got.Reply.Status)
+	got, err := s.Stub(sid, ids[0])
+	if err != nil || got.Reply.Status != 200 {
+		t.Fatalf("the stored stub keeps 200, got %+v, %v", got, err)
 	}
 }
 
@@ -108,7 +118,7 @@ func TestResetKeepsLockedStubs(t *testing.T) {
 	sink := &recordingSink{}
 	s := NewStore(nil, 0, sink)
 	sid := s.CurrentID()
-	ids, _ := s.Add(sid, stub("GET", "/locked", 0), stub("GET", "/free", 0))
+	ids := add(t, s, sid, stub("GET", "/locked", 0), stub("GET", "/free", 0))
 	s.SetLocked([]string{ids[0]}, true)
 	s.Claim(get("/locked"))
 
@@ -149,7 +159,7 @@ func TestOpenCarriesLockedStubs(t *testing.T) {
 func TestUpdateKeepsStateAndQuota(t *testing.T) {
 	s := NewStore(nil, 0, nil)
 	sid := s.CurrentID()
-	ids, _ := s.Add(sid, stub("GET", "/u", 3))
+	ids := add(t, s, sid, stub("GET", "/u", 3))
 	s.Claim(get("/u"))
 
 	next := stub("POST", "/u2", 0)
@@ -174,9 +184,9 @@ func TestUpdateKeepsStateAndQuota(t *testing.T) {
 	if _, err := s.Update(sid, ids[0], bad); err == nil {
 		t.Fatal("an invalid update is rejected")
 	}
-	kept, _ := s.Stub(sid, ids[0])
-	if kept.Meta.Locked {
-		t.Fatal("a rejected update still applies its lock flag")
+	kept, err := s.Stub(sid, ids[0])
+	if err != nil || kept.Meta.Locked {
+		t.Fatalf("a rejected update still applies its lock flag: %+v, %v", kept, err)
 	}
 	if _, err := s.Update(sid, "nope", stub("GET", "/", 0)); err != ErrNoStub {
 		t.Fatalf("got %v", err)
@@ -269,13 +279,16 @@ func TestFlow(t *testing.T) {
 	s := NewStore(nil, 0, nil)
 	sid := s.CurrentID()
 	fwd := &Stub{Expect: Expect{Path: Equal("/f")}, Forward: &Forward{Host: "http://up:1"}}
-	ids, _ := s.Add(sid, fwd, stub("GET", "/s", 0))
+	ids := add(t, s, sid, fwd, stub("GET", "/s", 0))
 	r := get("/f")
 	r.QueryParams = url.Values{"a": {"b c"}}
 	r.Headers.Set("X-Src", "app")
 	_ = s.Append(sid, &Record{Hit: Hit{MockID: ids[0]}, Request: *r,
 		Response: Outgoing{Status: 200, Date: r.Date.Add(2)}})
-	sess, _ := s.Session(sid)
+	sess, err := s.Session(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	steps := Flow(sess, FlowOptions{SrcHeader: "X-Src"})
 	if len(steps) != 4 {
 		t.Fatalf("got %+v", steps)
@@ -301,7 +314,7 @@ func TestSessionWireShape(t *testing.T) {
 	}
 	var back []*Session
 	if err := codec.Unmarshal([]byte(`[{"ID":"x","name":"y","history":[]}]`), &back); err != nil ||
-		back[0].ID != "x" || back[0].Name != "y" {
+		len(back) != 1 || back[0].ID != "x" || back[0].Name != "y" {
 		t.Fatalf("got %+v %v", back, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,7 +47,7 @@ func readSourceText(path string) (string, error) {
 		return "", nil
 	}
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
 	return string(data), err
@@ -74,15 +75,6 @@ func replaceFile(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// writeSourceText saves text typed in the raw YAML tab as is, comments and
-// layout included.
-func writeSourceText(path string, text []byte) error {
-	if path == "" {
-		return os.ErrInvalid
-	}
-	return replaceFile(path, text)
-}
-
 // fileForm returns the stub as written to the source file: without its
 // runtime state, and without a context that sets no limit. A reply without a
 // status gets the 200 it is sent with, which the store sets on the first hit.
@@ -98,13 +90,6 @@ func fileForm(st *mock.Stub) mock.Stub {
 		c.Reply = &r
 	}
 	return c
-}
-
-// inFileOrder returns the session stubs in file order, nil ones dropped.
-func inFileOrder(stubs []*mock.Stub) []*mock.Stub {
-	out := slices.Clone(stubs)
-	slices.Reverse(out)
-	return slices.DeleteFunc(out, func(st *mock.Stub) bool { return st == nil })
 }
 
 // parseSource reads the text of a source file whole: its document, with a list
@@ -160,7 +145,7 @@ func formOf(st *mock.Stub) string {
 // formsOf returns the set of the file forms of stubs.
 func formsOf(stubs []*mock.Stub) map[string]bool {
 	forms := make(map[string]bool, len(stubs))
-	for _, st := range inFileOrder(stubs) {
+	for _, st := range stubs {
 		forms[formOf(st)] = true
 	}
 	return forms
@@ -174,9 +159,6 @@ func formsOf(stubs []*mock.Stub) map[string]bool {
 // defaults of Prepare. A file whose entries are all unchanged is not written,
 // nor is one that parseSource does not read, before the edit or after it.
 func syncSource(path string, stubs []*mock.Stub) error {
-	if path == "" {
-		return nil
-	}
 	raw, err := readSourceText(path)
 	if err != nil {
 		return err
@@ -187,12 +169,13 @@ func syncSource(path string, stubs []*mock.Stub) error {
 	}
 	list := doc.Content[0]
 
-	wanted := inFileOrder(stubs)
+	wanted := slices.Clone(stubs)
+	slices.Reverse(wanted) // the order of the file
+	// The stubs that have no entry yet.
 	byRequest := make(map[string]*mock.Stub, len(wanted))
 	for _, st := range wanted {
 		byRequest[requestOf(st)] = st
 	}
-	placed := make(map[string]bool, len(wanted))
 	// What the file holds in place of each entry; nil for a removed one.
 	entries := make([]*yaml.Node, len(list.Content))
 	unchanged := 0
@@ -200,10 +183,10 @@ func syncSource(path string, stubs []*mock.Stub) error {
 	for i, entry := range list.Content {
 		key := requestOf(olds[i])
 		want, ok := byRequest[key]
-		if !ok || placed[key] {
+		if !ok {
 			continue
 		}
-		placed[key] = true
+		delete(byRequest, key)
 		if formOf(olds[i]) == formOf(want) {
 			entries[i] = entry
 			unchanged++
@@ -220,15 +203,15 @@ func syncSource(path string, stubs []*mock.Stub) error {
 	var added []*yaml.Node
 	for _, st := range wanted {
 		key := requestOf(st)
-		if placed[key] {
+		if byRequest[key] == nil {
 			continue
 		}
+		delete(byRequest, key)
 		node, err := stubNode(st)
 		if err != nil {
 			return err
 		}
 		added = append(added, node)
-		placed[key] = true
 	}
 
 	if unchanged == len(entries) && len(added) == 0 {

@@ -40,7 +40,7 @@ func TestStaticReplyWithDelay(t *testing.T) {
 				Headers: mock.Headers{"X-A": {"1", "2"}}},
 		})
 		start := time.Now()
-		w := serve(New(s), "GET", "/hello?x=1", "")
+		w := serve(New(s, nil), "GET", "/hello?x=1", "")
 		if time.Since(start) != time.Second {
 			t.Fatalf("delay not applied: %v", time.Since(start))
 		}
@@ -66,7 +66,7 @@ func TestNoMatchAndExceeded(t *testing.T) {
 		Reply:  &mock.Reply{Status: 201},
 		Quota:  &mock.Quota{Times: 1},
 	})
-	h := New(s)
+	h := New(s, nil)
 	if w := serve(h, "GET", "/once", ""); w.Code != 201 {
 		t.Fatalf("first call: %d", w.Code)
 	}
@@ -103,19 +103,20 @@ func TestScriptFailureIsReleased(t *testing.T) {
 		Script: &mock.Script{Engine: mock.EngineGoTemplateJSON, Source: `{"body": "{{ .Request.Body.n }}"}`},
 		Quota:  &mock.Quota{Times: 1},
 	})
-	h := New(s)
+	h := New(s, nil)
 	w := serve(h, "POST", "/dyn", `"not an object"`)
 	if w.Code != StatusScriptFailed ||
 		!strings.Contains(w.Body.String(), "Error during template engine execution: ") {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
-	stubs, _ := s.Stubs(s.CurrentID())
-	if stubs[0].Meta.Hits != 0 {
-		t.Fatal("a failed render does not use the quota")
+	stubs, err := s.Stubs(s.CurrentID())
+	if err != nil || len(stubs) != 1 || stubs[0].Meta.Hits != 0 {
+		t.Fatalf("a failed render does not use the quota: %+v, %v", stubs, err)
 	}
-	hist, _ := s.History(s.CurrentID())
-	if hist[0].Hit.MockType != "dynamic" || hist[0].Hit.MockID == "" {
-		t.Fatalf("the failure names the stub: %+v", hist[0].Hit)
+	hist, err := s.History(s.CurrentID())
+	if err != nil || len(hist) != 1 || hist[0].Hit.MockType != "dynamic" ||
+		hist[0].Hit.MockID == "" {
+		t.Fatalf("the failure names the stub: %+v, %v", hist, err)
 	}
 	if w := serve(h, "POST", "/dyn", `{"n": 5}`); w.Code != 200 || w.Body.String() != "5" {
 		t.Fatalf("got %d %q", w.Code, w.Body)
@@ -138,7 +139,7 @@ func TestForward(t *testing.T) {
 		Expect:  mock.Expect{Path: mock.Equal("/down")},
 		Forward: &mock.Forward{Host: "http://127.0.0.1:1"},
 	})
-	h := New(s)
+	h := New(s, nil)
 	w := serve(h, "GET", "/up?a=1", "")
 	if w.Code != 418 || w.Body.String() != "teapot" || w.Header().Get("X-Seen") != "t a=1" {
 		t.Fatalf("got %d %q %v", w.Code, w.Body, w.Header())
@@ -153,7 +154,7 @@ func TestPanicIsAnEmpty500(t *testing.T) {
 		Expect: mock.Expect{Path: mock.Equal("/bad")},
 		Reply:  &mock.Reply{Status: 42},
 	})
-	w := serve(New(s), "GET", "/bad", "")
+	w := serve(New(s, nil), "GET", "/bad", "")
 	if w.Code != 500 || w.Body.Len() != 0 {
 		t.Fatalf("got %d %q", w.Code, w.Body)
 	}

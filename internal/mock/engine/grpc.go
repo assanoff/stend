@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -46,10 +45,12 @@ const (
 	messageHeader = "Grpc-Message"
 )
 
-// NewWithCalls returns the handler of New that answers gRPC calls too. A call
-// is matched as the request it is on the wire, POST /package.Service/Method,
-// with its message as JSON; find knows the types of the messages.
-func NewWithCalls(store *mock.Store, find grpctypes.Finder) http.Handler {
+// New returns the handler of the mock port, which answers HTTP requests and
+// gRPC calls. A panic while answering a request (for example a stub status
+// net/http refuses) yields an empty 500 and no history record. A call is
+// matched as the request it is on the wire, POST /package.Service/Method, with
+// its message as JSON; find knows the types of the messages.
+func New(store *mock.Store, find grpctypes.Finder) http.Handler {
 	c := &caller{engine: &handler{store: store}, find: find}
 	calls := grpc.NewServer(grpc.UnknownServiceHandler(c.serve))
 	return guard(http.HandlerFunc(
@@ -89,8 +90,7 @@ type outcome struct {
 func (c *caller) serve(_ any, stream grpc.ServerStream) (err error) {
 	defer func() { // grpc-go does not recover: a panic would stop stend
 		if v := recover(); v != nil {
-			slog.Error("Mock engine panic", "panic", fmt.Sprint(v),
-				"stack", string(debug.Stack()))
+			logPanic(v)
 			err = status.Error(codes.Internal, "stend: the mock panicked")
 		}
 	}()
@@ -100,7 +100,7 @@ func (c *caller) serve(_ any, stream grpc.ServerStream) (err error) {
 	req := incoming(stream.Context(), path, body)
 	record := &mock.Record{Request: *req}
 	session := c.engine.store.CurrentID()
-	var out *outcome
+	var out outcome
 	if err == nil {
 		session, record.Hit, out, err = c.answer(in, req)
 		if err == nil {
@@ -184,11 +184,11 @@ func incoming(ctx context.Context, path string, body []byte) *mock.Incoming {
 
 // answer returns the answer to the call in by the stub that matches req.
 func (c *caller) answer(in call, req *mock.Incoming) (session string,
-	hit mock.Hit, out *outcome, err error) {
+	hit mock.Hit, out outcome, err error) {
 	claim := c.engine.store.Claim(req)
 	if st := claim.Stub; st != nil && st.Kind() == "proxy" {
 		hit = mock.Hit{MockID: st.Meta.ID, MockType: st.Kind()}
-		return claim.SessionID, hit, nil,
+		return claim.SessionID, hit, outcome{},
 			errors.New("a proxy mock: calls are not passed on")
 	}
 	reply, hit, failed := c.engine.reply(req, claim)
@@ -201,7 +201,7 @@ func (c *caller) answer(in call, req *mock.Incoming) (session string,
 
 // refuseCall returns f as the answer to a call. gRPC has no codes left for the
 // engine, so the client gets one of a real server, and the history f.
-func refuseCall(f *failure) *outcome {
+func refuseCall(f *failure) outcome {
 	body, err := codec.Marshal(f)
 	if err != nil {
 		slog.Error("Failed to encode engine answer", "error", err)
@@ -210,17 +210,17 @@ func refuseCall(f *failure) *outcome {
 	if f.status == StatusNoMatch {
 		reason = codes.Unimplemented
 	}
-	return &outcome{
+	return outcome{
 		status: status.New(reason, "stend: "+f.Request.Path+": "+f.Message),
 		shown:  mock.Outgoing{Status: f.status, Body: mock.ParseBody(body)}}
 }
 
 // outcome returns the answer that reply describes. Its body is the message, or
 // the list of the details when its headers hold the status of an error.
-func (c call) outcome(reply *mock.Reply) (*outcome, error) {
+func (c call) outcome(reply mock.Reply) (outcome, error) {
 	if s := reply.Status; s != 0 && s != http.StatusOK {
-		return nil, fmt.Errorf("the mock has the HTTP status %d: a call ends "+
-			"with the header grpc-status", s)
+		return outcome{}, fmt.Errorf("the mock has the HTTP status %d: a call "+
+			"ends with the header grpc-status", s)
 	}
 	header := http.Header{}
 	for name, list := range reply.Headers {
@@ -228,22 +228,22 @@ func (c call) outcome(reply *mock.Reply) (*outcome, error) {
 			header.Add(name, item)
 		}
 	}
-	out := &outcome{delay: reply.Delay.Pick(), shown: mock.Outgoing{
+	out := outcome{delay: reply.Delay.Pick(), shown: mock.Outgoing{
 		Status: http.StatusOK, Headers: header,
 		Body: mock.ParseBody([]byte(reply.Body))}}
 	var err error
 	if out.metadata, err = responseMetadata(header); err != nil {
-		return nil, err
+		return outcome{}, err
 	}
 	reason, err := statusCode(cmp.Or(header.Get(statusHeader), "OK"))
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
 	if reason == int32(codes.OK) {
 		out.message = dynamicpb.NewMessage(c.method.Output())
 		err := c.types.Unmarshal([]byte(reply.Body), out.message)
 		if err != nil {
-			return nil, fmt.Errorf("the body of the mock is not a %s: %w",
+			return outcome{}, fmt.Errorf("the body of the mock is not a %s: %w",
 				c.method.Output().FullName(), err)
 		}
 		return out, nil
@@ -252,8 +252,8 @@ func (c call) outcome(reply *mock.Reply) (*outcome, error) {
 	if strings.TrimSpace(reply.Body) != "" {
 		err := c.types.Unmarshal([]byte(`{"details":`+reply.Body+`}`), st)
 		if err != nil {
-			return nil, fmt.Errorf("the body of the mock is not a list of "+
-				"the details of an error: %w", err)
+			return outcome{}, fmt.Errorf("the body of the mock is not a list "+
+				"of the details of an error: %w", err)
 		}
 	}
 	st.Code = reason

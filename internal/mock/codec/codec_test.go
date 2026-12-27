@@ -1,7 +1,6 @@
 package codec
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"strings"
@@ -26,14 +25,14 @@ func TestMarshalKeepsWireConventions(t *testing.T) {
 	}
 }
 
-func TestWriteIndentedUsesFourSpaces(t *testing.T) {
-	var buf bytes.Buffer
-	if err := WriteIndented(&buf, map[string]any{"a": []int{1}, "b": map[string]any{}}); err != nil {
+func TestMarshalIndentedUsesFourSpaces(t *testing.T) {
+	got, err := MarshalIndented(map[string]any{"a": []int{1}, "b": map[string]any{}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	want := "{\n    \"a\": [\n        1\n    ],\n    \"b\": {}\n}\n"
-	if buf.String() != want {
-		t.Fatalf("got %q, want %q", buf.String(), want)
+	if string(got) != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

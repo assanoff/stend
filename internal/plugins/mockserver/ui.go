@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +26,7 @@ type ui struct {
 	store      *mock.Store
 	status     func() loadStatus
 	sourceFile string // the git-versioned mock file (file-first); "" is off
-	sync       func() // writes the session back to sourceFile; nil is off
+	sync       func() // writes the session back to sourceFile
 }
 
 // writeHTML answers with an HTML snippet.
@@ -43,13 +42,10 @@ func alert(class, text string) string {
 	return `<div class="alert ` + class + `">` + htmltemplate.HTMLEscapeString(text) + `</div>`
 }
 
-// sessionOf returns the session named by the "session" query parameter,
-// or the current one.
-func (u *ui) sessionOf(r *http.Request) string {
-	if id := r.URL.Query().Get("session"); id != "" {
-		return id
-	}
-	return u.store.CurrentID()
+// alertError answers with an error line. htmx 4 swaps 4xx and 5xx answers
+// too, so the page shows it.
+func alertError(w http.ResponseWriter, status int, text string) error {
+	return writeHTML(w, status, alert("alert-error", text))
 }
 
 // sessionOrEmpty returns the session, or an empty one when it is unknown.
@@ -66,14 +62,14 @@ func (u *ui) index(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (u *ui) historyPage(w http.ResponseWriter, r *http.Request) error {
-	sid := u.sessionOf(r)
+	sid := sessionOf(u.store, r)
 	f := filterState(r, sid)
 	history := f.Filter().Apply(u.sessionOrEmpty(sid).History)
 	return templates.HistoryPage(u.store.Sessions(), sid, history, f).Render(r.Context(), w)
 }
 
 func (u *ui) historyList(w http.ResponseWriter, r *http.Request) error {
-	sid := u.sessionOf(r)
+	sid := sessionOf(u.store, r)
 	history := filterState(r, sid).Filter().Apply(u.sessionOrEmpty(sid).History)
 	return templates.HistoryList(sid, history).Render(r.Context(), w)
 }
@@ -81,17 +77,13 @@ func (u *ui) historyList(w http.ResponseWriter, r *http.Request) error {
 // filterState reads the history filter form.
 func filterState(r *http.Request, sid string) templates.HistoryFilterState {
 	q := r.URL.Query()
-	limit := 200
-	if n, err := strconv.Atoi(q.Get("limit")); err == nil && n > 0 && n <= 1000 {
-		limit = n
-	}
 	return templates.HistoryFilterState{
 		SessionID:   sid,
 		PathPattern: q.Get("path"),
 		Method:      strings.ToUpper(q.Get("method")),
 		Status:      q.Get("status"),
 		OnlyFailed:  q.Get("only_failed") == "true",
-		Limit:       limit,
+		Limit:       historyLimit(q),
 		ExportURL:   exportURL(sid, q),
 	}
 }
@@ -115,37 +107,37 @@ func exportURL(sid string, q url.Values) string {
 // modal with the reason: htmx 4 swaps 4xx answers into #modal-container too.
 func (u *ui) historyDetail(w http.ResponseWriter, r *http.Request) error {
 	at := r.URL.Query().Get("id")
-	sid := u.sessionOf(r)
+	sid := sessionOf(u.store, r)
 	if sid == "" || at == "" {
-		return u.detailFailure(w, r, http.StatusBadRequest, "Missing parameters")
+		return detailFailure(w, r, http.StatusBadRequest, "Missing parameters")
 	}
 	s, err := u.store.Session(sid)
 	if err != nil {
-		return u.detailFailure(w, r, http.StatusNotFound, "Session not found")
+		return detailFailure(w, r, http.StatusNotFound, "Session not found")
 	}
 	for _, rec := range s.History {
 		if rec.Request.Date.Format(time.RFC3339Nano) == at {
 			return templates.HistoryDetail(*rec).Render(r.Context(), w)
 		}
 	}
-	return u.detailFailure(w, r, http.StatusNotFound, "Entry not found")
+	return detailFailure(w, r, http.StatusNotFound, "Entry not found")
 }
 
 // detailFailure answers the history detail with an error modal.
-func (u *ui) detailFailure(w http.ResponseWriter, r *http.Request, status int, msg string) error {
+func detailFailure(w http.ResponseWriter, r *http.Request, status int, msg string) error {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	w.WriteHeader(status)
 	return templates.ErrorModal("Request details", msg).Render(r.Context(), w)
 }
 
 func (u *ui) mocksPage(w http.ResponseWriter, r *http.Request) error {
-	sid := u.sessionOf(r)
+	sid := sessionOf(u.store, r)
 	stubs := u.sessionOrEmpty(sid).Mocks
 	return templates.MocksPage(u.store.Sessions(), sid, stubs).Render(r.Context(), w)
 }
 
 func (u *ui) mocksList(w http.ResponseWriter, r *http.Request) error {
-	stubs := u.sessionOrEmpty(u.sessionOf(r)).Mocks
+	stubs := u.sessionOrEmpty(sessionOf(u.store, r)).Mocks
 	return templates.MocksList(stubs).Render(r.Context(), w)
 }
 
@@ -154,18 +146,18 @@ func (u *ui) mocksList(w http.ResponseWriter, r *http.Request) error {
 func (u *ui) mockEditor(w http.ResponseWriter, r *http.Request) error {
 	var st *mock.Stub
 	if id := r.URL.Query().Get("id"); id != "" {
-		st, _ = u.store.Stub(u.sessionOf(r), id)
+		st, _ = u.store.Stub(sessionOf(u.store, r), id)
 	}
 	return templates.MockEditor(st).Render(r.Context(), w)
 }
 
 func (u *ui) visualizePage(w http.ResponseWriter, r *http.Request) error {
-	sid := u.sessionOf(r)
+	sid := sessionOf(u.store, r)
 	return templates.VisualizePage(u.store.Sessions(), sid).Render(r.Context(), w)
 }
 
 func (u *ui) sessionsList(w http.ResponseWriter, r *http.Request) error {
-	sid := u.sessionOf(r)
+	sid := sessionOf(u.store, r)
 	return templates.SessionsListItems(u.store.Sessions(), sid).Render(r.Context(), w)
 }
 
@@ -179,24 +171,17 @@ func (u *ui) sessionSummary(w http.ResponseWriter, r *http.Request) error {
 func (u *ui) verifySummary(w http.ResponseWriter, r *http.Request) error {
 	rep, err := u.store.Verify(r.URL.Query().Get("session"))
 	if err != nil {
-		return writeHTML(w, http.StatusNotFound, alert("alert-error", err.Error()))
+		return alertError(w, http.StatusNotFound, err.Error())
 	}
 	return templates.VerifySummaryInner(&rep).Render(r.Context(), w)
 }
 
 func (u *ui) initialStatus(w http.ResponseWriter, _ *http.Request) error {
-	if u.status == nil {
-		return writeHTML(w, http.StatusOK, "")
-	}
 	st := u.status()
-	if strings.TrimSpace(st.Message) == "" {
-		return writeHTML(w, http.StatusOK, "")
-	}
-	class := "alert-success"
 	if !st.Success {
-		class = "alert-error"
+		return alertError(w, http.StatusOK, st.Message)
 	}
-	return writeHTML(w, http.StatusOK, alert(class, st.Message))
+	return writeHTML(w, http.StatusOK, alert("alert-success", st.Message))
 }
 
 func (u *ui) importModal(w http.ResponseWriter, r *http.Request) error {
@@ -237,8 +222,8 @@ var errNoPayload = errors.New("no file and no pasted text")
 
 // importPayload returns the uploaded file, or else the pasted text.
 func importPayload(r *http.Request) ([]byte, error) {
-	if file, header, err := r.FormFile("file"); err == nil && header != nil {
-		defer file.Close()
+	if file, _, err := r.FormFile("file"); err == nil {
+		defer func() { _ = file.Close() }()
 		return io.ReadAll(file)
 	}
 	text := r.FormValue("payload")
@@ -253,8 +238,8 @@ func importPayload(r *http.Request) ([]byte, error) {
 func (u *ui) mocksSource(w http.ResponseWriter, r *http.Request) error {
 	text, err := readSourceText(u.sourceFile)
 	if err != nil {
-		return writeHTML(w, http.StatusInternalServerError, alert("alert-error",
-			"Failed to read mocks.yml: "+err.Error()))
+		return alertError(w, http.StatusInternalServerError,
+			"Failed to read mocks.yml: "+err.Error())
 	}
 	return templates.MocksSource(u.sourceFile, text, u.sourceFile == "").Render(r.Context(), w)
 }
@@ -264,24 +249,22 @@ func (u *ui) mocksSource(w http.ResponseWriter, r *http.Request) error {
 // the file untouched.
 func (u *ui) saveSource(w http.ResponseWriter, r *http.Request) error {
 	if u.sourceFile == "" {
-		return writeHTML(w, http.StatusOK, alert("alert-error",
-			"File-first is not configured: STEND_INITIAL_MOCKS is empty"))
+		return alertError(w, http.StatusOK,
+			"File-first is not configured: STEND_INITIAL_MOCKS is empty")
 	}
 	text := []byte(r.FormValue("raw"))
 	if len(text) == 0 {
 		var err error
 		if text, err = io.ReadAll(r.Body); err != nil {
-			return writeHTML(w, http.StatusOK, alert("alert-error", "Failed to read the payload"))
+			return alertError(w, http.StatusOK, "Failed to read the payload")
 		}
 	}
 	stubs, err := decodeSource(text)
 	if err != nil {
-		return writeHTML(w, http.StatusConflict, alert("alert-error",
-			"YAML did not parse: "+err.Error()))
+		return alertError(w, http.StatusConflict, "YAML did not parse: "+err.Error())
 	}
-	if err := writeSourceText(u.sourceFile, text); err != nil {
-		return writeHTML(w, http.StatusOK, alert("alert-error",
-			"Failed to write the file: "+err.Error()))
+	if err := replaceFile(u.sourceFile, text); err != nil {
+		return alertError(w, http.StatusOK, "Failed to write the file: "+err.Error())
 	}
 	return u.replaceMocks(w, text, stubs, "mocks.yml saved and reloaded")
 }
@@ -291,17 +274,15 @@ func (u *ui) saveSource(w http.ResponseWriter, r *http.Request) error {
 // not parse leaves the session as it is.
 func (u *ui) reloadSource(w http.ResponseWriter, _ *http.Request) error {
 	if u.sourceFile == "" {
-		return writeHTML(w, http.StatusOK, alert("alert-error", "File-first is not configured"))
+		return alertError(w, http.StatusOK, "File-first is not configured")
 	}
 	text, err := os.ReadFile(u.sourceFile)
 	if err != nil {
-		return writeHTML(w, http.StatusOK, alert("alert-error",
-			"Failed to read mocks.yml: "+err.Error()))
+		return alertError(w, http.StatusOK, "Failed to read mocks.yml: "+err.Error())
 	}
 	stubs, err := decodeSource(text)
 	if err != nil {
-		return writeHTML(w, http.StatusConflict, alert("alert-error",
-			"Failed to read mocks.yml: "+err.Error()))
+		return alertError(w, http.StatusConflict, "Failed to read mocks.yml: "+err.Error())
 	}
 	return u.replaceMocks(w, text, stubs, "Reloaded from mocks.yml")
 }
@@ -312,12 +293,11 @@ func (u *ui) reloadSource(w http.ResponseWriter, _ *http.Request) error {
 // its line and the reason, so that a script does not take the file for loaded.
 func (u *ui) replaceMocks(w http.ResponseWriter, text []byte, stubs []*mock.Stub, done string) error {
 	if err := u.store.Replace(u.store.CurrentID(), stubs); err != nil {
-		return writeHTML(w, http.StatusOK, alert("alert-error", err.Error()))
+		return alertError(w, http.StatusOK, err.Error())
 	}
 	w.Header().Set("HX-Trigger", "session-data-updated")
 	if _, _, err := parseSource(string(text)); err != nil {
-		return writeHTML(w, http.StatusConflict,
-			alert("alert-error", done+", but not whole: "+err.Error()))
+		return alertError(w, http.StatusConflict, done+", but not whole: "+err.Error())
 	}
 	return writeHTML(w, http.StatusOK,
 		alert("alert-success alert-transient", "✓ "+done))
@@ -325,7 +305,7 @@ func (u *ui) replaceMocks(w http.ResponseWriter, text []byte, stubs []*mock.Stub
 
 // visualization renders the request flow of a session as a Mermaid graph.
 func (u *ui) visualization(w http.ResponseWriter, r *http.Request) error {
-	sid := u.sessionOf(r)
+	sid := sessionOf(u.store, r)
 	q := r.URL.Query()
 	view := templates.VisualizationViewModel{
 		SessionID:  sid,
@@ -334,7 +314,6 @@ func (u *ui) visualization(w http.ResponseWriter, r *http.Request) error {
 	}
 	if s, err := u.store.Session(sid); err == nil {
 		view.HasData = len(s.History) > 0
-		view.SessionName = s.Name
 		view.RequestCount = len(s.History)
 		view.AvailableHeaders = popularHeaders(s.History)
 		view.Graph, view.Nodes, view.ProxyCount = mermaid(s, view.SrcHeader)
@@ -359,15 +338,11 @@ func mermaid(s *mock.Session, srcHeader string) (string, []string, int) {
 	var b strings.Builder
 	b.WriteString("graph LR\n")
 	ids := map[string]string{}
-	declared := map[string]bool{}
-	node := func(label string) string {
+	node := func(label string) string { // declares a node when it is new
 		id, ok := ids[label]
 		if !ok {
 			id = fmt.Sprintf("N%d", len(ids)+1)
 			ids[label] = id
-		}
-		if !declared[id] {
-			declared[id] = true
 			fmt.Fprintf(&b, "    %s[\"%s\"]\n", id, label)
 		}
 		return id

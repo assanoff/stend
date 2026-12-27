@@ -778,10 +778,13 @@ func TestSourceText(t *testing.T) {
 	if text, err := readSourceText(missing); text != "" || err != nil {
 		t.Fatalf("a missing file reads as empty: %q %v", text, err)
 	}
-	if err := writeSourceText("", []byte("x")); err == nil {
-		t.Fatal("no file configured")
+	_, h := newTestPlugin(t, "")
+	w := do(h, "POST", "/api/mockserver/mocks/source",
+		"application/x-www-form-urlencoded", "raw=x")
+	if !strings.Contains(w.Body.String(), "File-first is not configured") {
+		t.Fatalf("no file configured: %d %s", w.Code, w.Body)
 	}
-	if err := writeSourceText(missing, []byte("# raw\n")); err != nil {
+	if err := replaceFile(missing, []byte("# raw\n")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readText(t, missing); got != "# raw\n" {

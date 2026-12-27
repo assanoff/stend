@@ -1,6 +1,7 @@
 package mock
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestOperators(t *testing.T) {
 		{"ShouldEqualJSON", ``, ``, false},
 		{"ShouldUnknown", "a", "a", false},
 	} {
-		if got := (Cond{Op: tc.op, Arg: tc.want}).Test(tc.got); got != tc.ok {
+		if got := (Cond{Op: tc.op, Arg: tc.want}).test(tc.got); got != tc.ok {
 			t.Errorf("%s(%q, %q) = %v, want %v", tc.op, tc.got, tc.want, got, tc.ok)
 		}
 	}
@@ -121,7 +122,8 @@ func TestOneOrMany(t *testing.T) {
 	if err := yaml.Unmarshal([]byte("X: [a, {matcher: ShouldStartWith, value: b}]\nY: c\n"), &m); err != nil {
 		t.Fatal(err)
 	}
-	if len(m["X"]) != 2 || m["X"][1].Op != "ShouldStartWith" || m["Y"][0] != Equal("c") {
+	if len(m["X"]) != 2 || m["X"][1].Op != "ShouldStartWith" ||
+		!slices.Equal(m["Y"], []Cond{Equal("c")}) {
 		t.Fatalf("got %+v", m)
 	}
 }
@@ -138,11 +140,11 @@ func TestCondMapTest(t *testing.T) {
 		{map[string][]string{"Y": {"a", "b"}}, false},
 		{nil, false},
 	} {
-		if got := m.Test(tc.values); got != tc.ok {
+		if got := m.test(tc.values); got != tc.ok {
 			t.Errorf("Test(%v) = %v, want %v", tc.values, got, tc.ok)
 		}
 	}
-	if !CondMap(nil).Test(nil) {
+	if !CondMap(nil).test(nil) {
 		t.Fatal("an empty map matches anything")
 	}
 }

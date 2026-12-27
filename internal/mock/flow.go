@@ -1,6 +1,7 @@
 package mock
 
 import (
+	"cmp"
 	"net/url"
 	"slices"
 	"strconv"
@@ -39,14 +40,8 @@ func Flow(s *Session, opts FlowOptions) []FlowStep {
 	upstreams := map[string]string{}
 	steps := []FlowStep{}
 	for _, r := range s.History {
-		caller := flowClient
-		if v := r.Request.Headers.Get(opts.SrcHeader); v != "" {
-			caller = v
-		}
-		target := flowServer
-		if v := r.Request.Headers.Get(opts.DestHeader); v != "" {
-			target = v
-		}
+		caller := cmp.Or(r.Request.Headers.Get(opts.SrcHeader), flowClient)
+		target := cmp.Or(r.Request.Headers.Get(opts.DestHeader), flowServer)
 		call := r.Request.Method + " " + r.Request.Path + queryText(r.Request.QueryParams)
 		status := strconv.Itoa(r.Response.Status)
 		steps = append(steps,

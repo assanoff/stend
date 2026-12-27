@@ -69,13 +69,7 @@ func Capture(r *http.Request) *Incoming {
 		body = obj
 	}
 
-	headers := make(http.Header, len(r.Header)+1)
-	for name, list := range r.Header {
-		headers[name] = []string{}
-		for _, item := range list {
-			headers.Add(name, item)
-		}
-	}
+	headers := r.Header.Clone()
 	headers.Add("Host", r.Host)
 
 	return &Incoming{

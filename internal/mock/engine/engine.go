@@ -5,13 +5,14 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/assanoff/stend/internal/mock"
@@ -34,13 +35,7 @@ const (
 	msgForwardFailed = "Error during request redirection"
 )
 
-// New returns the handler of the mock port. A panic while answering (for
-// example a stub status net/http refuses) yields an empty 500 and no
-// history record.
-func New(store *mock.Store) http.Handler {
-	return guard(&handler{store: store})
-}
-
+// handler answers HTTP requests from the stubs of store.
 type handler struct {
 	store *mock.Store
 }
@@ -90,10 +85,7 @@ func (h *handler) answer(ctx context.Context, w http.ResponseWriter,
 		hit.Delay = d.String()
 		pause(ctx, d)
 	}
-	status := reply.Status
-	if status == 0 {
-		status = http.StatusOK
-	}
+	status := cmp.Or(reply.Status, http.StatusOK)
 	w.WriteHeader(status)
 	body := []byte(reply.Body)
 	if _, err := w.Write(body); err != nil {
@@ -104,7 +96,7 @@ func (h *handler) answer(ctx context.Context, w http.ResponseWriter,
 
 // reply returns the answer of the claimed stub, or the failure when there is no
 // stub or it has no answer; the stub then keeps its quota.
-func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (*mock.Reply,
+func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (mock.Reply,
 	mock.Hit, *failure) {
 	st := claim.Stub
 	if st == nil {
@@ -112,8 +104,8 @@ func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (*mock.Reply,
 		if len(claim.Exceeded) > 0 {
 			msg = msgExceeded
 		}
-		return nil, mock.Hit{}, &failure{status: StatusNoMatch, Message: msg,
-			Nearest: claim.Exceeded, Request: req}
+		return mock.Reply{}, mock.Hit{}, &failure{status: StatusNoMatch,
+			Message: msg, Nearest: claim.Exceeded, Request: req}
 	}
 
 	hit := mock.Hit{MockID: st.Meta.ID, MockType: st.Kind()}
@@ -129,10 +121,10 @@ func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (*mock.Reply,
 	}
 	if err != nil {
 		h.store.Release(claim.SessionID, st.Meta.ID)
-		return nil, hit, &failure{status: status,
+		return mock.Reply{}, hit, &failure{status: status,
 			Message: fmt.Sprintf("%s: %v", msg, err), Request: req}
 	}
-	return reply, hit, nil
+	return *reply, hit, nil
 }
 
 // failure is an engine status and its JSON body.
@@ -202,15 +194,17 @@ func logExchange(r *http.Request, status, size int, start time.Time) {
 	)
 }
 
+func logPanic(v any) {
+	slog.Error("Mock engine panic", "panic", fmt.Sprint(v),
+		"stack", string(debug.Stack()))
+}
+
 // guard turns a panic into an empty 500 answer.
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
-				stack := make([]byte, 4<<10)
-				stack = stack[:runtime.Stack(stack, false)]
-				slog.Error("Mock engine panic", "panic", fmt.Sprint(v),
-					"stack", string(stack))
+				logPanic(v)
 				w.WriteHeader(http.StatusInternalServerError)
 			}
 		}()

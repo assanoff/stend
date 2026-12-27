@@ -195,10 +195,10 @@ func luaDelay(src *lua.LTable, key string, out map[string]float64, outKey string
 	return nil
 }
 
-// fieldCase turns "a_b" into "AB": the key spelling the result table is
-// matched with (uppercase first letter, "_x" becomes "X").
 var underscored = regexp.MustCompile(`_([a-z])`)
 
+// fieldCase turns "a_b" into "AB": the key spelling the result table is
+// matched with (uppercase first letter, "_x" becomes "X").
 func fieldCase(s string) string {
 	if s == "" {
 		return s

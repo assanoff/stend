@@ -30,7 +30,7 @@ import (
 func readStubs(r *http.Request) ([]*mock.Stub, error) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		return nil, fail(http.StatusBadRequest, "failed to read payload")
+		return nil, fail(http.StatusBadRequest, "read the payload: "+err.Error())
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, fail(http.StatusBadRequest, "empty payload")
@@ -82,7 +82,7 @@ func singleStub(ct string, body []byte) (*mock.Stub, error) {
 }
 
 // errNotEditorForm reports that a body is not a mock editor payload.
-var errNotEditorForm = errors.New("not mock form payload")
+var errNotEditorForm = errors.New("not a mock editor form")
 
 // editorStub decodes the mock editor form. htmx (json-enc) posts it as a
 // flat JSON object of strings keyed by dotted, indexed names:
@@ -138,14 +138,10 @@ func (f editorForm) number(name string) int {
 // cond reads "<prefix>.matcher" and "<prefix>.value"; a blank value takes
 // fallback and a blank matcher the default one.
 func (f editorForm) cond(prefix, fallback string) mock.Cond {
-	c := mock.Cond{Op: mock.Op(f.field(prefix + ".matcher")), Arg: f.field(prefix + ".value")}
-	if c.Arg == "" {
-		c.Arg = fallback
+	return mock.Cond{
+		Op:  cmp.Or(mock.Op(f.field(prefix+".matcher")), mock.DefaultOp),
+		Arg: cmp.Or(f.field(prefix+".value"), fallback),
 	}
-	if c.Op == "" {
-		c.Op = mock.DefaultOp
-	}
-	return c
 }
 
 // rows returns the "<prefix>[i].<part>" fields of each table row, in
@@ -173,15 +169,14 @@ func (f editorForm) rows(prefix string, parts ...string) [][]string {
 func (f editorForm) condMap(prefix string) mock.CondMap {
 	m := mock.CondMap{}
 	for _, row := range f.rows(prefix, "name", "matcher", "value") {
-		name, op, value := strings.TrimSpace(row[0]), strings.TrimSpace(row[1]),
-			strings.TrimSpace(row[2])
+		name := strings.TrimSpace(row[0])
 		if name == "" {
 			continue
 		}
-		if op == "" {
-			op = string(mock.DefaultOp)
-		}
-		m[name] = append(m[name], mock.Cond{Op: mock.Op(op), Arg: value})
+		m[name] = append(m[name], mock.Cond{
+			Op:  cmp.Or(mock.Op(strings.TrimSpace(row[1])), mock.DefaultOp),
+			Arg: strings.TrimSpace(row[2]),
+		})
 	}
 	if len(m) == 0 {
 		return nil
@@ -311,12 +306,8 @@ func (f editorForm) stub() (*mock.Stub, error) {
 		if err != nil {
 			return nil, err
 		}
-		status := f.number("response.status")
-		if status == 0 {
-			status = http.StatusOK
-		}
 		st.Reply = &mock.Reply{
-			Status:  status,
+			Status:  cmp.Or(f.number("response.status"), http.StatusOK),
 			Body:    f["response.body"],
 			Delay:   d,
 			Headers: f.headers("response.headers"),
@@ -361,9 +352,7 @@ func shortStub(body []byte, contentType string) (*mock.Stub, error) {
 			return nil, err
 		}
 		for name, list := range values {
-			if len(list) > 0 && slices.Contains(shortFields, name) {
-				s[name] = list[0]
-			}
+			s.set(name, list[0])
 		}
 	default:
 		return nil, errors.New("unsupported payload format")
@@ -398,6 +387,19 @@ func (s short) set(key, value string) {
 	}
 }
 
+// number reads an integer field; a blank one gives fallback.
+func (s short) number(name string, fallback int) (int, error) {
+	text := strings.TrimSpace(s[name])
+	if text == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: %w", name, err)
+	}
+	return n, nil
+}
+
 func (s short) stub() (*mock.Stub, error) {
 	if !slices.ContainsFunc(shortFields, func(k string) bool {
 		return strings.TrimSpace(s[k]) != ""
@@ -408,28 +410,18 @@ func (s short) stub() (*mock.Stub, error) {
 	if path == "" {
 		return nil, errors.New("request.path is required")
 	}
-	method := strings.ToUpper(strings.TrimSpace(s["request.method"]))
-	if method == "" {
-		method = http.MethodGet
+	method := cmp.Or(strings.ToUpper(strings.TrimSpace(s["request.method"])),
+		http.MethodGet)
+	status, err := s.number("response.status", http.StatusOK)
+	if err != nil {
+		return nil, err
 	}
-	status := http.StatusOK
-	if v := strings.TrimSpace(s["response.status"]); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid response.status: %w", err)
-		}
-		status = n
+	times, err := s.number("context.times", 0)
+	if err != nil {
+		return nil, err
 	}
-	times := 0
-	if v := strings.TrimSpace(s["context.times"]); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid context.times: %w", err)
-		}
-		if n < 0 {
-			return nil, errors.New("context.times must be >= 0")
-		}
-		times = n
+	if times < 0 {
+		return nil, errors.New("context.times must be >= 0")
 	}
 	return &mock.Stub{
 		Expect: mock.Expect{Method: mock.Equal(method), Path: mock.Equal(path)},

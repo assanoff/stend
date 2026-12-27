@@ -1,3 +1,6 @@
+// Package mock holds the mocks of a stand: sessions with their stubs and the
+// history of the requests, the conditions a stub puts on a request, and the
+// file format of both.
 package mock
 
 import (
@@ -106,16 +109,9 @@ func (s *Store) open(name string) *Session {
 		name = "Session #" + strconv.Itoa(len(s.sessions)+1)
 	}
 	now := time.Now()
-	kept := []*Stub{}
+	sess := &Session{ID: newID(), Name: name, Date: now}
 	if n := len(s.sessions); n > 0 {
-		kept = lockedCopies(s.sessions[n-1].Mocks, now)
-	}
-	sess := &Session{
-		ID:      newID(),
-		Name:    name,
-		Date:    now,
-		History: make([]*Record, 0, max(s.retention, 0)),
-		Mocks:   kept,
+		sess.Mocks = lockedCopies(s.sessions[n-1].Mocks, now)
 	}
 	s.sessions = append(s.sessions, sess)
 	s.sink.Session(s.summaries(), sess.clone())
@@ -125,7 +121,7 @@ func (s *Store) open(name string) *Session {
 // lockedCopies returns fresh copies of the locked stubs: same definition
 // and ID, no hits.
 func lockedCopies(stubs []*Stub, now time.Time) []*Stub {
-	kept := []*Stub{}
+	var kept []*Stub
 	for _, st := range stubs {
 		if st.Meta == nil || !st.Meta.Locked {
 			continue
@@ -139,11 +135,8 @@ func lockedCopies(stubs []*Stub, now time.Time) []*Stub {
 
 // find returns the session with the given ID. The caller holds the lock.
 func (s *Store) find(id string) (*Session, error) {
-	if id == "" {
-		return nil, ErrNoSession
-	}
 	for _, sess := range s.sessions {
-		if sess.ID == id {
+		if id != "" && sess.ID == id {
 			return sess, nil
 		}
 	}
@@ -158,20 +151,17 @@ func (s *Store) summaries() []Summary {
 	return out
 }
 
-func (s *Store) saveStubs(sess *Session) {
-	snap := make([]*Stub, len(sess.Mocks))
-	for i, st := range sess.Mocks {
-		snap[i] = st.copyState()
+// clones returns copies of all sessions. The caller holds the lock.
+func (s *Store) clones() []*Session {
+	out := make([]*Session, len(s.sessions))
+	for i, sess := range s.sessions {
+		out[i] = sess.clone()
 	}
-	s.sink.Stubs(sess.ID, snap)
+	return out
 }
 
-func (s *Store) saveAll() {
-	snap := make([]*Session, len(s.sessions))
-	for i, sess := range s.sessions {
-		snap[i] = sess.clone()
-	}
-	s.sink.All(snap)
+func (s *Store) saveStubs(sess *Session) {
+	s.sink.Stubs(sess.ID, copyStubs(sess.Mocks))
 }
 
 // Current returns a copy of the current session.
@@ -203,11 +193,7 @@ func (s *Store) Session(id string) (*Session, error) {
 func (s *Store) Sessions() []*Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]*Session, 0, len(s.sessions))
-	for _, sess := range s.sessions {
-		out = append(out, sess.clone())
-	}
-	return out
+	return s.clones()
 }
 
 // Summaries returns the identity of every session, oldest first.
@@ -257,7 +243,7 @@ func (s *Store) Replace(sessionID string, stubs []*Stub) error {
 	if err != nil {
 		return err
 	}
-	next := []*Stub{}
+	var next []*Stub
 	now := time.Now()
 	for _, st := range stubs {
 		if st == nil || st.Prepare() != nil {
@@ -277,9 +263,9 @@ func (s *Store) Stubs(sessionID string) ([]*Stub, error) {
 	defer s.mu.Unlock()
 	sess, err := s.find(sessionID)
 	if err != nil {
-		return []*Stub{}, err
+		return nil, err
 	}
-	return sess.clone().Mocks, nil
+	return copyStubs(sess.Mocks), nil
 }
 
 // Stub returns a copy of one stub of a session.
@@ -290,12 +276,11 @@ func (s *Store) Stub(sessionID, id string) (*Stub, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, st := range sess.Mocks {
-		if st.id() == id {
-			return st.copyState(), nil
-		}
+	i := indexOf(sess.Mocks, id)
+	if i < 0 {
+		return nil, ErrNoStub
 	}
-	return nil, ErrNoStub
+	return sess.Mocks[i].copyState(), nil
 }
 
 // SetLocked locks or unlocks the stubs of the current session with the
@@ -398,18 +383,12 @@ func (s *Store) Append(sessionID string, r *Record) error {
 	if err != nil {
 		return err
 	}
-	sess.History = pushCapped(sess.History, r, s.retention)
+	if s.retention > 0 && len(sess.History) >= s.retention {
+		sess.History = sess.History[1:]
+	}
+	sess.History = append(sess.History, r)
 	s.sink.History(sess.ID, slices.Clone(sess.History))
 	return nil
-}
-
-// pushCapped appends v; with a positive limit a full list first drops its
-// oldest item.
-func pushCapped[T any](list []T, v T, limit int) []T {
-	if limit > 0 && len(list) >= limit {
-		list = list[1:]
-	}
-	return append(list, v)
 }
 
 // History returns the history of a session, oldest first.
@@ -418,7 +397,7 @@ func (s *Store) History(sessionID string) ([]*Record, error) {
 	defer s.mu.Unlock()
 	sess, err := s.find(sessionID)
 	if err != nil {
-		return []*Record{}, err
+		return nil, err
 	}
 	return sess.clone().History, nil
 }
@@ -448,7 +427,7 @@ func (s *Store) Import(sessions []*Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessions = dropNullEntries(sessions)
-	s.saveAll()
+	s.sink.All(s.clones())
 }
 
 // Reset drops every session and its history. Unless force is set, a new
@@ -461,7 +440,7 @@ func (s *Store) Reset(force bool) {
 	if len(kept) > 0 && !force {
 		s.current().Mocks = kept
 	}
-	s.saveAll()
+	s.sink.All(s.clones())
 }
 
 // Claim is the outcome of matching a request against the current session.
@@ -485,7 +464,7 @@ func (s *Store) Claim(req *Incoming) Claim {
 	out := Claim{SessionID: sess.ID}
 	var exceeded []*Stub
 	for _, st := range sess.Mocks {
-		if !st.Expect.Matches(req) {
+		if !st.Expect.matches(req) {
 			continue
 		}
 		if st.exhausted() {

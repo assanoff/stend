@@ -153,13 +153,13 @@ func orAnything(c Cond) Cond {
 	return c
 }
 
-// Matches reports whether a captured request meets every condition.
-func (e *Expect) Matches(req *Incoming) bool {
-	return e.Method.Test(req.Method) &&
-		e.Path.Test(req.Path) &&
-		e.Headers.Test(req.Headers) &&
-		e.Query.Test(req.QueryParams) &&
-		(e.Body == nil || e.Body.Test(req.Headers, req.BodyString))
+// matches reports whether a captured request meets every condition.
+func (e *Expect) matches(req *Incoming) bool {
+	return e.Method.test(req.Method) &&
+		e.Path.test(req.Path) &&
+		e.Headers.test(req.Headers) &&
+		e.Query.test(req.QueryParams) &&
+		(e.Body == nil || e.Body.test(req.Headers, req.BodyString))
 }
 
 // exhausted reports whether the stub already answered its quota.
@@ -199,6 +199,15 @@ func (s *Stub) copyState() *Stub {
 	return &c
 }
 
+// copyStubs returns a copy (copyState) of each of stubs.
+func copyStubs(stubs []*Stub) []*Stub {
+	out := make([]*Stub, len(stubs))
+	for i, st := range stubs {
+		out[i] = st.copyState()
+	}
+	return out
+}
+
 // Delay is a fixed pause (Min == Max) or a random one in [Min, Max).
 type Delay struct {
 	Min time.Duration `yaml:"min,omitempty"`
@@ -222,10 +231,7 @@ func (d Delay) Pick() time.Duration {
 }
 
 // delayRange is the YAML object form of a Delay (durations as text).
-type delayRange struct {
-	Min time.Duration `yaml:"min"`
-	Max time.Duration `yaml:"max"`
-}
+type delayRange Delay
 
 // nanos is the JSON object form of a Delay, in nanoseconds.
 type nanos struct {
