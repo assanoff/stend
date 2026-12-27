@@ -37,6 +37,9 @@ const (
 	defaultPoll = 500 * time.Millisecond
 	// probeTimeout bounds one request of a health check.
 	probeTimeout = 3 * time.Second
+	// maxProbeBody bounds what is read of the answer to a health check: an
+	// answer read to its end leaves the connection to the next request.
+	maxProbeBody = 64 << 10
 	// logTail is how many lines of its log the error of a service that did
 	// not get ready shows.
 	logTail = 20
@@ -66,6 +69,15 @@ var _ environ.Driver = (*Driver)(nil)
 // Driver is the environ.Driver of docker compose. Each stand is a compose
 // project of its own (env.ID()); the files stend writes for it are in its
 // state directory. The zero value runs docker on this machine.
+//
+// Provision, Destroy, Restart and Services refuse a stand of another
+// directory, or one stend did not start, with a *ForeignError, which matches
+// environ.ErrForeign.
+//
+// Once its fields are set, several goroutines may use a Driver at the same
+// time, as long as no two of them change the same stand; Progress then gets
+// their writes at the same time too. A Driver must not be copied after its
+// first use.
 type Driver struct {
 	// Runner runs docker; nil is Exec.
 	Runner Runner
@@ -107,9 +119,8 @@ const ownCopy = "start a copy here with --name, as stend up --name b or " +
 
 func (e *ForeignError) Error() string {
 	if e.Unmanaged {
-		return fmt.Sprintf("the compose project %s has containers that "+
-			"stend did not start (no label %s): stend leaves them alone; "+
-			"remove them, or %s", e.ID, environ.ManagedLabel, ownCopy)
+		return fmt.Sprintf("the compose project %s has containers that stend did not start (no label %s): stend leaves them alone; remove them, or %s",
+			e.ID, environ.ManagedLabel, ownCopy)
 	}
 	if e.Gone {
 		return fmt.Sprintf("the stand %s was started in %s, which is gone: "+
@@ -172,7 +183,8 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 	if err := removeEnvFiles(env); err != nil {
 		return err
 	}
-	if c, err = d.command(env); err != nil {
+	c, err = d.command(env) // from here on with the generated files
+	if err != nil {
 		return err
 	}
 	if err := c.Run(ctx, d.progress(), "build"); err != nil {
@@ -197,11 +209,13 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 // report, with blocks of sources that changed since. A binary writes its
 // meta-data file, covmeta.<hash>, when it starts, and its counters when it
 // stops; the counters of the binary that runs stay.
-func (d *Driver) freshCounters(ctx context.Context, c *Command,
-	env *environ.Env) error {
+func (d *Driver) freshCounters(ctx context.Context, c *Command, env *environ.Env) error {
 	meta, err := filepath.Glob(filepath.Join(env.CoverDir(), "covmeta.*"))
-	if err != nil || len(meta) < 2 {
+	if err != nil {
 		return err
+	}
+	if len(meta) < 2 {
+		return nil
 	}
 	app := env.Manifest.App.Service
 	if err := c.Run(ctx, d.progress(), "stop", app); err != nil {
@@ -305,6 +319,9 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 			"stand %s", err, c.Project))
 	}
 	err = c.Run(ctx, d.progress(), args...)
+	if err == nil {
+		return nil
+	}
 	if _, ok := errors.AsType[*Error](err); !ok || len(c.Files) == 0 {
 		return err
 	}
@@ -331,6 +348,7 @@ func (d *Driver) downByName(ctx context.Context, c *Command, args []string,
 // environment file next to the override file, and waits until it is ready.
 // Nil or empty vars remove the file: the service gets the environment of
 // the compose files again. The services it depends on are left as they are.
+// It refuses a stand of another directory.
 func (d *Driver) Restart(ctx context.Context, env *environ.Env,
 	service string, vars map[string]string) error {
 	if err := checkService(service); err != nil {
@@ -346,7 +364,8 @@ func (d *Driver) Restart(ctx context.Context, env *environ.Env,
 	if err := writeEnvFile(env, service, vars); err != nil {
 		return err
 	}
-	if c, err = d.command(env); err != nil {
+	c, err = d.command(env) // now with the environment file
+	if err != nil {
 		return err
 	}
 	err = c.Run(ctx, d.progress(), "up", "-d", "--no-deps", "--force-recreate",
@@ -487,7 +506,7 @@ func (d *Driver) Logs(ctx context.Context, env *environ.Env, service string,
 	}
 	err = c.Run(ctx, environ.Stdio{Stdout: w}, args...)
 	if err != nil && opts.Follow && ctx.Err() != nil {
-		return nil
+		return nil // the end of ctx is how a followed log ends
 	}
 	return err
 }
@@ -781,11 +800,11 @@ func (d *Driver) wait(ctx context.Context, c *Command, env *environ.Env,
 		}
 		var left []waiting
 		for _, s := range services {
-			reason, err := d.ready(ctx, c, env, s, containers)
+			ok, reason, err := d.ready(ctx, c, env, s, containers)
 			if err != nil {
 				return err
 			}
-			if reason != "" {
+			if !ok {
 				left = append(left, waiting{s, reason})
 			}
 		}
@@ -808,14 +827,15 @@ func (d *Driver) wait(ctx context.Context, c *Command, env *environ.Env,
 	}
 }
 
-// ready returns why service is not ready yet, or "" when it is: its
-// containers run and pass their health check of the compose files, and the
-// health check of the manifest answers 2xx at the port that the ps of all
-// shows published: app.health of the application, the API of the sidecar.
-// The error is for a service that will not get ready: it exited, or the
-// health check of the manifest has no port to go to.
+// ready tells whether service is ready, and the reason when it is not yet.
+// The containers of a ready service run and pass their health check of the
+// compose files, and the health check of the manifest answers 2xx at the
+// port that the ps of all shows published: app.health of the application,
+// the API of the sidecar. The error is for a service that will not get
+// ready: it exited, or the health check of the manifest has no port to go
+// to.
 func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
-	service string, all []container) (string, error) {
+	service string, all []container) (ok bool, reason string, err error) {
 	var last *container
 	for _, ct := range all {
 		if ct.Service != service {
@@ -824,16 +844,16 @@ func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
 		last = &ct
 		switch {
 		case ct.State == "exited" || ct.State == "dead":
-			return "", failed(ctx, c, service,
+			return false, "", failed(ctx, c, service,
 				fmt.Sprintf("exited with code %d", ct.ExitCode))
 		case ct.State != "running":
-			return "the container is " + ct.State, nil
+			return false, "the container is " + ct.State, nil
 		case ct.Health != "" && ct.Health != "healthy":
-			return "its health check is " + ct.Health, nil
+			return false, "its health check is " + ct.Health, nil
 		}
 	}
 	if last == nil {
-		return "no container", nil
+		return false, "no container", nil
 	}
 
 	m := env.Manifest
@@ -846,35 +866,40 @@ func (d *Driver) ready(ctx context.Context, c *Command, env *environ.Env,
 		key, port, path = "stend.port", m.Stend.Port, sidecarHealth
 	}
 	if path == "" {
-		return "", nil
+		return true, "", nil
 	}
 	a, ok := last.service().Addr(port)
 	if !ok {
-		return "", fmt.Errorf("%s: port %d of %s is not published on this "+
+		return false, "", fmt.Errorf("%s: port %d of %s is not published on this "+
 			"machine; stend checks it from this machine: publish the port "+
 			"in the compose files", key, port, service)
 	}
-	return d.get(ctx, "http://"+a+"/"+strings.TrimPrefix(path, "/")), nil
+	err = d.probe(ctx, "http://"+a+"/"+strings.TrimPrefix(path, "/"))
+	if err != nil {
+		return false, err.Error(), nil
+	}
+	return true, "", nil
 }
 
-// get returns why a GET of url does not answer 2xx, or "" when it does.
-func (d *Driver) get(ctx context.Context, url string) string {
+// probe checks that a GET of url answers 2xx.
+func (d *Driver) probe(ctx context.Context, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err.Error()
+		return err
 	}
 	resp, err := cmp.Or(d.Client, http.DefaultClient).Do(req)
 	if err != nil {
-		return err.Error()
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	// Only the status counts: an answer cut short is an answer too.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxProbeBody))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "GET " + url + ": " + resp.Status
+		return fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
-	return ""
+	return nil
 }
 
 // failed returns the error of a service that did not get ready, with the

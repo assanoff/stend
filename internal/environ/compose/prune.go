@@ -108,9 +108,8 @@ func (p *Pruner) Remove(ctx context.Context, id string) error {
 	case s.Containers == 0:
 		return nil
 	case s.Unmanaged > 0:
-		return fmt.Errorf("the stand %s has %d of %d containers without "+
-			"the label %s: left alone", id, s.Unmanaged, s.Containers,
-			environ.ManagedLabel)
+		return fmt.Errorf("the stand %s has %d of %d containers without the label %s: left alone",
+			id, s.Unmanaged, s.Containers, environ.ManagedLabel)
 	case !s.Gone:
 		return fmt.Errorf("the stand %s was started in %q, which is not "+
 			"gone: left alone", id, s.Dirs)

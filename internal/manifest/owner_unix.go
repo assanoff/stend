@@ -26,7 +26,9 @@ var ownerUID = func(_ string, fi fs.FileInfo) (uint32, bool) {
 // file another user put in a directory above the project, as in /tmp,
 // would otherwise turn the directories below into a project, or set the
 // image and the build commands of their stands. stend run as root reads
-// them all.
+// them all. A file whose info holds no uid has no owner to refuse and is
+// read, as every file is where there are no owners (see owner_other.go);
+// the info of os.Lstat always holds one here.
 func trusted(path string, fi fs.FileInfo) bool {
 	uid, ok := ownerUID(path, fi)
 	if !ok {

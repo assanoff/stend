@@ -164,14 +164,12 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 		}
 	case m.Source.Git != "":
 		return "", m.Problem("source.git",
-			"%s has no directory on this machine: set sources_dir or "+
-				"sources.%s in %s, or source in %s, %s", m.Source.Git,
-			m.Project, cfg.name(), m.Paths.Rel(m.Paths.Local()),
-			sourceFlagHint)
+			"%s has no directory on this machine: set sources_dir or sources.%s in %s, or source in %s, %s",
+			m.Source.Git, m.Project, cfg.name(), m.Paths.Rel(m.Paths.Local()), sourceFlagHint)
 	default:
-		return "", m.Problem("source", "not set: set sources.%s in %s, "+
-			"or source in %s, %s", m.Project, cfg.name(),
-			m.Paths.Rel(m.Paths.Local()), sourceFlagHint)
+		return "", m.Problem("source",
+			"not set: set sources.%s in %s, or source in %s, %s",
+			m.Project, cfg.name(), m.Paths.Rel(m.Paths.Local()), sourceFlagHint)
 	}
 	if err == nil {
 		err = checkDir(dir)
@@ -205,7 +203,7 @@ var scpURL = regexp.MustCompile(`^(?:[^@/]+@)?[^:/]+:(.+)$`)
 func repoName(u string) (string, error) {
 	var p string
 	if strings.Contains(u, "://") {
-		if pu, err := url.Parse(u); err == nil {
+		if pu, err := url.Parse(u); err == nil { // else p stays empty: an error below
 			p = pu.Path
 		}
 	} else if sm := scpURL.FindStringSubmatch(u); sm != nil {

@@ -203,8 +203,8 @@ func RequiresSource(m *manifest.Manifest) bool {
 			return false
 		}
 		for line := range strings.Lines(string(data)) {
-			if !strings.HasPrefix(strings.TrimSpace(line), "#") &&
-				requiredSource.MatchString(line) {
+			comment := strings.HasPrefix(strings.TrimSpace(line), "#")
+			if !comment && requiredSource.MatchString(line) {
 				return true
 			}
 		}
@@ -346,8 +346,7 @@ func (c *Command) Output(ctx context.Context, args ...string) ([]byte, error) {
 
 // docker runs docker with args, not a compose command of the stand, and
 // returns its stdout; name is the command as errors show it.
-func (c *Command) docker(ctx context.Context, name string,
-	args ...string) (string, error) {
+func (c *Command) docker(ctx context.Context, name string, args ...string) (string, error) {
 	var out bytes.Buffer
 	err := c.run(ctx, name, args, environ.Stdio{Stdout: &out})
 	return out.String(), err
@@ -356,8 +355,7 @@ func (c *Command) docker(ctx context.Context, name string,
 // dockerPS returns the lines docker ps writes in format, one for every
 // container, running or not, that has label, name=value. Empty lines are
 // left out.
-func (c *Command) dockerPS(ctx context.Context, label,
-	format string) ([]string, error) {
+func (c *Command) dockerPS(ctx context.Context, label, format string) ([]string, error) {
 	out, err := c.docker(ctx, "docker ps", "ps", "--all",
 		"--filter", "label="+label, "--format", format)
 	if err != nil {
@@ -378,8 +376,7 @@ func labelField(label string) string {
 }
 
 // run runs docker with args; name is the command as errors show it.
-func (c *Command) run(ctx context.Context, name string, args []string,
-	s environ.Stdio) error {
+func (c *Command) run(ctx context.Context, name string, args []string, s environ.Stdio) error {
 	cmd := Cmd{
 		Name: "docker", Args: args, Env: c.env(),
 		Stdin: s.Stdin, Stdout: s.Stdout, Stderr: s.Stderr,
@@ -407,7 +404,8 @@ func (c *Command) run(ctx context.Context, name string, args []string,
 
 // CheckVersion checks that docker and its compose plugin are installed and
 // that compose is minVersion or later, and returns the version of compose.
-// Each problem is one line that says what stend needs.
+// Each problem is one line that says what stend needs; it is ErrNoDocker
+// when the docker command is not installed.
 func (c *Command) CheckVersion(ctx context.Context) (string, error) {
 	out, err := c.docker(ctx, "docker compose version", "compose", "version",
 		"--short")
@@ -415,8 +413,8 @@ func (c *Command) CheckVersion(ctx context.Context) (string, error) {
 		return "", ErrNoDocker
 	}
 	if e, ok := errors.AsType[*Error](err); ok {
-		return "", fmt.Errorf("docker compose is not available (%s): stend "+
-			"needs compose %s or later", firstLine(e.Stderr, e.Error()), minVersion)
+		return "", fmt.Errorf("docker compose is not available (%s): stend needs compose %s or later",
+			firstLine(e.Stderr, e.Error()), minVersion)
 	}
 	if err != nil {
 		return "", err
@@ -450,8 +448,7 @@ func (c *Command) ServerVersion(ctx context.Context) (string, error) {
 
 // server returns field of the server part of `docker version`; what names
 // it in errors.
-func (c *Command) server(ctx context.Context, field,
-	what string) (string, error) {
+func (c *Command) server(ctx context.Context, field, what string) (string, error) {
 	out, err := c.docker(ctx, "docker version", "version", "--format",
 		"{{.Server."+field+"}}")
 	if err != nil {

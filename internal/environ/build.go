@@ -97,8 +97,7 @@ func checkSource(dir string) error {
 
 // buildEnv returns the environment of the build commands of env, as Build
 // describes it.
-func (b *Builder) buildEnv(ctx context.Context, env *Env) ([]string,
-	error) {
+func (b *Builder) buildEnv(ctx context.Context, env *Env) ([]string, error) {
 	m := env.Manifest
 	vars := map[string]string{}
 	if env.Vars != nil {
@@ -119,9 +118,9 @@ func (b *Builder) buildEnv(ctx context.Context, env *Env) ([]string,
 	if vars["GOARCH"] == "" && b.Arch != nil {
 		arch, err := b.Arch(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("build.run: GOARCH: cannot learn the "+
-				"architecture of the Docker server (set GOARCH in build.env "+
-				"to go without it): %w", err)
+			return nil, fmt.Errorf(
+				"build.run: GOARCH: cannot learn the architecture of the Docker server (set GOARCH in build.env to go without it): %w",
+				err)
 		}
 		vars["GOARCH"] = arch
 	}
@@ -157,8 +156,7 @@ func isListSeparator(r rune) bool {
 
 // run runs one command of build.run by sh in dir with the environment
 // vars, NAME=value.
-func (b *Builder) run(ctx context.Context, dir string, vars []string,
-	line string) error {
+func (b *Builder) run(ctx context.Context, dir string, vars []string, line string) error {
 	cmd := exec.CommandContext(ctx, "sh", "-e", "-c", line)
 	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, vars, waitDelay
 	var stderr bytes.Buffer

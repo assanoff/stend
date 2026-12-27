@@ -125,7 +125,7 @@ func Names(m *manifest.Manifest) ([]string, error) {
 	var names []string
 	for _, e := range entries {
 		switch name := e.Name(); {
-		case !e.IsDir():
+		case !e.IsDir(): // a file is no stand
 		case name == DefaultName:
 			names = slices.Insert(names, 0, "")
 		case CheckName(name) == nil:
@@ -177,8 +177,8 @@ type started struct {
 // directory: stend up starts the stand with them, which may come from its
 // flags, and the commands after it read them back with LoadStarted.
 func (e *Env) SaveStarted() error {
-	data, err := json.Marshal(started{Source: e.Source,
-		FixedPorts: e.FixedPorts, Cover: e.Cover})
+	st := started{Source: e.Source, FixedPorts: e.FixedPorts, Cover: e.Cover}
+	data, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}

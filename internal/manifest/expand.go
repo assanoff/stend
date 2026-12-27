@@ -115,8 +115,8 @@ func (m *Manifest) checkReport() error {
 		{m.Paths.Envs(), "the state of the stands"},
 	} {
 		if holds(report, p.dir) {
-			return m.Problem("report", "%q holds %s: every report replaces "+
-				"what it finds there; name a directory of its own, such as %s",
+			return m.Problem("report",
+				"%q holds %s: every report replaces what it finds there; name a directory of its own, such as %s",
 				m.Report, p.what, DefaultReport)
 		}
 	}
@@ -313,9 +313,9 @@ func (e *Env) parse(src string) error {
 		if s == "" || s[0] == '#' {
 			continue
 		}
-		if rest, ok := strings.CutPrefix(s, "export"); ok &&
-			(strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t")) {
-			s = strings.TrimLeft(rest, " \t")
+		rest, exported := strings.CutPrefix(s, "export")
+		if trimmed := strings.TrimLeft(rest, " \t"); exported && trimmed != rest {
+			s = trimmed
 		}
 		key, val, ok := strings.Cut(s, "=")
 		key = strings.TrimSpace(key)

@@ -85,10 +85,12 @@ var modules = []module{
 	{
 		key:  "stend.rabbitmq",
 		file: "rabbitmq.env",
-		keys: []string{"EVENTSOURCE_HOST", "EVENTSOURCE_PORT",
-			"EVENTSOURCE_USER", "EVENTSOURCE_PASSWORD"},
-		defaults: map[string]string{"EVENTSOURCE_PORT": "5672",
-			"EVENTSOURCE_USER": "guest", "EVENTSOURCE_PASSWORD": "guest"},
+		keys: []string{"EVENTSOURCE_HOST", "EVENTSOURCE_PORT", "EVENTSOURCE_USER", "EVENTSOURCE_PASSWORD"},
+		defaults: map[string]string{
+			"EVENTSOURCE_PORT":     "5672",
+			"EVENTSOURCE_USER":     "guest",
+			"EVENTSOURCE_PASSWORD": "guest",
+		},
 		values: func(s *manifest.Stend) map[string]string {
 			return s.Rabbitmq
 		},
@@ -96,8 +98,7 @@ var modules = []module{
 	{
 		key:  "stend.centrifugo",
 		file: "centrifugo.env",
-		keys: []string{"CENTRIFUGO_WS_URL", "CENTRIFUGO_TOKEN_SECRET",
-			"CENTRIFUGO_SUBSCRIPTION_SECRET"},
+		keys: []string{"CENTRIFUGO_WS_URL", "CENTRIFUGO_TOKEN_SECRET", "CENTRIFUGO_SUBSCRIPTION_SECRET"},
 		values: func(s *manifest.Stend) map[string]string {
 			return s.Centrifugo
 		},
@@ -137,9 +138,9 @@ func SidecarImage(m *manifest.Manifest, version string) (string, error) {
 	}
 	image, ok := ReleaseImage(version)
 	if !ok {
-		return "", m.Problem("stend.image", "required: this stend is %s, "+
-			"not a release, and has no image of its own; set it to an "+
-			"image of stend", version)
+		return "", m.Problem("stend.image",
+			"required: this stend is %s, not a release, and has no image of its own; set it to an image of stend",
+			version)
 	}
 	return image, nil
 }
@@ -225,50 +226,49 @@ func writePrivate(path string, data []byte) error {
 //   - gets vars as HURL_VAR_*, for the runs started in the UI;
 //   - waits for what the application waits for, and the application waits
 //     until the sidecar is healthy.
-func sidecar(env *environ.Env, cfg *Config, image string,
-	files map[string][]byte) ([]byte, error) {
+func sidecar(env *environ.Env, cfg *Config, image string, files map[string][]byte) ([]byte, error) {
 	m := env.Manifest
 	app := cfg.Services[m.App.Service]
 	port := strconv.Itoa(m.Stend.Port)
 
-	s := mapping()
-	add(s, "image", literal(image))
-	addFilled(s, "depends_on", dependencies(app))
-	add(s, "environment", sidecarVars(env))
+	sidecarService := mapping()
+	add(sidecarService, "image", literal(image))
+	addFilled(sidecarService, "depends_on", dependencies(app))
+	add(sidecarService, "environment", sidecarVars(env))
 	published := "127.0.0.1::" + port
 	if env.FixedPorts {
 		published = "127.0.0.1:" + port + ":" + port
 	}
-	add(s, "ports", seq(str(published)))
-	addFilled(s, "networks", sidecarNetworks(m, app, cfg.Networks))
-	add(s, "volumes", sidecarMounts(env, files))
+	add(sidecarService, "ports", seq(str(published)))
+	addFilled(sidecarService, "networks", sidecarNetworks(m, app, cfg.Networks))
+	add(sidecarService, "volumes", sidecarMounts(env, files))
 	health := mapping()
 	add(health, "test", seq(str("CMD"), str("wget"), str("-q"), str("-O"),
 		str("/dev/null"), str("http://localhost:"+port+sidecarHealth)))
 	add(health, "interval", str(healthInterval))
 	add(health, "timeout", str(healthTimeout))
 	add(health, "retries", integer(healthRetries))
-	add(s, "healthcheck", health)
+	add(sidecarService, "healthcheck", health)
 	labels := managed()
 	if len(files) > 0 {
 		add(labels, modulesLabel, str(hashFiles(files)))
 	}
-	add(s, "labels", labels)
+	add(sidecarService, "labels", labels)
 
 	healthy := mapping()
 	add(healthy, "condition", str("service_healthy"))
 	waits := mapping()
 	add(waits, m.Stend.Service, healthy)
-	a := mapping()
-	add(a, "depends_on", waits)
+	appChanges := mapping()
+	add(appChanges, "depends_on", waits)
 
 	services := mapping()
 	if m.App.Service < m.Stend.Service {
-		add(services, m.App.Service, a)
-		add(services, m.Stend.Service, s)
+		add(services, m.App.Service, appChanges)
+		add(services, m.Stend.Service, sidecarService)
 	} else {
-		add(services, m.Stend.Service, s)
-		add(services, m.App.Service, a)
+		add(services, m.Stend.Service, sidecarService)
+		add(services, m.App.Service, appChanges)
 	}
 	doc := mapping()
 	add(doc, "services", services)
@@ -364,10 +364,8 @@ func sidecarProblems(m *manifest.Manifest, cfg *Config) error {
 		if app.NetworkMode != "" {
 			has = "network_mode " + app.NetworkMode
 		}
-		errs = append(errs, m.Problem("app.service", "%s has %s in the "+
-			"compose files, and a generated sidecar joins the networks of "+
-			"the application that are not external: give it a network of "+
-			"the stand, or describe the sidecar in the compose files",
+		errs = append(errs, m.Problem("app.service",
+			"%s has %s in the compose files, and a generated sidecar joins the networks of the application that are not external: give it a network of the stand, or describe the sidecar in the compose files",
 			m.App.Service, has))
 	}
 	return errors.Join(errs...)
@@ -451,8 +449,8 @@ func envFile(m *manifest.Manifest, md module,
 		}
 		ev, ok := envValue(v)
 		if !ok {
-			errs = append(errs, m.Problem(md.key+"."+k, "a value that "+
-				"ends in \" or \\ cannot hold a space in %s", md.file))
+			errs = append(errs, m.Problem(md.key+"."+k,
+				`a value that ends in " or \ cannot hold a space in %s`, md.file))
 			continue
 		}
 		fmt.Fprintf(&b, "%s=%s\n", k, ev)

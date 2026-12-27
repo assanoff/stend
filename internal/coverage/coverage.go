@@ -121,7 +121,9 @@ func Build(o Options) (Summary, error) {
 		"-i="+strings.Join(dataDirs, ","), "-o="+profile); err != nil {
 		return Summary{}, fmt.Errorf("go tool covdata textfmt: %w", err)
 	}
-	// The standard report alongside: without it there's nothing to cross-check if our renderer lies.
+	// The standard report alongside: without it there's nothing to cross-check
+	// if our renderer lies. The report does without it when go cannot write
+	// it, as for a package the sources no longer have; go says why on stderr.
 	_, _ = runGo(o.SrcDir, "tool", "cover", "-html="+profile, "-o="+filepath.Join(o.OutDir, "coverage-go.html"))
 
 	files, err := parseProfile(profile)
@@ -146,7 +148,7 @@ func Build(o Options) (Summary, error) {
 		}
 		rel, err := filepath.Rel(o.SrcDir, filepath.Join(dir, filepath.Base(f.relPath)))
 		if err != nil {
-			continue
+			return Summary{}, err
 		}
 		f.relPath = filepath.ToSlash(rel)
 		f.outName = strings.ReplaceAll(f.relPath, "/", "__") + ".html"
@@ -156,8 +158,11 @@ func Build(o Options) (Summary, error) {
 		return strings.Compare(a.relPath, b.relPath)
 	})
 
-	sum := Summary{Files: len(list), IndexPath: filepath.Join(o.OutDir, "index.html"),
-		LeftOut: slices.Sorted(maps.Keys(leftOut))}
+	sum := Summary{
+		Files:     len(list),
+		IndexPath: filepath.Join(o.OutDir, "index.html"),
+		LeftOut:   slices.Sorted(maps.Keys(leftOut)),
+	}
 	for _, f := range list {
 		sum.Statements += f.stmts
 		sum.Covered += f.covered
@@ -189,9 +194,9 @@ func hasCounters(dir string) error {
 		}
 	}
 	if meta == 0 || counters == 0 {
-		return fmt.Errorf("coverage: no data in %s (meta=%d, counters=%d).\n"+
-			"Counters are written on graceful process exit: the container must be stopped\n"+
-			"with SIGTERM (e.g. docker stop), and the binary built with -cover", dir, meta, counters)
+		return fmt.Errorf(`coverage: no data in %s (meta=%d, counters=%d).
+Counters are written on graceful process exit: the container must be stopped
+with SIGTERM (e.g. docker stop), and the binary built with -cover`, dir, meta, counters)
 	}
 	return nil
 }
@@ -289,9 +294,14 @@ func listPackages(srcDir string) (*packages, error) {
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for {
 		var p struct {
-			ImportPath, Dir string
-			Module          *struct{ Path string }
-			Error           *struct{ Err string }
+			ImportPath string `json:"ImportPath"`
+			Dir        string `json:"Dir"`
+			Module     *struct {
+				Path string `json:"Path"`
+			} `json:"Module"`
+			Error *struct {
+				Err string `json:"Err"`
+			} `json:"Error"`
 		}
 		err := dec.Decode(&p)
 		if errors.Is(err, io.EOF) {

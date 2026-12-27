@@ -80,8 +80,9 @@ func (p Paths) Rel(file string) string {
 // that holds .stend/stend.yaml. It looks for the file, not for .stend/,
 // because ~/.stend/ is not a project. The workspace file is the nearest
 // .stend/workspace.yaml at the project or above it. A file of another user
-// is passed over in /tmp and the like, and an ErrUntrusted elsewhere (see
-// checkOwner).
+// is passed over in /tmp and the like, and an ErrUntrusted elsewhere, unless
+// STEND_SAFE_DIRS of the environment names its directory (see checkOwner).
+// Without a project the error is an ErrNotFound.
 func Find(dir string) (Paths, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -90,40 +91,40 @@ func Find(dir string) (Paths, error) {
 	if _, err := os.Stat(abs); err != nil {
 		return Paths{}, err
 	}
-	root, err := findUp(abs, "stend.yaml")
+	root, ok, err := findUp(abs, "stend.yaml")
 	if err != nil {
 		return Paths{}, err
 	}
-	if root == "" {
+	if !ok {
 		return Paths{}, fmt.Errorf("%s: %w", abs, ErrNotFound)
 	}
 	p := Paths{Root: root}
-	ws, err := findUp(root, "workspace.yaml")
+	ws, ok, err := findUp(root, "workspace.yaml")
 	if err != nil {
 		return Paths{}, err
 	}
-	if ws != "" {
+	if ok {
 		p.Workspace = WorkspaceFile(ws)
 	}
 	return p, nil
 }
 
 // findUp returns the nearest directory from dir upwards whose .stend/ holds
-// the file name; "" when there is none. A .stend/ or file of another user
-// is passed over when it lies in a directory anyone can write to, and an
-// ErrUntrusted anywhere else (see checkOwner).
-func findUp(dir, name string) (string, error) {
+// the file name; ok is false when there is none. A .stend/ or file of
+// another user is passed over when it lies in a directory anyone can write
+// to, and an ErrUntrusted anywhere else (see checkOwner).
+func findUp(dir, name string) (found string, ok bool, err error) {
 	for {
-		ok, err := hasFile(dir, name)
+		ok, err = hasFile(dir, name)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if ok {
-			return dir, nil
+			return dir, true, nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", nil
+			return "", false, nil
 		}
 		dir = parent
 	}
@@ -134,11 +135,11 @@ func findUp(dir, name string) (string, error) {
 // files: the link and the file it leads to, and both must pass checkOwner.
 func hasFile(dir, name string) (bool, error) {
 	sd := resolveLinks(filepath.Join(dir, stendDir))
-	if sd == nil || !sd[len(sd)-1].fi.IsDir() {
+	if len(sd) == 0 || !sd[len(sd)-1].fi.IsDir() {
 		return false, nil
 	}
 	file := resolveLinks(filepath.Join(sd[len(sd)-1].path, name))
-	if file == nil || file[len(file)-1].fi.IsDir() {
+	if len(file) == 0 || file[len(file)-1].fi.IsDir() {
 		return false, nil
 	}
 	for _, f := range append(sd, file...) {
@@ -199,10 +200,8 @@ func checkOwner(dir, path string, fi fs.FileInfo) (bool, error) {
 		warn(path, who)
 		return false, nil
 	}
-	return false, fmt.Errorf("%w: %s belongs to %s, not to you or root, "+
-		"and stend reads a .stend/ of another user only in a directory "+
-		"that %s lists: add %s to it if you trust the checkout, as one you "+
-		"share", ErrUntrusted, path, who, safeDirsVar, dir)
+	return false, fmt.Errorf("%w: %s belongs to %s, not to you or root, and stend reads a .stend/ of another user only in a directory that %s lists: add %s to it if you trust the checkout, as one you share",
+		ErrUntrusted, path, who, safeDirsVar, dir)
 }
 
 // stickyDir tells whether anyone can write to dir and only the owner of a
@@ -222,8 +221,9 @@ func stickyDir(dir string) bool {
 // * is not meant for a file anyone could have put there.
 func safeDir(dir string, exact bool) bool {
 	for _, d := range filepath.SplitList(os.Getenv(safeDirsVar)) {
-		if d == "*" && !exact ||
-			filepath.IsAbs(d) && filepath.Clean(d) == dir {
+		all := d == "*" && !exact
+		named := filepath.IsAbs(d) && filepath.Clean(d) == dir
+		if all || named {
 			return true
 		}
 	}

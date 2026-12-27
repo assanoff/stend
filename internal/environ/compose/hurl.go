@@ -46,6 +46,9 @@ var _ hurl.Remote = (*Hurl)(nil)
 // to copy that report after every file costs more with every file. The
 // reports stay there until CopyReport makes one of them on this machine;
 // Close removes the directory.
+//
+// Several goroutines may call Run at the same time; CopyReport and Close come
+// after the runs.
 type Hurl struct {
 	driver  environ.Driver
 	env     *environ.Env
@@ -64,7 +67,8 @@ type runReport struct {
 }
 
 // NewHurl returns a Hurl that runs hurl in the sidecar of the stand env,
-// whose services d runs.
+// whose services d runs. The caller calls Close after the last run, to remove
+// the directory of the Hurl in the sidecar.
 func NewHurl(d environ.Driver, env *environ.Env) *Hurl {
 	return &Hurl{
 		driver:  d,
@@ -99,8 +103,8 @@ func (h *Hurl) Path(p string) (string, error) {
 		}
 	}
 	if !ok {
-		return "", fmt.Errorf("%s is not in %s, the dir of the manifest: "+
-			"the sidecar sees only the files there", p, dir)
+		return "", fmt.Errorf("%s is not in %s, the dir of the manifest: the sidecar sees only the files there",
+			p, dir)
 	}
 	rel = filepath.ToSlash(rel)
 	if top, _, _ := strings.Cut(rel, "/"); !slices.Contains(sidecarDirs, top) {
@@ -132,8 +136,7 @@ func (h *Hurl) reportsDir() string {
 // running in the container. The error is ctx.Err() then,
 // or the error of the stop when hurl could not be stopped. A sidecar that
 // is not running is environ.ErrNotRunning.
-func (h *Hurl) Run(ctx context.Context,
-	r hurl.RemoteRun) (int, []byte, error) {
+func (h *Hurl) Run(ctx context.Context, r hurl.RemoteRun) (int, []byte, error) {
 	h.mu.Lock()
 	h.runs++
 	n := h.runs
@@ -202,34 +205,33 @@ func (h *Hurl) run(ctx context.Context, n int, cmd []string,
 // runScript returns the shell script of the run n: its arguments are those
 // of hurl.
 func (h *Hurl) runScript(n int) string {
-	return h.startScript(n, h.dir) + "exec hurl \"$@\""
+	return h.startScript(n, h.dir) + `exec hurl "$@"`
 }
 
 // reportScript is runScript of a run that writes its report into h.report(n)
 // (see hurl.ReportArgs). Then it writes report.json to stdout, where hurl
 // --test writes nothing.
 func (h *Hurl) reportScript(n int) string {
-	return h.startScript(n, h.report(n)) + "hurl \"$@\" >&2\ncode=$?\n" +
-		"cat " + h.report(n) + "/report.json 2>/dev/null\nexit $code"
+	return h.startScript(n, h.report(n)) + fmt.Sprintf(`hurl "$@" >&2
+code=$?
+cat %s/report.json 2>/dev/null
+exit $code`, h.report(n))
 }
 
 // startScript returns the start of the script of the run n, which makes the
 // directory dir.
 func (h *Hurl) startScript(n int, dir string) string {
-	return "mkdir -p " + dir + " && echo $$ >" + h.file(n, "pid") +
-		" || exit 126\n" +
-		"[ -e " + h.file(n, "stop") + " ] && exit 130\n" +
-		"cd " + h.workDir + " || exit 126\n"
+	return fmt.Sprintf(`mkdir -p %s && echo $$ >%s || exit 126
+[ -e %s ] && exit 130
+cd %s || exit 126
+`, dir, h.file(n, "pid"), h.file(n, "stop"), h.workDir)
 }
 
 // stopScript returns the shell script that stops the run n.
 func (h *Hurl) stopScript(n int) string {
-	pid := h.file(n, "pid")
-	return "mkdir -p " + h.dir + " && touch " + h.file(n, "stop") +
-		" || exit 1\n" +
-		"[ -f " + pid + " ] && kill -KILL -\"$(cat " + pid +
-		")\" 2>/dev/null\n" +
-		"exit 0"
+	return fmt.Sprintf(`mkdir -p %[1]s && touch %[2]s || exit 1
+[ -f %[3]s ] && kill -KILL -"$(cat %[3]s)" 2>/dev/null
+exit 0`, h.dir, h.file(n, "stop"), h.file(n, "pid"))
 }
 
 // report returns the directory of the report of the run n.
@@ -246,12 +248,18 @@ func (h *Hurl) file(n int, ext string) string {
 func (h *Hurl) stop(ctx context.Context, n int) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
+	return h.cleanUp(ctx, "sh", "-c", h.stopScript(n))
+}
+
+// cleanUp runs cmd, which stops a run of h or removes its files, in the
+// sidecar. In a sidecar that is not running there is nothing to do.
+func (h *Hurl) cleanUp(ctx context.Context, cmd ...string) error {
 	var stderr bytes.Buffer
-	code, err := h.driver.Exec(ctx, h.env, h.service(),
-		[]string{"sh", "-c", h.stopScript(n)}, environ.Stdio{Stderr: &stderr})
+	code, err := h.driver.Exec(ctx, h.env, h.service(), cmd,
+		environ.Stdio{Stderr: &stderr})
 	switch {
 	case errors.Is(err, environ.ErrNotRunning):
-		return nil // and hurl is not running either
+		return nil
 	case err != nil:
 		return err
 	case code != 0:
@@ -283,8 +291,8 @@ func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
 		for _, r := range reports {
 			part := filepath.Join(runs, strconv.Itoa(r.n))
 			if hurl.HasReport(part) {
-				parts = append(parts, hurl.ReportPart{Dir: part,
-					Variant: r.variant})
+				p := hurl.ReportPart{Dir: part, Variant: r.variant}
+				parts = append(parts, p)
 			}
 		}
 		if len(parts) > 0 {
@@ -337,8 +345,8 @@ func (h *Hurl) untarReports(ctx context.Context, dir string) error {
 	case err != nil:
 		return fmt.Errorf("copy the report out of the sidecar: %w", err)
 	case code != 0:
-		return fmt.Errorf("copy the report out of the sidecar: tar: exit "+
-			"status %d: %s", code, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("copy the report out of the sidecar: tar: exit status %d: %s",
+			code, strings.TrimSpace(stderr.String()))
 	case errUntar != nil:
 		return fmt.Errorf("copy the report out of the sidecar: %w", errUntar)
 	}
@@ -378,12 +386,12 @@ func untar(r io.Reader, dir string) error {
 	}
 }
 
-// writeOut writes the file path, mode 0644, from r.
-func writeOut(path string, r io.Reader) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// writeOut writes the file target, mode 0644, from r.
+func writeOut(target string, r io.Reader) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
@@ -432,17 +440,8 @@ func replace(dir, src string) error {
 // Close removes the directory of h in the sidecar, with its report. A
 // sidecar that is not running has nothing to remove.
 func (h *Hurl) Close(ctx context.Context) error {
-	var stderr bytes.Buffer
-	code, err := h.driver.Exec(ctx, h.env, h.service(),
-		[]string{"rm", "-rf", h.dir}, environ.Stdio{Stderr: &stderr})
-	switch {
-	case errors.Is(err, environ.ErrNotRunning):
-		return nil
-	case err != nil:
-		return err
-	case code != 0:
-		return fmt.Errorf("remove %s in %s: exit status %d: %s", h.dir,
-			h.service(), code, strings.TrimSpace(stderr.String()))
+	if err := h.cleanUp(ctx, "rm", "-rf", h.dir); err != nil {
+		return fmt.Errorf("remove %s in %s: %w", h.dir, h.service(), err)
 	}
 	return nil
 }

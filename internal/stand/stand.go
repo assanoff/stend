@@ -24,17 +24,17 @@ import (
 // command that starts it.
 var ErrNotUp = errors.New("the stand is not up")
 
-// notUp is an ErrNotUp with its message.
-type notUp string
+// notUpError is an ErrNotUp with its message.
+type notUpError string
 
-func (e notUp) Error() string { return string(e) }
+func (e notUpError) Error() string { return string(e) }
 
-// Is makes a notUp match ErrNotUp.
-func (e notUp) Is(target error) bool { return target == ErrNotUp }
+// Is makes a notUpError match ErrNotUp.
+func (e notUpError) Is(target error) bool { return target == ErrNotUp }
 
 // notUpf returns an ErrNotUp with the message of format and args.
 func notUpf(format string, args ...any) error {
-	return notUp(fmt.Sprintf(format, args...))
+	return notUpError(fmt.Sprintf(format, args...))
 }
 
 // Loader loads the manifests of projects and their stands, as stend up
@@ -70,6 +70,8 @@ func (l Loader) Open(dir, name string) (*environ.Env, error) {
 		return nil, err
 	}
 	env := l.Env(m, vars, name)
+	// A stand that is up needs no sources, so why they are not found is not
+	// told here.
 	if _, err := l.Started(env); err != nil {
 		return nil, err
 	}
@@ -124,8 +126,7 @@ func ProjectOf(dir string) (ProjectRef, error) {
 
 // Load loads the manifest of the project at paths, its variables expanded
 // from Environ.
-func (l Loader) Load(paths manifest.Paths) (*manifest.Manifest,
-	*manifest.Env, error) {
+func (l Loader) Load(paths manifest.Paths) (*manifest.Manifest, *manifest.Env, error) {
 	m, err := manifest.Load(paths)
 	if err != nil {
 		return nil, nil, err
@@ -152,8 +153,7 @@ func (l Loader) Lookup(name string) (string, bool) {
 
 // Env returns the stand name of the project m; "" is the default stand.
 // Coverage is on when the manifest has it.
-func (l Loader) Env(m *manifest.Manifest, vars *manifest.Env,
-	name string) *environ.Env {
+func (l Loader) Env(m *manifest.Manifest, vars *manifest.Env, name string) *environ.Env {
 	return &environ.Env{
 		Manifest: m,
 		Vars:     vars,
@@ -184,8 +184,7 @@ func (l Loader) Started(env *environ.Env) (srcErr, err error) {
 // (compose.RequiresSource) need them: a project with neither that names them
 // nowhere gets "". So does one whose variables vars, or the environment, give
 // the compose files a STEND_SOURCE.
-func (l Loader) Source(m *manifest.Manifest, vars *manifest.Env,
-	flag string) (string, error) {
+func (l Loader) Source(m *manifest.Manifest, vars *manifest.Env, flag string) (string, error) {
 	home := l.Home
 	if home == "" {
 		var err error
@@ -216,8 +215,7 @@ func (l Loader) Source(m *manifest.Manifest, vars *manifest.Env,
 // stend.port of the service stend.service. The port is looked up now: it
 // may change when the container starts again. A stand of another checkout
 // is an environ.ErrForeign, one whose sidecar does not run an ErrNotUp.
-func SidecarURL(ctx context.Context, d environ.Driver,
-	env *environ.Env) (string, error) {
+func SidecarURL(ctx context.Context, d environ.Driver, env *environ.Env) (string, error) {
 	services, err := LiveServices(ctx, d, env)
 	if err != nil {
 		return "", err
@@ -228,8 +226,7 @@ func SidecarURL(ctx context.Context, d environ.Driver,
 
 // LiveServices returns the services of the stand env that have a
 // container; a stand without any is an ErrNotUp that says how to start it.
-func LiveServices(ctx context.Context, d environ.Driver,
-	env *environ.Env) ([]environ.Service, error) {
+func LiveServices(ctx context.Context, d environ.Driver, env *environ.Env) ([]environ.Service, error) {
 	services, err := d.Services(ctx, env)
 	if err != nil {
 		return nil, err
@@ -243,19 +240,17 @@ func LiveServices(ctx context.Context, d environ.Driver,
 
 // RunningService returns the service name of the stand env from its
 // services, and an ErrNotUp when it has no container or does not run.
-func RunningService(env *environ.Env, services []environ.Service,
-	name string) (environ.Service, error) {
+func RunningService(env *environ.Env, services []environ.Service, name string) (environ.Service, error) {
 	i := slices.IndexFunc(services, func(sv environ.Service) bool {
 		return sv.Name == name
 	})
 	switch {
 	case i < 0:
-		return environ.Service{}, notUpf("%s of the stand %s has no "+
-			"container: %s starts it", name, env.ID(), upHint(env))
+		return environ.Service{}, notUpf("%s of the stand %s has no container: %s starts it",
+			name, env.ID(), upHint(env))
 	case services[i].State != "running":
-		return environ.Service{}, notUpf("%s of the stand %s is %s: %s "+
-			"starts it again", name, env.ID(), ServiceState(services[i]),
-			upHint(env))
+		return environ.Service{}, notUpf("%s of the stand %s is %s: %s starts it again",
+			name, env.ID(), ServiceState(services[i]), upHint(env))
 	}
 	return services[i], nil
 }
@@ -263,8 +258,7 @@ func RunningService(env *environ.Env, services []environ.Service,
 // ServiceURL returns the URL on this machine of the TCP port of the
 // running service name of the stand env, from its services: the port is
 // published where Docker put it when the container last started.
-func ServiceURL(env *environ.Env, services []environ.Service, name string,
-	port int) (string, error) {
+func ServiceURL(env *environ.Env, services []environ.Service, name string, port int) (string, error) {
 	sv, err := RunningService(env, services, name)
 	if err != nil {
 		return "", err
@@ -272,8 +266,7 @@ func ServiceURL(env *environ.Env, services []environ.Service, name string,
 	if addr, ok := sv.Addr(port); ok {
 		return "http://" + addr, nil
 	}
-	return "", fmt.Errorf("the port %d of %s of the stand %s is not "+
-		"published on this machine: publish it in the compose files",
+	return "", fmt.Errorf("the port %d of %s of the stand %s is not published on this machine: publish it in the compose files",
 		port, name, env.ID())
 }
 

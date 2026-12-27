@@ -72,6 +72,8 @@ type Source struct {
 	Git  string `yaml:"git"`
 }
 
+var _ yaml.Unmarshaler = (*Source)(nil)
+
 // UnmarshalYAML reads a path or { git: <url> }.
 func (s *Source) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind == yaml.ScalarNode {
@@ -205,9 +207,6 @@ func Load(p Paths) (*Manifest, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", p.Rel(file), err))
 			continue
 		}
-		if root == nil {
-			continue
-		}
 		if err := checkFormat(root); err != nil {
 			errs = append(errs, fmt.Errorf("%s:%w", p.Rel(file), err))
 			continue
@@ -256,17 +255,17 @@ func checkFormat(root *yaml.Node) error {
 	}
 	switch {
 	case v < 1:
-		return fmt.Errorf("%d: version: %d: want the version of the "+
-			"manifest's format, from 1 to %d", n.Line, v, FormatVersion)
+		return fmt.Errorf("%d: version: %d: want the version of the manifest's format, from 1 to %d",
+			n.Line, v, FormatVersion)
 	case v > FormatVersion:
-		return fmt.Errorf("%d: version: the manifest has the format version "+
-			"%d, and this stend knows versions up to %d: update stend",
+		return fmt.Errorf("%d: version: the manifest has the format version %d, and this stend knows versions up to %d: update stend",
 			n.Line, v, FormatVersion)
 	}
 	return nil
 }
 
-// readFile returns the top mapping of a file, nil for an empty file.
+// readFile returns the top mapping of a file, one without keys for an empty
+// file.
 func readFile(file string) (*yaml.Node, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -276,12 +275,13 @@ func readFile(file string) (*yaml.Node, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
+	empty := &yaml.Node{Kind: yaml.MappingNode}
 	if len(doc.Content) == 0 {
-		return nil, nil
+		return empty, nil
 	}
 	root := deref(doc.Content[0])
 	if root.Tag == "!!null" {
-		return nil, nil
+		return empty, nil
 	}
 	if root.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("line %d: want keys and values at the top", root.Line)
@@ -324,8 +324,8 @@ func (l *loader) overlay(dst, src *yaml.Node, key string) *yaml.Node {
 	if dst != nil {
 		dst = deref(dst)
 	}
-	if dst == nil || dst.Kind != yaml.MappingNode ||
-		src.Kind != yaml.MappingNode || key == atomicKey {
+	mappings := dst != nil && dst.Kind == yaml.MappingNode && src.Kind == yaml.MappingNode
+	if !mappings || key == atomicKey {
 		l.forget(key)
 		l.record(src, key)
 		return src
@@ -369,8 +369,8 @@ func (l *loader) record(n *yaml.Node, key string) {
 // forget drops the origins of key and of everything under it.
 func (l *loader) forget(key string) {
 	for k := range l.origins {
-		if k == key || key == "" || strings.HasPrefix(k, key+".") ||
-			strings.HasPrefix(k, key+"[") {
+		under := strings.HasPrefix(k, key+".") || strings.HasPrefix(k, key+"[")
+		if k == key || key == "" || under {
 			delete(l.origins, k)
 		}
 	}
@@ -383,7 +383,7 @@ type checker struct {
 	errs []error
 }
 
-func (c *checker) fail(n *yaml.Node, format string, args ...any) {
+func (c *checker) failf(n *yaml.Node, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	c.errs = append(c.errs, fmt.Errorf("%s:%d: %s", c.file, n.Line, msg))
 }
@@ -395,7 +395,7 @@ func (c *checker) check(n *yaml.Node, t reflect.Type, key string) {
 	}
 	if t == reflect.TypeFor[Source]() && n.Kind != yaml.MappingNode {
 		if n.Kind != yaml.ScalarNode {
-			c.fail(n, "%s: want a path or { git: <url> }", key)
+			c.failf(n, "%s: want a path or { git: <url> }", key)
 		}
 		return
 	}
@@ -404,21 +404,21 @@ func (c *checker) check(n *yaml.Node, t reflect.Type, key string) {
 		c.check(n, t.Elem(), key)
 	case reflect.Struct:
 		if n.Kind != yaml.MappingNode {
-			c.fail(n, "%s: want keys and values", key)
+			c.failf(n, "%s: want keys and values", key)
 			return
 		}
 		fields := yamlFields(t)
 		c.eachKey(n, key, func(k, v *yaml.Node, sub string) {
 			ft, ok := fields[k.Value]
 			if !ok {
-				c.fail(k, "unknown key %q", sub)
+				c.failf(k, "unknown key %q", sub)
 				return
 			}
 			c.check(v, ft, sub)
 		})
 	case reflect.Map:
 		if n.Kind != yaml.MappingNode {
-			c.fail(n, "%s: want keys and values", key)
+			c.failf(n, "%s: want keys and values", key)
 			return
 		}
 		c.eachKey(n, key, func(_, v *yaml.Node, sub string) {
@@ -426,7 +426,7 @@ func (c *checker) check(n *yaml.Node, t reflect.Type, key string) {
 		})
 	case reflect.Slice:
 		if n.Kind != yaml.SequenceNode {
-			c.fail(n, "%s: want a list", key)
+			c.failf(n, "%s: want a list", key)
 			return
 		}
 		for i, v := range n.Content {
@@ -434,28 +434,27 @@ func (c *checker) check(n *yaml.Node, t reflect.Type, key string) {
 		}
 	case reflect.String:
 		if n.Kind != yaml.ScalarNode {
-			c.fail(n, "%s: want a single value", key)
+			c.failf(n, "%s: want a single value", key)
 		}
 	case reflect.Int:
 		if n.Kind != yaml.ScalarNode || n.Tag != "!!int" {
-			c.fail(n, "%s: want a number, got %s", key, show(n))
+			c.failf(n, "%s: want a number, got %s", key, show(n))
 		}
 	case reflect.Bool:
 		if n.Kind != yaml.ScalarNode || n.Tag != "!!bool" {
-			c.fail(n, "%s: want true or false, got %s", key, show(n))
+			c.failf(n, "%s: want true or false, got %s", key, show(n))
 		}
 	}
 }
 
 // eachKey calls fn for every key of the map n and reports duplicate keys.
-func (c *checker) eachKey(n *yaml.Node, key string,
-	fn func(k, v *yaml.Node, sub string)) {
+func (c *checker) eachKey(n *yaml.Node, key string, fn func(k, v *yaml.Node, sub string)) {
 	seen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		sub := JoinKey(key, k.Value)
 		if seen[k.Value] {
-			c.fail(k, "duplicate key %q", sub)
+			c.failf(k, "duplicate key %q", sub)
 			continue
 		}
 		seen[k.Value] = true

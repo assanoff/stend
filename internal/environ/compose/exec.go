@@ -27,8 +27,7 @@ import (
 // recreated the stand, is looked up again and the command runs in the new
 // one. With s.Stdin the driver always asks: a command cannot be run again
 // once its input was read.
-func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
-	cmd []string, s environ.Stdio) (int, error) {
+func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string, cmd []string, s environ.Stdio) (int, error) {
 	if err := checkService(service); err != nil {
 		return -1, err
 	}
@@ -45,11 +44,11 @@ func (d *Driver) Exec(ctx context.Context, env *environ.Env, service string,
 		environ.ErrNotRunning)
 	again := s.Stdin == nil // whether a command may be run again
 	for try := 0; ; try++ {
-		id, err := t.container(ctx, c, service, !again)
+		id, ok, err := t.container(ctx, c, service, !again)
 		switch {
 		case err != nil:
 			return -1, err
-		case id == "":
+		case !ok:
 			return -1, notRunning
 		}
 		code, refused, err := c.exec(ctx, id, cmd, s, again)
@@ -72,21 +71,20 @@ type target struct {
 	id string     // "" until ps found a running one
 }
 
-// container returns the ID of the running container of service, "" when it
-// has none. It asks compose when none is remembered, or with fresh.
-func (t *target) container(ctx context.Context, c *Command, service string,
-	fresh bool) (string, error) {
+// container returns the ID of the running container of service; ok is false
+// when it has none. It asks compose when none is remembered, or with fresh.
+func (t *target) container(ctx context.Context, c *Command, service string, fresh bool) (id string, ok bool, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.id != "" && !fresh {
-		return t.id, nil
+		return t.id, true, nil
 	}
 	containers, err := c.ps(ctx, service)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	t.id = execContainer(containers)
-	return t.id, nil
+	t.id, ok = execContainer(containers)
+	return t.id, ok, nil
 }
 
 // forget drops the container id, unless another one was found since.
@@ -102,21 +100,22 @@ func (t *target) forget(id string) {
 // those of the service.
 const oneOff = "com.docker.compose.oneoff=True"
 
-// execContainer returns the ID of the container to run a command in, "" when
-// none runs: the first of the service's replicas, as compose exec takes it.
-// The ID rather than the name: another project may get the name of a removed
-// container, one with container_name, but never its ID.
-func execContainer(containers []container) string {
+// execContainer returns the ID of the container to run a command in, the
+// first of the service's replicas, as compose exec takes it; ok is false
+// when none runs. The ID rather than the name: another project may get the
+// name of a removed container, one with container_name, but never its ID.
+func execContainer(containers []container) (id string, ok bool) {
 	run := slices.DeleteFunc(slices.Clone(containers), func(c container) bool {
 		return c.State != "running" || strings.Contains(c.Labels, oneOff)
 	})
 	if len(run) == 0 {
-		return ""
+		return "", false
 	}
-	return slices.MinFunc(run, func(a, b container) int {
+	first := slices.MinFunc(run, func(a, b container) int {
 		return cmp.Or(cmp.Compare(len(a.Name), len(b.Name)),
 			strings.Compare(a.Name, b.Name))
-	}).ID
+	})
+	return first.ID, true
 }
 
 // exec runs cmd in the container id by docker exec and returns its exit
@@ -149,7 +148,10 @@ func (c *Command) exec(ctx context.Context, id string, cmd []string,
 	if code == 1 && held.refusal(id) {
 		return -1, true, nil
 	}
-	if errFlush := held.flush(); err == nil && errFlush != nil {
+	// What is held back is written in every case, and the error of docker
+	// wins over that of the write.
+	errFlush := held.flush()
+	if err == nil && errFlush != nil {
 		return -1, false, errFlush
 	}
 	return code, false, err

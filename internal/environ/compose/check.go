@@ -29,22 +29,20 @@ import (
 func Check(env *environ.Env, cfg *Config, version string) error {
 	m := env.Manifest
 	var errs []error
+	appPublished := publishes(cfg.Services[m.App.Service], m.App.Port)
 	if err := hasService(m, cfg, "app.service", m.App.Service); err != nil {
 		errs = append(errs, err)
-	} else if m.App.Health != "" &&
-		!publishes(cfg.Services[m.App.Service], m.App.Port) {
-		errs = append(errs, m.Problem("app.port", "%d is not published by "+
-			"%s in the compose files, and stend up checks app.health there: "+
-			"publish it, as ports: [\"%d\"]", m.App.Port, m.App.Service,
-			m.App.Port))
+	} else if m.App.Health != "" && !appPublished {
+		errs = append(errs, m.Problem("app.port",
+			`%d is not published by %s in the compose files, and stend up checks app.health there: publish it, as ports: ["%d"]`,
+			m.App.Port, m.App.Service, m.App.Port))
 	}
 	sidecar, described := cfg.Services[m.Stend.Service]
 	switch {
 	case described && !publishes(sidecar, m.Stend.Port):
-		errs = append(errs, m.Problem("stend.port", "%d is not published "+
-			"by %s in the compose files, and stend up and stend suite reach "+
-			"the sidecar there: publish it, as ports: [\"%d\"]", m.Stend.Port,
-			m.Stend.Service, m.Stend.Port))
+		errs = append(errs, m.Problem("stend.port",
+			`%d is not published by %s in the compose files, and stend up and stend suite reach the sidecar there: publish it, as ports: ["%d"]`,
+			m.Stend.Port, m.Stend.Service, m.Stend.Port))
 	case !described:
 		_, imageErr := SidecarImage(m, version)
 		_, modErr := moduleFiles(m)

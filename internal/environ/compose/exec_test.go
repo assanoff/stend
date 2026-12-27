@@ -312,8 +312,9 @@ func TestExecContainer(t *testing.T) {
 			ct("a", "sms-app", "running", "")}, want: "a"},
 	}
 	for _, tt := range tests {
-		if got := execContainer(tt.all); got != tt.want {
-			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		got, ok := execContainer(tt.all)
+		if got != tt.want || ok != (tt.want != "") {
+			t.Errorf("%s: %q %t, want %q", tt.name, got, ok, tt.want)
 		}
 	}
 }

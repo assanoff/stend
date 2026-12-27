@@ -107,7 +107,7 @@ type todo struct {
 	text string
 }
 
-func (p *project) todo(file, key, format string, args ...any) {
+func (p *project) todof(file, key, format string, args ...any) {
 	p.todos = append(p.todos, todo{file: file, key: key,
 		text: fmt.Sprintf(format, args...)})
 }
@@ -118,7 +118,7 @@ func detect(ctx context.Context, o Options) (*project, error) {
 	p.name = projectName(filepath.Base(o.Root))
 	if p.name == "" {
 		p.name = defaultApp
-		p.todo(manifestFile, "project", "project: the name of the directory "+
+		p.todof(manifestFile, "project", "project: the name of the directory "+
 			"makes no project name: use lowercase letters, digits and hyphens")
 	}
 	_, p.release = compose.ReleaseImage(o.Version)
@@ -152,7 +152,7 @@ func detect(ctx context.Context, o Options) (*project, error) {
 		}
 	}
 	if p.stend == "" && !p.release {
-		p.todo(manifestFile, "stend.image", "stend.image: this stend is %s, "+
+		p.todof(manifestFile, "stend.image", "stend.image: this stend is %s, "+
 			"not a release, and has no image: set an image of stend", o.Version)
 	}
 	return p, nil
@@ -245,6 +245,8 @@ func inside(root, path string) (string, error) {
 // hasHurl tells whether dir or a directory below holds a hurl file.
 func hasHurl(dir string) bool {
 	found := false
+	// What cannot be read holds none: the function returns no error, and so
+	// WalkDir none either.
 	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".hurl") {
 			found = true
@@ -273,8 +275,7 @@ type rawEnv map[string]map[string]string
 // environment of their services as written: values that refer to
 // variables are copied as written, so that a secret of .env does not go
 // into the manifest.
-func (p *project) readConfig(ctx context.Context, o Options,
-	files []string) (*compose.Config, rawEnv, error) {
+func (p *project) readConfig(ctx context.Context, o Options, files []string) (*compose.Config, rawEnv, error) {
 	c := &compose.Command{
 		Project: p.name,
 		Dir:     p.root,
@@ -324,12 +325,12 @@ func parseRawEnv(data []byte) (rawEnv, error) {
 		var m map[string]json.RawMessage
 		var l []string
 		switch {
-		case len(s.Environment) == 0:
+		case len(s.Environment) == 0: // the service sets none
 		case json.Unmarshal(s.Environment, &m) == nil:
 			for k, v := range m {
 				var str string
 				switch {
-				case string(v) == "null":
+				case string(v) == "null": // no value: it is taken from the shell
 				case json.Unmarshal(v, &str) == nil:
 					vars[k] = str
 				default: // a number or a boolean, as written
@@ -350,8 +351,7 @@ func parseRawEnv(data []byte) (rawEnv, error) {
 
 // fromConfig finds the sidecar, the application, its port, the database
 // and the broker in the compose files.
-func (p *project) fromConfig(cfg *compose.Config, raw rawEnv,
-	app string) error {
+func (p *project) fromConfig(cfg *compose.Config, raw rawEnv, app string) error {
 	names := slices.Sorted(maps.Keys(cfg.Services))
 	p.findSidecar(cfg, names)
 	if err := p.findApp(cfg, names, app); err != nil {
@@ -381,12 +381,12 @@ func (p *project) fromConfig(cfg *compose.Config, raw rawEnv,
 		return nil // a described sidecar reads none of its modules' keys
 	}
 	if len(pgOthers) > 0 {
-		p.todo(manifestFile, "stend.postgres", "stend.postgres: %s are "+
+		p.todof(manifestFile, "stend.postgres", "stend.postgres: %s are "+
 			"PostgreSQL too: check that %s is the database of the application",
 			strings.Join(pgOthers, ", "), pg)
 	}
 	if len(mqOthers) > 0 {
-		p.todo(manifestFile, "stend.rabbitmq", "stend.rabbitmq: %s are "+
+		p.todof(manifestFile, "stend.rabbitmq", "stend.rabbitmq: %s are "+
 			"RabbitMQ too: check that %s is the broker of the application",
 			strings.Join(mqOthers, ", "), mq)
 	}
@@ -426,7 +426,7 @@ func (p *project) findSidecar(cfg *compose.Config, names []string) {
 			return
 		}
 	}
-	p.todo(manifestFile, "stend.port", "stend.port: %s does not publish "+
+	p.todof(manifestFile, "stend.port", "stend.port: %s does not publish "+
 		"port %d: add it to its ports in the compose files, stend reaches "+
 		"the sidecar there", name, p.stendPort)
 }
@@ -434,8 +434,7 @@ func (p *project) findSidecar(cfg *compose.Config, names []string) {
 // findApp finds the service of the application: --app, else the only
 // service with build. An --app the compose files do not have is added in
 // .stend/compose.yml.
-func (p *project) findApp(cfg *compose.Config, names []string,
-	app string) error {
+func (p *project) findApp(cfg *compose.Config, names []string, app string) error {
 	if app != "" {
 		if app == p.stend {
 			return fmt.Errorf("--app %s: that is the stend sidecar", app)
@@ -488,7 +487,7 @@ func (p *project) findPort(sv compose.Service) {
 	p.port = defaultPort
 	switch len(ports) {
 	case 0:
-		p.todo(manifestFile, "app.port", "app.port: the compose files give "+
+		p.todof(manifestFile, "app.port", "app.port: the compose files give "+
 			"%s no port: write the port it listens on", p.app)
 	case 1:
 		p.port = ports[0]
@@ -498,7 +497,7 @@ func (p *project) findPort(sv compose.Service) {
 		for i, port := range ports {
 			shown[i] = strconv.Itoa(port)
 		}
-		p.todo(manifestFile, "app.port", "app.port: %s has the ports %s: "+
+		p.todof(manifestFile, "app.port", "app.port: %s has the ports %s: "+
 			"check that %d is the port of its HTTP API", p.app,
 			strings.Join(shown, ", "), p.port)
 	}
@@ -518,8 +517,7 @@ func exposed(e string) (int, bool) {
 
 // pick returns the service whose image is image, preferring those the
 // application depends on, and the other candidates.
-func (p *project) pick(cfg *compose.Config, names []string,
-	deps map[string]compose.Dependency, image string) (string, []string) {
+func (p *project) pick(cfg *compose.Config, names []string, deps map[string]compose.Dependency, image string) (string, []string) {
 	var all, used []string
 	for _, n := range names {
 		if n == p.app || n == p.stend || imageName(cfg.Services[n].Image) != image {
@@ -561,13 +559,13 @@ func (p *project) postgresKeys(e serviceEnv) []keyValue {
 		user = "postgres"
 	}
 	keys = append(keys, keyValue{"DB_USER", user})
-	if pass, ok := p.value(e, "stend.postgres.DB_PASS",
-		"POSTGRES_PASSWORD"); ok {
+	pass, ok := p.value(e, "stend.postgres.DB_PASS", "POSTGRES_PASSWORD")
+	if ok {
 		keys = append(keys, keyValue{"DB_PASS", pass})
 	} else if !p.hasTodo("stend.postgres.DB_PASS") {
-		p.todo(manifestFile, "stend.postgres.DB_PASS", "stend.postgres."+
-			"DB_PASS: %s sets no POSTGRES_PASSWORD: write the password of "+
-			"its database", e.name)
+		p.todof(manifestFile, "stend.postgres.DB_PASS",
+			"stend.postgres.DB_PASS: %s sets no POSTGRES_PASSWORD: write the password of its database",
+			e.name)
 	}
 	db, ok := p.value(e, "stend.postgres.DB_NAME", "POSTGRES_DB")
 	if !ok {
@@ -581,12 +579,12 @@ func (p *project) postgresKeys(e serviceEnv) []keyValue {
 // image, unless the image is given another user.
 func (p *project) rabbitmqKeys(e serviceEnv) []keyValue {
 	keys := []keyValue{{"EVENTSOURCE_HOST", e.name}}
-	if user, ok := p.value(e, "stend.rabbitmq.EVENTSOURCE_USER",
-		"RABBITMQ_DEFAULT_USER"); ok {
+	user, ok := p.value(e, "stend.rabbitmq.EVENTSOURCE_USER", "RABBITMQ_DEFAULT_USER")
+	if ok {
 		keys = append(keys, keyValue{"EVENTSOURCE_USER", user})
 	}
-	if pass, ok := p.value(e, "stend.rabbitmq.EVENTSOURCE_PASSWORD",
-		"RABBITMQ_DEFAULT_PASS"); ok {
+	pass, ok := p.value(e, "stend.rabbitmq.EVENTSOURCE_PASSWORD", "RABBITMQ_DEFAULT_PASS")
+	if ok {
 		keys = append(keys, keyValue{"EVENTSOURCE_PASSWORD", pass})
 	}
 	return keys
@@ -614,7 +612,7 @@ func (p *project) value(e serviceEnv, key, name string) (string, bool) {
 	r, ok := e.raw[name]
 	if ok && strings.Contains(r, "$") && !bareVar(r) {
 		if err := manifest.CheckVars(r); err != nil {
-			p.todo(manifestFile, key, "%s: %s of %s is %s, and the manifest "+
+			p.todof(manifestFile, key, "%s: %s of %s is %s, and the manifest "+
 				"reads only ${NAME} and ${NAME:-default}", key, name, e.name, r)
 			return "", false
 		}
@@ -688,20 +686,20 @@ func (p *project) generate(alone bool) {
 	p.generated = true
 	p.files = append(p.files, composeFile)
 	p.port = defaultPort
-	p.todo(manifestFile, "app.port", "app.port: the port %s listens on, "+
+	p.todof(manifestFile, "app.port", "app.port: the port %s listens on, "+
 		"also in %s", p.app, composeFile)
 	if !p.shared {
 		p.goCmd = goCommand(p.root)
 	}
-	if p.goCmd == "" && p.sourceDir != "" &&
-		!isFile(filepath.Join(p.sourceDir, "Dockerfile")) {
-		p.todo(composeFile, "build", "the sources have no Dockerfile: write "+
+	hasDockerfile := isFile(filepath.Join(p.sourceDir, "Dockerfile"))
+	if p.goCmd == "" && p.sourceDir != "" && !hasDockerfile {
+		p.todof(composeFile, "build", "the sources have no Dockerfile: write "+
 			"one, or give %s an image", p.app)
 	}
 	if alone {
-		p.todo(composeFile, "services", "add the services %s needs, such as "+
+		p.todof(composeFile, "services", "add the services %s needs, such as "+
 			"its database", p.app)
 	}
-	p.todo(composeFile, "environment", "set the environment of %s, such as "+
+	p.todof(composeFile, "environment", "set the environment of %s, such as "+
 		"the address of its database", p.app)
 }

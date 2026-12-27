@@ -144,9 +144,9 @@ func standImages(cfg *Config, id string) map[string]string {
 			continue
 		}
 		repo := s.Image
-		if i := strings.LastIndexByte(repo, ':'); i > strings.LastIndexByte(
-			repo, '/') {
-			repo = repo[:i]
+		colon, slash := strings.LastIndexByte(repo, ':'), strings.LastIndexByte(repo, '/')
+		if colon > slash {
+			repo = repo[:colon]
 		}
 		images[s.Image] = repo + ":" + id
 	}
@@ -165,16 +165,15 @@ func managed() *yaml.Node {
 // stand may still reach the service by it. External networks get no alias:
 // every copy of the stand joins them, and a name there would lead to any of
 // the copies. A service in the network of another container has no aliases.
-func aliasNetworks(name string, s Service,
-	networks map[string]Resource) *yaml.Node {
+func aliasNetworks(name string, s Service, networks map[string]Resource) *yaml.Node {
 	n := mapping()
 	if s.NetworkMode != "" || s.ContainerName == name {
 		return n
 	}
 	for _, network := range slices.Sorted(maps.Keys(s.Networks)) {
 		a := s.Networks[network]
-		if networks[network].External ||
-			a != nil && slices.Contains(a.Aliases, s.ContainerName) {
+		aliased := a != nil && slices.Contains(a.Aliases, s.ContainerName)
+		if aliased || networks[network].External {
 			continue
 		}
 		attach := mapping()
@@ -276,13 +275,11 @@ func literal(v string) *yaml.Node {
 }
 
 func boolean(v bool) *yaml.Node {
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool",
-		Value: strconv.FormatBool(v)}
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(v)}
 }
 
 func integer(v int) *yaml.Node {
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int",
-		Value: strconv.Itoa(v)}
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(v)}
 }
 
 func mapping() *yaml.Node {

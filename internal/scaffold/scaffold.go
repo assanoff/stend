@@ -192,11 +192,13 @@ HTTP *
 	smokeConf = `# The smoke test needs no reset of the database.
 before = none
 `
-	gitignore = `# Of this checkout only.
+)
+
+// gitignore is .stend/.gitignore.
+const gitignore = `# Of this checkout only.
 local.yaml
 state/
 `
-)
 
 // render returns the files of the project, the manifest last: when init
 // stops before it, init can run again.
@@ -375,13 +377,12 @@ func (p *project) composeFile() string {
 // dockerfile returns .stend/Dockerfile, the image of the binary that
 // build.run writes.
 func (p *project) dockerfile() string {
-	bin := "bin/" + p.goCmd
-	return "# The image of " + p.goCmd + ", written by stend init: stend up " +
-		"builds the binary\n# on this machine (build.run of " + manifestFile +
-		") and this copies it.\n" +
-		"FROM alpine:3\n" +
-		"COPY " + bin + " /usr/local/bin/" + p.goCmd + "\n" +
-		`ENTRYPOINT ["/usr/local/bin/` + p.goCmd + `"]` + "\n"
+	return fmt.Sprintf(`# The image of %[1]s, written by stend init: stend up builds the binary
+# on this machine (build.run of %[2]s) and this copies it.
+FROM alpine:3
+COPY bin/%[1]s /usr/local/bin/%[1]s
+ENTRYPOINT ["/usr/local/bin/%[1]s"]
+`, p.goCmd, manifestFile)
 }
 
 // dockerignore returns .stend/Dockerfile.dockerignore, which docker takes
@@ -399,10 +400,13 @@ func workspace(version string) string {
 	if !ok {
 		image = compose.ImageRepo + ":X.Y.Z"
 	}
-	return "# Defaults of the stend projects below this directory, written " +
-		"by stend init\n# --workspace. A project's own files win over them, " +
-		"and paths are relative\n# to each project. For example, the image " +
-		"of the sidecar:\n#\n# stend:\n#   image: " + image + "\n"
+	return fmt.Sprintf(`# Defaults of the stend projects below this directory, written by stend init
+# --workspace. A project's own files win over them, and paths are relative
+# to each project. For example, the image of the sidecar:
+#
+# stend:
+#   image: %s
+`, image)
 }
 
 // quote returns s as a YAML scalar of a block: plain when YAML reads it
