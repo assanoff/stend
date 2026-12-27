@@ -1,0 +1,21 @@
+# Security
+
+stend is a tool for test stands and has no authentication, by design. Whoever reaches the port of
+the sidecar, a page open in your browser included, can run SQL, publish to the broker and change
+the mocks; with `stend.docker: true` also run commands in the containers of the stand. Never expose
+it to an untrusted network:
+
+- `stend up` publishes the ports of a stand on 127.0.0.1. With `--fixed-ports` the services of your
+  compose files get the addresses written there, which may be open to the network.
+- `stend server` listens on a loopback address and refuses any other.
+- `stend serve`, run by hand, listens on **every** address of the machine, ports 8080 and 8081.
+
+What the sidecar does for whoever reaches its port is not a vulnerability. These are:
+
+- a stand of `stend up`, or `stend server`, that other machines can reach by default;
+- a request to the sidecar that gets at files or containers that are not of its stand;
+- a page of another site that reads or changes something through `stend server`;
+- a known hole in the published image that using stend exposes.
+
+To report one, do not open an issue: in the Security tab of this repository choose **Report a
+vulnerability**. The report is private.

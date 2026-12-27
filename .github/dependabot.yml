@@ -1,0 +1,7 @@
+# Updates the commits the actions of .github/workflows are pinned by.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
