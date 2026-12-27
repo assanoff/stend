@@ -128,7 +128,7 @@ func TestWriteSidecar_Golden(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			env := tt.setup(t, root)
-			if err := WriteSidecar(env, sidecarConfig(t),
+			if err := writeSidecar(env, sidecarConfig(t),
 				"v1.4.0"); err != nil {
 				t.Fatal(err)
 			}
@@ -181,7 +181,7 @@ func TestWriteSidecar_EnvFiles(t *testing.T) {
 	m.Stend.Rabbitmq = map[string]string{"EVENTSOURCE_HOST": "rabbitmq",
 		"EVENTSOURCE_PASSWORD": `p"`}
 	m.Stend.GRPC = map[string]string{"GRPC_TARGET": "app:9090"}
-	if err := WriteSidecar(env, sidecarConfig(t), "v1.4.0"); err != nil {
+	if err := writeSidecar(env, sidecarConfig(t), "v1.4.0"); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
@@ -256,14 +256,14 @@ func TestWriteSidecar_Described(t *testing.T) {
 	env.Manifest.Stend.Postgres = map[string]string{"DB_HOST": "postgres"}
 	dir := env.StateDir()
 	mkdirs(t, dir, ".")
-	for _, f := range []string{SidecarFile, "postgres.env", "override.yml"} {
+	for _, f := range []string{sidecarFile, "postgres.env", "override.yml"} {
 		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// default.json describes the sidecar: nothing is generated, and the
 	// manifest's modules are not read
-	if err := WriteSidecar(env, readConfig(t, "default.json"),
+	if err := writeSidecar(env, readConfig(t, "default.json"),
 		"(devel)"); err != nil {
 		t.Fatal(err)
 	}
@@ -274,9 +274,9 @@ func TestWriteSidecar_Described(t *testing.T) {
 
 	// no state directory yet
 	env = sidecarStand(t.TempDir(), "")
-	if err := WriteSidecar(env, readConfig(t, "default.json"),
+	if err := writeSidecar(env, readConfig(t, "default.json"),
 		"(devel)"); err != nil {
-		t.Errorf("WriteSidecar = %v", err)
+		t.Errorf("writeSidecar = %v", err)
 	}
 	if _, err := os.Stat(env.StateDir()); !os.IsNotExist(err) {
 		t.Errorf("state directory: %v, want none", err)
@@ -289,7 +289,7 @@ func TestWriteSidecar_Rewrite(t *testing.T) {
 	m.Stend.Rabbitmq = map[string]string{"EVENTSOURCE_HOST": "rabbitmq"}
 	m.Stend.Consumers = []manifest.Consumer{{Queue: "stend.orders"}}
 	cfg := sidecarConfig(t)
-	if err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
+	if err := writeSidecar(env, cfg, "v1.4.0"); err != nil {
 		t.Fatal(err)
 	}
 	// a file widened by hand is private again
@@ -300,10 +300,10 @@ func TestWriteSidecar_Rewrite(t *testing.T) {
 	m.Stend.Consumers = nil
 	m.Stend.Postgres = map[string]string{"DB_HOST": "postgres",
 		"DB_USER": "u", "DB_PASS": "p", "DB_NAME": "n"}
-	if err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
+	if err := writeSidecar(env, cfg, "v1.4.0"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"postgres.env", "rabbitmq.env", SidecarFile}
+	want := []string{"postgres.env", "rabbitmq.env", sidecarFile}
 	if got := stateFiles(t, env); !slices.Equal(got, want) {
 		t.Errorf("files = %v, want %v", got, want)
 	}
@@ -314,7 +314,7 @@ func TestWriteSidecar_Rewrite(t *testing.T) {
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v, want 0600", fi.Mode())
 	}
-	data := string(mustRead(t, filepath.Join(env.StateDir(), SidecarFile)))
+	data := string(mustRead(t, filepath.Join(env.StateDir(), sidecarFile)))
 	if strings.Contains(data, consumerFile) ||
 		!strings.Contains(data, "/opt/stend/postgres.env") {
 		t.Errorf("sidecar file:\n%s\nwant postgres.env, no consumers", data)
@@ -329,10 +329,10 @@ func TestWriteSidecar_ModulesLabel(t *testing.T) {
 	cfg := sidecarConfig(t)
 	write := func() string {
 		t.Helper()
-		if err := WriteSidecar(env, cfg, "v1.4.0"); err != nil {
+		if err := writeSidecar(env, cfg, "v1.4.0"); err != nil {
 			t.Fatal(err)
 		}
-		return string(mustRead(t, filepath.Join(env.StateDir(), SidecarFile)))
+		return string(mustRead(t, filepath.Join(env.StateDir(), sidecarFile)))
 	}
 	if data := write(); strings.Contains(data, modulesLabel) {
 		t.Errorf("sidecar file without modules:\n%s\nwant no %s", data,
@@ -393,7 +393,7 @@ stend:
 		t.Fatal(err)
 	}
 	env := &environ.Env{Manifest: m}
-	err = WriteSidecar(env, sidecarConfig(t), "(devel)")
+	err = writeSidecar(env, sidecarConfig(t), "(devel)")
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -435,7 +435,7 @@ func TestWriteSidecar_StateDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := sidecarStand(root, "")
-	err := WriteSidecar(env, sidecarConfig(t), "v1.4.0")
+	err := writeSidecar(env, sidecarConfig(t), "v1.4.0")
 	if err == nil || !strings.Contains(err.Error(), ".stend") {
 		t.Errorf("error = %v, want one about the state directory", err)
 	}

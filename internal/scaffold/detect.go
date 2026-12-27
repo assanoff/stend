@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -66,10 +67,14 @@ type project struct {
 	files []string
 	app   string
 	port  int
-	// gen is the application that .stend/compose.yml adds; nil when the
-	// compose files describe it.
-	gen *genApp
-	// goCmd is the command in cmd/ that build.run builds; empty for none.
+	// generated is set when .stend/compose.yml adds the application: the
+	// compose files do not describe it. dependsOn are the services it
+	// waits for then.
+	generated bool
+	dependsOn []dependency
+	// goCmd is the command in cmd/ that build.run builds for a generated
+	// application, whose image copies the binary; empty when the Dockerfile
+	// of the sources builds the image.
 	goCmd string
 	// stend is the sidecar the compose files describe; empty when stend
 	// generates it.
@@ -81,14 +86,6 @@ type project struct {
 	// release is set when this stend has an image of its own.
 	release bool
 	todos   []todo
-}
-
-// genApp is the application .stend/compose.yml adds.
-type genApp struct {
-	// dockerfile is the Dockerfile that copies the binary of build.run;
-	// empty for the Dockerfile of the sources.
-	dockerfile string
-	dependsOn  []dependency
 }
 
 // dependency is a service the generated application waits for.
@@ -240,7 +237,7 @@ func inside(root, path string) (string, error) {
 		return "", err
 	}
 	if !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("want a directory inside the project")
+		return "", errors.New("want a directory inside the project")
 	}
 	return filepath.ToSlash(rel), nil
 }
@@ -361,14 +358,14 @@ func (p *project) fromConfig(cfg *compose.Config, raw rawEnv,
 		return err
 	}
 	var deps map[string]compose.Dependency
-	if p.gen == nil {
+	if !p.generated {
 		sv := cfg.Services[p.app]
 		deps = sv.DependsOn
 		p.findPort(sv)
 	}
 	pg, pgOthers := p.pick(cfg, names, deps, "postgres")
 	mq, mqOthers := p.pick(cfg, names, deps, "rabbitmq")
-	if p.gen != nil {
+	if p.generated {
 		for _, name := range []string{pg, mq} {
 			if name == "" {
 				continue
@@ -377,7 +374,7 @@ func (p *project) fromConfig(cfg *compose.Config, raw rawEnv,
 			if hc := cfg.Services[name].Healthcheck; hc != nil && !hc.Disable {
 				cond = "service_healthy"
 			}
-			p.gen.dependsOn = append(p.gen.dependsOn, dependency{name, cond})
+			p.dependsOn = append(p.dependsOn, dependency{name, cond})
 		}
 	}
 	if p.stend != "" {
@@ -408,19 +405,15 @@ func (p *project) fromConfig(cfg *compose.Config, raw rawEnv,
 // service stend, else the first service with an image of stend. It
 // listens on STEND_PORT of its environment.
 func (p *project) findSidecar(cfg *compose.Config, names []string) {
-	name := ""
-	if _, ok := cfg.Services[manifest.DefaultStendService]; ok {
-		name = manifest.DefaultStendService
-	} else {
-		for _, n := range names {
-			if imageName(cfg.Services[n].Image) == "stend" {
-				name = n
-				break
-			}
+	name := manifest.DefaultStendService
+	if _, ok := cfg.Services[name]; !ok {
+		i := slices.IndexFunc(names, func(n string) bool {
+			return imageName(cfg.Services[n].Image) == "stend"
+		})
+		if i < 0 {
+			return
 		}
-	}
-	if name == "" {
-		return
+		name = names[i]
 	}
 	sv := cfg.Services[name]
 	p.stend, p.stendPort = name, manifest.DefaultStendPort
@@ -692,7 +685,7 @@ func goCommand(dir string) string {
 // Dockerfile of its sources. alone is set when the project has no compose
 // files of its own.
 func (p *project) generate(alone bool) {
-	p.gen = &genApp{}
+	p.generated = true
 	p.files = append(p.files, composeFile)
 	p.port = defaultPort
 	p.todo(manifestFile, "app.port", "app.port: the port %s listens on, "+
@@ -700,10 +693,8 @@ func (p *project) generate(alone bool) {
 	if !p.shared {
 		p.goCmd = goCommand(p.root)
 	}
-	switch {
-	case p.goCmd != "":
-		p.gen.dockerfile = dockerFile
-	case p.sourceDir != "" && !isFile(filepath.Join(p.sourceDir, "Dockerfile")):
+	if p.goCmd == "" && p.sourceDir != "" &&
+		!isFile(filepath.Join(p.sourceDir, "Dockerfile")) {
 		p.todo(composeFile, "build", "the sources have no Dockerfile: write "+
 			"one, or give %s an image", p.app)
 	}

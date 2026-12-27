@@ -24,16 +24,16 @@ import (
 	"github.com/assanoff/stend/internal/manifest"
 )
 
-// MinVersion is the oldest compose stend works with: the generated override
+// minVersion is the oldest compose stend works with: the generated override
 // file needs !reset and !override, which came in 2.24.
-const MinVersion = "2.24"
+const minVersion = "2.24"
 
-// minMajor and minMinor are the numbers of MinVersion.
-var minMajor, minMinor, _ = parseVersion(MinVersion)
+// minMajor and minMinor are the numbers of minVersion.
+var minMajor, minMinor, _ = parseVersion(minVersion)
 
 // ErrNoDocker means that the docker command is not installed.
 var ErrNoDocker = errors.New("docker not found: stend needs Docker " +
-	"with compose " + MinVersion + " or later")
+	"with compose " + minVersion + " or later")
 
 // Cmd is one run of a program.
 type Cmd struct {
@@ -61,14 +61,14 @@ func Exec(ctx context.Context, c Cmd) (int, error) {
 	cmd.Env, cmd.WaitDelay = c.Env, waitDelay
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
 	err := cmd.Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
+	if err == nil {
 		return 0, nil
-	case ctx.Err() != nil:
+	}
+	if ctx.Err() != nil {
 		return -1, ctx.Err()
-	case errors.As(err, &exit) && exit.Exited():
-		return exit.ExitCode(), nil
+	}
+	if e, ok := errors.AsType[*exec.ExitError](err); ok && e.Exited() {
+		return e.ExitCode(), nil
 	}
 	return -1, err
 }
@@ -104,10 +104,10 @@ type Command struct {
 	// a later one wins. Without them compose does not read .env either, so
 	// the compose files see the variables the manifest sees.
 	EnvFiles []string
-	// AllProfiles turns on every profile of the compose files. Without it
+	// allProfiles turns on every profile of the compose files. Without it
 	// compose sees those of COMPOSE_PROFILES, which may be others than when
 	// the stand started, and down leaves the services of the rest.
-	AllProfiles bool
+	allProfiles bool
 	// Vars are extra variables for the compose files: environ.SourceVar
 	// and compose.env. They win over the environment and the env files.
 	Vars map[string]string
@@ -134,15 +134,11 @@ func New(env *environ.Env, run Runner) (*Command, error) {
 	for i, f := range m.EnvFiles {
 		envFiles[i] = m.Path(f)
 	}
-	vars := maps.Clone(m.Compose.Env)
+	vars := map[string]string{}
 	if env.Source != "" {
-		if vars == nil {
-			vars = map[string]string{}
-		}
-		if _, ok := vars[environ.SourceVar]; !ok {
-			vars[environ.SourceVar] = env.Source
-		}
+		vars[environ.SourceVar] = env.Source
 	}
+	maps.Copy(vars, m.Compose.Env)
 	return &Command{
 		Project:  env.ID(),
 		Dir:      m.Paths.Root,
@@ -273,10 +269,10 @@ func firstFile(dir string, names []string) (string, bool) {
 	return "", false
 }
 
-// Args returns the arguments of docker for the compose command args:
+// args returns the arguments of docker for the compose command args:
 // "compose", the project, the files, the env files and the profiles, then
 // args.
-func (c *Command) Args(args ...string) []string {
+func (c *Command) args(args ...string) []string {
 	a := []string{"compose", "--project-name", c.Project}
 	if c.Dir != "" {
 		a = append(a, "--project-directory", c.Dir)
@@ -287,7 +283,7 @@ func (c *Command) Args(args ...string) []string {
 	for _, f := range c.EnvFiles {
 		a = append(a, "--env-file", f)
 	}
-	if c.AllProfiles {
+	if c.allProfiles {
 		a = append(a, "--profile", "*")
 	}
 	return append(a, args...)
@@ -301,14 +297,12 @@ var controlled = []string{
 	"COMPOSE_PROJECT_NAME",
 }
 
-// Env returns the environment of the command: Environ without the variables
+// env returns the environment of the command: Environ without the variables
 // stend controls, then Vars, COMPOSE_PROJECT_NAME and, without env files,
 // COMPOSE_DISABLE_ENV_FILE.
-func (c *Command) Env() []string {
-	set := maps.Clone(c.Vars)
-	if set == nil {
-		set = map[string]string{}
-	}
+func (c *Command) env() []string {
+	set := map[string]string{}
+	maps.Copy(set, c.Vars)
 	set["COMPOSE_PROJECT_NAME"] = c.Project
 	if len(c.EnvFiles) == 0 {
 		set["COMPOSE_DISABLE_ENV_FILE"] = "1"
@@ -339,7 +333,7 @@ func (c *Command) Run(ctx context.Context, s environ.Stdio, args ...string) erro
 	if len(args) > 0 {
 		name += " " + args[0]
 	}
-	return c.run(ctx, name, c.Args(args...), s)
+	return c.run(ctx, name, c.args(args...), s)
 }
 
 // Output runs the compose command args and returns its stdout. Its stderr
@@ -350,11 +344,44 @@ func (c *Command) Output(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), err
 }
 
+// docker runs docker with args, not a compose command of the stand, and
+// returns its stdout; name is the command as errors show it.
+func (c *Command) docker(ctx context.Context, name string,
+	args ...string) (string, error) {
+	var out bytes.Buffer
+	err := c.run(ctx, name, args, environ.Stdio{Stdout: &out})
+	return out.String(), err
+}
+
+// dockerPS returns the lines docker ps writes in format, one for every
+// container, running or not, that has label, name=value. Empty lines are
+// left out.
+func (c *Command) dockerPS(ctx context.Context, label,
+	format string) ([]string, error) {
+	out, err := c.docker(ctx, "docker ps", "ps", "--all",
+		"--filter", "label="+label, "--format", format)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for line := range strings.Lines(out) {
+		if line = strings.TrimRight(line, "\r\n"); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines, nil
+}
+
+// labelField returns the value of label in a format of docker ps.
+func labelField(label string) string {
+	return `{{.Label "` + label + `"}}`
+}
+
 // run runs docker with args; name is the command as errors show it.
 func (c *Command) run(ctx context.Context, name string, args []string,
 	s environ.Stdio) error {
 	cmd := Cmd{
-		Name: "docker", Args: args, Env: c.Env(),
+		Name: "docker", Args: args, Env: c.env(),
 		Stdin: s.Stdin, Stdout: s.Stdout, Stderr: s.Stderr,
 	}
 	var stderr bytes.Buffer
@@ -379,23 +406,22 @@ func (c *Command) run(ctx context.Context, name string, args []string,
 }
 
 // CheckVersion checks that docker and its compose plugin are installed and
-// that compose is MinVersion or later, and returns the version of compose.
+// that compose is minVersion or later, and returns the version of compose.
 // Each problem is one line that says what stend needs.
 func (c *Command) CheckVersion(ctx context.Context) (string, error) {
-	var out bytes.Buffer
-	err := c.run(ctx, "docker compose version",
-		[]string{"compose", "version", "--short"}, environ.Stdio{Stdout: &out})
-	var e *Error
-	switch {
-	case errors.Is(err, ErrNoDocker):
+	out, err := c.docker(ctx, "docker compose version", "compose", "version",
+		"--short")
+	if errors.Is(err, ErrNoDocker) {
 		return "", ErrNoDocker
-	case errors.As(err, &e):
+	}
+	if e, ok := errors.AsType[*Error](err); ok {
 		return "", fmt.Errorf("docker compose is not available (%s): stend "+
-			"needs compose %s or later", firstLine(e.Stderr, e.Error()), MinVersion)
-	case err != nil:
+			"needs compose %s or later", firstLine(e.Stderr, e.Error()), minVersion)
+	}
+	if err != nil {
 		return "", err
 	}
-	v := strings.TrimSpace(out.String())
+	v := strings.TrimSpace(out)
 	major, minor, ok := parseVersion(v)
 	switch {
 	case !ok:
@@ -403,7 +429,7 @@ func (c *Command) CheckVersion(ctx context.Context) (string, error) {
 			"like 2.24.0", v)
 	case major < minMajor || major == minMajor && minor < minMinor:
 		return "", fmt.Errorf("docker compose %s is too old: stend needs "+
-			"compose %s or later", v, MinVersion)
+			"compose %s or later", v, minVersion)
 	}
 	return v, nil
 }
@@ -426,14 +452,12 @@ func (c *Command) ServerVersion(ctx context.Context) (string, error) {
 // it in errors.
 func (c *Command) server(ctx context.Context, field,
 	what string) (string, error) {
-	var out bytes.Buffer
-	err := c.run(ctx, "docker version",
-		[]string{"version", "--format", "{{.Server." + field + "}}"},
-		environ.Stdio{Stdout: &out})
+	out, err := c.docker(ctx, "docker version", "version", "--format",
+		"{{.Server."+field+"}}")
 	if err != nil {
 		return "", err
 	}
-	v := strings.TrimSpace(out.String())
+	v := strings.TrimSpace(out)
 	if v == "" {
 		return "", fmt.Errorf("docker version: the Docker server did not "+
 			"name its %s", what)
@@ -469,9 +493,9 @@ func firstLine(s, def string) string {
 // `docker compose config --format json`: the compose files merged, with
 // their variables expanded and their paths absolute.
 type Config struct {
-	Services map[string]Service `json:"services"`
-	Networks map[string]Network `json:"networks"`
-	Volumes  map[string]Volume  `json:"volumes"`
+	Services map[string]Service  `json:"services"`
+	Networks map[string]Resource `json:"networks"`
+	Volumes  map[string]Resource `json:"volumes"`
 }
 
 // Service is a service of the compose files.
@@ -524,15 +548,10 @@ type Healthcheck struct {
 	Disable bool `json:"disable"`
 }
 
-// Network is a network of the compose files. Name is the name it gets in
-// Docker; compose sets it to <project>_<key> unless the files fix it.
-type Network struct {
-	Name     string `json:"name"`
-	External bool   `json:"external"`
-}
-
-// Volume is a named volume of the compose files; Name as for Network.
-type Volume struct {
+// Resource is a network or a named volume of the compose files. Name is the
+// name it gets in Docker; compose sets it to <project>_<key> unless the
+// files fix it.
+type Resource struct {
 	Name     string `json:"name"`
 	External bool   `json:"external"`
 }

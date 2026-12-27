@@ -3,6 +3,7 @@
 package manifest
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -77,14 +78,9 @@ func (s *Source) UnmarshalYAML(n *yaml.Node) error {
 		*s = Source{Path: n.Value}
 		return nil
 	}
-	var v struct {
-		Git string `yaml:"git"`
-	}
-	if err := n.Decode(&v); err != nil {
-		return err
-	}
-	*s = Source{Git: v.Git}
-	return nil
+	type plain Source // without this method
+	*s = Source{}
+	return n.Decode((*plain)(s))
 }
 
 // Build is the build on the host, before compose builds the images.
@@ -483,30 +479,27 @@ func show(n *yaml.Node) string {
 func yamlFields(t reflect.Type) map[string]reflect.Type {
 	fields := map[string]reflect.Type{}
 	for f := range t.Fields() {
-		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
-		if !f.IsExported() || name == "" || name == "-" {
-			continue
+		if name, ok := yamlName(f); ok {
+			fields[name] = f.Type
 		}
-		fields[name] = f.Type
 	}
 	return fields
 }
 
+// yamlName returns the key of the field f in the files; ok is false for a
+// field that is not read from them.
+func yamlName(f reflect.StructField) (name string, ok bool) {
+	name, _, _ = strings.Cut(f.Tag.Get("yaml"), ",")
+	return name, f.IsExported() && name != "" && name != "-"
+}
+
 func (m *Manifest) setDefaults() {
-	if m.Dir == "" {
-		m.Dir = DefaultDir
-	}
-	if m.Report == "" {
-		m.Report = DefaultReport
-	}
-	if m.Stend.Service == "" {
-		m.Stend.Service = DefaultStendService
-	}
-	if m.Stend.Port == 0 {
-		m.Stend.Port = DefaultStendPort
-	}
-	if m.Coverage != nil && m.Coverage.Dir == "" {
-		m.Coverage.Dir = DefaultCoverDir
+	m.Dir = cmp.Or(m.Dir, DefaultDir)
+	m.Report = cmp.Or(m.Report, DefaultReport)
+	m.Stend.Service = cmp.Or(m.Stend.Service, DefaultStendService)
+	m.Stend.Port = cmp.Or(m.Stend.Port, DefaultStendPort)
+	if m.Coverage != nil {
+		m.Coverage.Dir = cmp.Or(m.Coverage.Dir, DefaultCoverDir)
 	}
 }
 
@@ -536,12 +529,10 @@ func (m *Manifest) validate() error {
 	}
 	if m.App.Port == 0 {
 		errs = append(errs, m.Problem("app.port", "required"))
-	} else if err := m.checkPort("app.port", m.App.Port); err != nil {
-		errs = append(errs, err)
+	} else {
+		errs = append(errs, m.checkPort("app.port", m.App.Port))
 	}
-	if err := m.checkPort("stend.port", m.Stend.Port); err != nil {
-		errs = append(errs, err)
-	}
+	errs = append(errs, m.checkPort("stend.port", m.Stend.Port))
 	if p := m.Parallel; p != nil && (*p < 1 || *p > MaxParallel) {
 		errs = append(errs, m.Problem("parallel",
 			"%d: want a number of copies from 1 to %d", *p, MaxParallel))

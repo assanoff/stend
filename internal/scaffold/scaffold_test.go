@@ -65,7 +65,7 @@ func (f *fakeCompose) run(_ context.Context, c compose.Cmd) (int, error) {
 	case f.err != nil:
 		return -1, f.err
 	case f.fail != "" || rawCall && f.rawFail != "":
-		fmt.Fprint(c.Stderr, f.fail+f.rawFail)
+		_, _ = fmt.Fprint(c.Stderr, f.fail+f.rawFail)
 		return 1, nil
 	case rawCall:
 		_, _ = c.Stdout.Write(f.raw)

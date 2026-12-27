@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,9 +35,9 @@ func pruneHost(down reply, containers ...hostContainer) func(string) reply {
 		for _, c := range containers {
 			switch {
 			case key == environ.ManagedLabel && c.managed == value:
-				out.WriteString(c.project + "\n")
+				fmt.Fprintln(&out, c.project)
 			case key == projectLabel && c.project == value:
-				out.WriteString(c.managed + "\t" + c.dir + "\n")
+				fmt.Fprintf(&out, "%s\t%s\n", c.managed, c.dir)
 			}
 		}
 		return reply{stdout: out.String()}

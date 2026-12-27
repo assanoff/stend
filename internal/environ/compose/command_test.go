@@ -74,7 +74,7 @@ func TestNew_Args(t *testing.T) {
 		"--env-file", "/etc/stend/shared.env",
 		"up", "-d",
 	}
-	if got := c.Args("up", "-d"); !slices.Equal(got, want) {
+	if got := c.args("up", "-d"); !slices.Equal(got, want) {
 		t.Errorf("Args:\n got %q\nwant %q", got, want)
 	}
 
@@ -86,7 +86,7 @@ func TestNew_Args(t *testing.T) {
 	if c.Project != "stend-orders-api_copy-2" {
 		t.Errorf("project of a copy = %q, want stend-orders-api_copy-2", c.Project)
 	}
-	if got := c.Args()[2]; got != "stend-orders-api_copy-2" {
+	if got := c.args()[2]; got != "stend-orders-api_copy-2" {
 		t.Errorf("--project-name %q, want stend-orders-api_copy-2", got)
 	}
 }
@@ -234,7 +234,7 @@ func TestEnv(t *testing.T) {
 		"COMPOSE_PROJECT_NAME=stend-orders-api",
 		"DOCKERFILE=Dockerfile.local",
 	}
-	if got := c.Env(); !slices.Equal(got, want) {
+	if got := c.env(); !slices.Equal(got, want) {
 		t.Errorf("Env with env files:\n got %q\nwant %q", got, want)
 	}
 
@@ -248,10 +248,10 @@ func TestEnv(t *testing.T) {
 		"COMPOSE_PROJECT_NAME=stend-orders-api",
 		"DOCKERFILE=Dockerfile.local",
 	}
-	if got := c.Env(); !slices.Equal(got, want) {
+	if got := c.env(); !slices.Equal(got, want) {
 		t.Errorf("Env without env files:\n got %q\nwant %q", got, want)
 	}
-	if args := c.Args("config"); slices.Contains(args, "--env-file") {
+	if args := c.args("config"); slices.Contains(args, "--env-file") {
 		t.Errorf("Args without env files: %q", args)
 	}
 }
@@ -263,7 +263,7 @@ func TestEnv_Source(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Env(); !slices.Contains(got, "STEND_SOURCE=/src/orders-api") {
+	if got := c.env(); !slices.Contains(got, "STEND_SOURCE=/src/orders-api") {
 		t.Errorf("Env lacks the source: %q", got)
 	}
 	if _, ok := env.Manifest.Compose.Env[environ.SourceVar]; ok {
@@ -275,7 +275,7 @@ func TestEnv_Source(t *testing.T) {
 	if c, err = New(env, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Env(); !slices.Contains(got, "STEND_SOURCE=/elsewhere") {
+	if got := c.env(); !slices.Contains(got, "STEND_SOURCE=/elsewhere") {
 		t.Errorf("Env with compose.env %s: %q", environ.SourceVar, got)
 	}
 
@@ -284,7 +284,7 @@ func TestEnv_Source(t *testing.T) {
 	if c, err = New(env, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, kv := range c.Env() {
+	for _, kv := range c.env() {
 		if strings.HasPrefix(kv, environ.SourceVar+"=") {
 			t.Errorf("Env without a source has %s", kv)
 		}
@@ -300,7 +300,7 @@ func TestEnv_ProcessEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := c.Env()
+	got := c.env()
 	if !slices.Contains(got, "STEND_COMPOSE_TEST=yes") {
 		t.Errorf("Env without Environ lacks the process environment: %q", got)
 	}
@@ -329,10 +329,10 @@ func TestRun(t *testing.T) {
 	if got.Name != "docker" {
 		t.Errorf("Name = %q, want docker", got.Name)
 	}
-	if want := c.Args("up", "-d"); !slices.Equal(got.Args, want) {
+	if want := c.args("up", "-d"); !slices.Equal(got.Args, want) {
 		t.Errorf("Args = %q, want %q", got.Args, want)
 	}
-	if want := c.Env(); !slices.Equal(got.Env, want) {
+	if want := c.env(); !slices.Equal(got.Env, want) {
 		t.Errorf("Env = %q, want %q", got.Env, want)
 	}
 	if got.Stdin != in || got.Stderr != io.Discard {
@@ -376,7 +376,7 @@ func TestConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := c.Args("config", "--format", "json"); !slices.Equal(r.cmds[0].Args, want) {
+	if want := c.args("config", "--format", "json"); !slices.Equal(r.cmds[0].Args, want) {
 		t.Errorf("Args = %q, want %q", r.cmds[0].Args, want)
 	}
 
@@ -438,7 +438,7 @@ func TestConfig(t *testing.T) {
 			t.Errorf("service %s:\n got %+v\nwant %+v", name, got, want)
 		}
 	}
-	networks := map[string]Network{
+	networks := map[string]Resource{
 		"backend": {Name: "orders-net"},
 		"default": {Name: "orders-api_default"},
 		"ext":     {Name: "shared", External: true},
@@ -446,7 +446,7 @@ func TestConfig(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Networks, networks) {
 		t.Errorf("Networks:\n got %+v\nwant %+v", cfg.Networks, networks)
 	}
-	volumes := map[string]Volume{
+	volumes := map[string]Resource{
 		"data":   {Name: "orders-data"},
 		"extvol": {Name: "extvol", External: true},
 		"pgdata": {Name: "orders-api_pgdata"},

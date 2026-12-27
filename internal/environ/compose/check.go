@@ -23,7 +23,7 @@ import (
 //     app.health there;
 //   - a sidecar the compose files describe publishes stend.port: up waits
 //     for its health there, and stend suite reaches its API there;
-//   - a generated sidecar has an image and module keys WriteSidecar can
+//   - a generated sidecar has an image and module keys writeSidecar can
 //     write, its API is not on the port of its mock engine, and the
 //     application has a network of the stand for it to join.
 func Check(env *environ.Env, cfg *Config, version string) error {
@@ -55,15 +55,10 @@ func Check(env *environ.Env, cfg *Config, version string) error {
 			continue // a generated sidecar is not in cfg
 		}
 		key := fmt.Sprintf("reset.remigrate[%d].service", i)
-		if err := hasService(m, cfg, key, s.Service); err != nil {
-			errs = append(errs, err)
-		}
+		errs = append(errs, hasService(m, cfg, key, s.Service))
 	}
 	if name := m.Reset.Seed.Service; name != "" && name != m.Stend.Service {
-		err := hasService(m, cfg, "reset.seed.service", name)
-		if err != nil {
-			errs = append(errs, err)
-		}
+		errs = append(errs, hasService(m, cfg, "reset.seed.service", name))
 	}
 	return errors.Join(errs...)
 }

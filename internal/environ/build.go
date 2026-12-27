@@ -16,13 +16,13 @@ import (
 	"unicode"
 )
 
-// CoverFlagsVar is the variable that gives build.run the flags of go build
+// coverFlagsVar is the variable that gives build.run the flags of go build
 // for coverage: -cover and, with coverage.packages, -coverpkg; empty
 // without coverage. stend sets it for the build. A command takes it
 // unquoted, so that the flags are words of their own:
 //
 //	go build ${STEND_COVER_FLAGS} -o bin/orders-api ./cmd/orders-api
-const CoverFlagsVar = "STEND_COVER_FLAGS"
+const coverFlagsVar = "STEND_COVER_FLAGS"
 
 // waitDelay bounds the wait for the output of a canceled build command: a
 // process it started may keep the output open.
@@ -48,7 +48,7 @@ type Builder struct {
 //
 // The commands get these variables, a later one over an earlier one: those
 // of the env files, the environment of stend (env.Environ), build.env, then
-// SourceVar, unless build.env sets it, and CoverFlagsVar. So ${VAR} in
+// SourceVar, unless build.env sets it, and coverFlagsVar. So ${VAR} in
 // build.run sees what the manifest sees. GOARCH that none of them sets, or
 // sets empty, is the architecture of the Docker server.
 func (b *Builder) Build(ctx context.Context, env *Env) error {
@@ -113,11 +113,9 @@ func (b *Builder) buildEnv(ctx context.Context, env *Env) ([]string,
 			vars[k] = v
 		}
 	}
+	vars[SourceVar] = env.Source
 	maps.Copy(vars, m.Build.Env)
-	if _, ok := m.Build.Env[SourceVar]; !ok {
-		vars[SourceVar] = env.Source
-	}
-	vars[CoverFlagsVar] = coverFlags(env)
+	vars[coverFlagsVar] = coverFlags(env)
 	if vars["GOARCH"] == "" && b.Arch != nil {
 		arch, err := b.Arch(ctx)
 		if err != nil {
@@ -134,7 +132,7 @@ func (b *Builder) buildEnv(ctx context.Context, env *Env) ([]string,
 	return list, nil
 }
 
-// coverFlags returns the value of CoverFlagsVar for env: -cover with
+// coverFlags returns the value of coverFlagsVar for env: -cover with
 // coverage, and -coverpkg with the packages of coverage.packages, which may
 // be separated by commas or spaces; empty without coverage.
 func coverFlags(env *Env) string {

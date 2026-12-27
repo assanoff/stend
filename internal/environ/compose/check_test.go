@@ -42,7 +42,7 @@ func TestCheck(t *testing.T) {
 		name     string
 		yaml     string
 		services map[string]Service
-		networks map[string]Network
+		networks map[string]Resource
 		version  string // "": a release
 		want     []string
 	}{
@@ -162,7 +162,7 @@ func TestCheck(t *testing.T) {
 			yaml: base,
 			services: map[string]Service{"app": {Ports: app.Ports,
 				Networks: map[string]*Attachment{"shared": nil}}},
-			networks: map[string]Network{"shared": {External: true}},
+			networks: map[string]Resource{"shared": {External: true}},
 			want: []string{`.stend/stend.yaml:2: app.service: app has only ` +
 				`external networks in the compose files, and a generated ` +
 				`sidecar joins the networks of the application that are not ` +

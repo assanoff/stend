@@ -311,8 +311,8 @@ coverage: { packages: ./..., dir: "${COVER_DIR}" }
 	if _, ok := e.Lookup("NOPE"); ok {
 		t.Error("Lookup(NOPE) found a value")
 	}
-	if s, err := e.Expand("${DB_PASS}@${MISSING:-x}"); err != nil || s != "from env@x" {
-		t.Errorf("Env.Expand = %q, %v", s, err)
+	if s, err := expand("${DB_PASS}@${MISSING:-x}", e.Lookup); err != nil || s != "from env@x" {
+		t.Errorf("expand = %q, %v", s, err)
 	}
 
 	// the env files alone, a later file over an earlier one

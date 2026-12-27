@@ -24,13 +24,13 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 )
 
-// OverrideFile is the override file of the stand (see Override), in its
+// overrideFile is the override file of the stand (see override), in its
 // state directory.
-const OverrideFile = "override.yml"
+const overrideFile = "override.yml"
 
-// DefaultHealthTimeout is how long the driver waits for a service to get
+// defaultHealthTimeout is how long the driver waits for a service to get
 // ready, unless Driver.HealthTimeout says otherwise.
-const DefaultHealthTimeout = 2 * time.Minute
+const defaultHealthTimeout = 2 * time.Minute
 
 const (
 	// defaultPoll is how often the driver looks at a service it waits for.
@@ -77,7 +77,7 @@ type Driver struct {
 	// stderr.
 	Progress io.Writer
 	// HealthTimeout bounds the wait for a service to get ready; 0 is
-	// DefaultHealthTimeout.
+	// defaultHealthTimeout.
 	HealthTimeout time.Duration
 	// Client runs the health checks over HTTP; nil is http.DefaultClient.
 	Client *http.Client
@@ -146,27 +146,27 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 	if err := makeDirs(env); err != nil {
 		return err
 	}
-	// The project's files only: with the generated ones Override would
+	// The project's files only: with the generated ones override would
 	// take the generated sidecar for a described one.
 	cfg, err := c.Config(ctx)
 	if err != nil {
 		return err
 	}
-	override, err := Override(env, cfg)
+	data, err := override(env, cfg)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(env.StateDir(), OverrideFile)
-	if err := os.WriteFile(path, override, 0o644); err != nil {
+	path := filepath.Join(env.StateDir(), overrideFile)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return err
 	}
 	if env.Name != "" && d.Progress != nil {
 		for _, m := range sharedMounts(env, cfg) {
-			fmt.Fprintf(d.Progress, "[WARN] %s: every stand of the project "+
-				"writes there, as this copy does\n", m)
+			_, _ = fmt.Fprintf(d.Progress, "[WARN] %s: every stand of the "+
+				"project writes there, as this copy does\n", m)
 		}
 	}
-	if err := WriteSidecar(env, cfg, d.Version); err != nil {
+	if err := writeSidecar(env, cfg, d.Version); err != nil {
 		return err
 	}
 	if err := removeEnvFiles(env); err != nil {
@@ -210,12 +210,7 @@ func (d *Driver) freshCounters(ctx context.Context, c *Command,
 	if err := clearDir(env.CoverDir()); err != nil {
 		return err
 	}
-	// as Start does
-	if err := c.Run(ctx, d.progress(), "restart", "--no-deps",
-		app); err != nil {
-		return err
-	}
-	return d.wait(ctx, c, env, app)
+	return d.restart(ctx, c, env, app)
 }
 
 // clearDir removes the entries of the directory dir and keeps dir: a
@@ -300,7 +295,7 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	if err := checkOwner(ctx, c, env); err != nil {
 		return err
 	}
-	c.AllProfiles = len(c.Files) > 0 // by its name compose sees them all
+	c.allProfiles = len(c.Files) > 0 // by its name compose sees them all
 	args := []string{"down", "--remove-orphans"}
 	if volumes {
 		args = append(args, "--volumes")
@@ -310,8 +305,7 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 			"stand %s", err, c.Project))
 	}
 	err = c.Run(ctx, d.progress(), args...)
-	var e *Error
-	if !errors.As(err, &e) || len(c.Files) == 0 {
+	if _, ok := errors.AsType[*Error](err); !ok || len(c.Files) == 0 {
 		return err
 	}
 	why := "compose failed with the files of the stand " + c.Project +
@@ -327,7 +321,7 @@ func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 func (d *Driver) downByName(ctx context.Context, c *Command, args []string,
 	why string) error {
 	if d.Progress != nil {
-		fmt.Fprintf(d.Progress, "[WARN] %s by its project name\n", why)
+		_, _ = fmt.Fprintf(d.Progress, "[WARN] %s by its project name\n", why)
 	}
 	bare := byName(c.Project, c.Environ, c.Runner)
 	return bare.Run(ctx, d.progress(), args...)
@@ -406,11 +400,12 @@ func removeEnvFiles(env *environ.Env) error {
 		return err
 	}
 	for _, e := range entries {
-		if isEnvFile(e.Name()) {
-			if err := os.Remove(filepath.Join(env.StateDir(),
-				e.Name())); err != nil {
-				return err
-			}
+		if !isEnvFile(e.Name()) {
+			continue
+		}
+		err := os.Remove(filepath.Join(env.StateDir(), e.Name()))
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -424,48 +419,38 @@ func isEnvFile(name string) bool {
 // Stop stops service and keeps its container.
 func (d *Driver) Stop(ctx context.Context, env *environ.Env,
 	service string) error {
-	if err := checkService(service); err != nil {
-		return err
-	}
-	c, err := d.address(env)
+	c, err := d.addressService(env, service)
 	if err != nil {
 		return err
 	}
 	return c.Run(ctx, d.progress(), "stop", service)
 }
 
-// Start starts a stopped service again and waits until it is ready. Compose
-// restart starts a stopped container too, and unlike compose start does not
-// run again the one-shot services that service depends on, as migrations.
+// Start starts a stopped service again and waits until it is ready (see
+// restart).
 func (d *Driver) Start(ctx context.Context, env *environ.Env,
 	service string) error {
-	if err := checkService(service); err != nil {
-		return err
-	}
-	c, err := d.address(env)
+	c, err := d.addressService(env, service)
 	if err != nil {
 		return err
 	}
-	err = c.Run(ctx, d.progress(), "restart", "--no-deps", service)
-	if err != nil {
-		return err
-	}
-	return d.wait(ctx, c, env, service)
+	return d.restart(ctx, c, env, service)
 }
 
 // RestartContainer stops and starts the container of service, by compose
-// restart (see Start), and waits until it is ready; --no-deps leaves the
-// services that restart with it alone.
+// restart, which is what Start runs, and waits until it is ready.
 func (d *Driver) RestartContainer(ctx context.Context, env *environ.Env,
 	service string) error {
-	if err := checkService(service); err != nil {
-		return err
-	}
-	c, err := d.address(env)
-	if err != nil {
-		return err
-	}
-	err = c.Run(ctx, d.progress(), "restart", "--no-deps", service)
+	return d.Start(ctx, env, service)
+}
+
+// restart runs compose restart for service and waits until it is ready.
+// Compose restart starts a stopped container too, and unlike compose start
+// does not run again the one-shot services that service depends on, as
+// migrations; --no-deps leaves the services that restart with it alone.
+func (d *Driver) restart(ctx context.Context, c *Command, env *environ.Env,
+	service string) error {
+	err := c.Run(ctx, d.progress(), "restart", "--no-deps", service)
 	if err != nil {
 		return err
 	}
@@ -604,27 +589,29 @@ func (d *Driver) command(env *environ.Env) (*Command, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	has := map[string]bool{}
 	var envFiles []string
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		has[e.Name()] = true
-		if isEnvFile(e.Name()) {
-			envFiles = append(envFiles, e.Name())
-		}
-	}
-	var names []string
-	for _, name := range []string{OverrideFile, SidecarFile} {
-		if has[name] {
-			names = append(names, name)
+	for _, e := range entries { // by name: overrideFile before sidecarFile
+		path := filepath.Join(env.StateDir(), e.Name())
+		switch name := e.Name(); {
+		case e.IsDir():
+		case name == overrideFile, name == sidecarFile:
+			c.Files = append(c.Files, path)
+		case isEnvFile(name):
+			envFiles = append(envFiles, path)
 		}
 	}
-	for _, name := range append(names, envFiles...) {
-		c.Files = append(c.Files, filepath.Join(env.StateDir(), name))
-	}
+	c.Files = append(c.Files, envFiles...)
 	return c, nil
+}
+
+// addressService is address for a command about service, whose name it
+// checks first.
+func (d *Driver) addressService(env *environ.Env,
+	service string) (*Command, error) {
+	if err := checkService(service); err != nil {
+		return nil, err
+	}
+	return d.address(env)
 }
 
 // address returns the docker compose command that addresses the containers
@@ -650,9 +637,6 @@ func (d *Driver) progress() environ.Stdio {
 // progressStdio returns the streams of the commands whose output goes to
 // progress; nil drops it.
 func progressStdio(progress io.Writer) environ.Stdio {
-	if progress == nil {
-		return environ.Stdio{}
-	}
 	return environ.Stdio{Stdout: progress, Stderr: progress}
 }
 
@@ -674,7 +658,7 @@ func checkService(service string) error {
 // of env lack environ.ManagedLabel, or were started in another project
 // directory.
 func checkOwner(ctx context.Context, c *Command, env *environ.Env) error {
-	owners, err := c.owners(ctx, c.Project)
+	owners, err := c.owners(ctx)
 	if err != nil {
 		return err
 	}
@@ -700,27 +684,18 @@ type owner struct {
 	dir     string
 }
 
-// owners returns the containers of the compose project, running or not, by
-// docker ps.
-func (c *Command) owners(ctx context.Context, project string) ([]owner,
-	error) {
-	var out bytes.Buffer
-	err := c.run(ctx, "docker ps", []string{"ps", "--all",
-		"--filter", "label=" + projectLabel + "=" + project,
-		"--format", `{{.Label "` + environ.ManagedLabel + `"}}` + "\t" +
-			`{{.Label "` + workingDirLabel + `"}}`,
-	}, environ.Stdio{Stdout: &out})
+// owners returns the containers of the compose project of c, running or
+// not.
+func (c *Command) owners(ctx context.Context) ([]owner, error) {
+	lines, err := c.dockerPS(ctx, projectLabel+"="+c.Project,
+		labelField(environ.ManagedLabel)+"\t"+labelField(workingDirLabel))
 	if err != nil {
 		return nil, err
 	}
-	var owners []owner
-	for line := range strings.Lines(out.String()) {
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			continue
-		}
+	owners := make([]owner, len(lines))
+	for i, line := range lines {
 		managed, dir, _ := strings.Cut(line, "\t")
-		owners = append(owners, owner{managed: managed == "true", dir: dir})
+		owners[i] = owner{managed: managed == "true", dir: dir}
 	}
 	return owners, nil
 }
@@ -797,7 +772,7 @@ type waiting struct {
 // log.
 func (d *Driver) wait(ctx context.Context, c *Command, env *environ.Env,
 	services ...string) error {
-	timeout := cmp.Or(d.HealthTimeout, DefaultHealthTimeout)
+	timeout := cmp.Or(d.HealthTimeout, defaultHealthTimeout)
 	deadline := time.Now().Add(timeout)
 	for {
 		containers, err := c.ps(ctx, services...)
@@ -890,11 +865,7 @@ func (d *Driver) get(ctx context.Context, url string) string {
 	if err != nil {
 		return err.Error()
 	}
-	client := d.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
+	resp, err := cmp.Or(d.Client, http.DefaultClient).Do(req)
 	if err != nil {
 		return err.Error()
 	}
@@ -911,17 +882,15 @@ func (d *Driver) get(ctx context.Context, url string) string {
 func failed(ctx context.Context, c *Command, service, what string) error {
 	out, err := c.Output(ctx, "logs", "--no-color", "--tail",
 		strconv.Itoa(logTail), service)
-	var log strings.Builder
-	switch text := strings.TrimRight(string(out), "\n"); {
+	log := strings.TrimRight(string(out), "\n")
+	switch {
 	case err != nil:
-		log.WriteString("  (no log: " + err.Error() + ")")
-	case strings.TrimSpace(text) == "":
-		log.WriteString("  (the log is empty)")
+		log = "(no log: " + err.Error() + ")"
+	case strings.TrimSpace(log) == "":
+		log = "(the log is empty)"
 	default:
-		for line := range strings.Lines(text) {
-			log.WriteString("  " + line)
-		}
+		log = strings.ReplaceAll(log, "\n", "\n  ")
 	}
-	return fmt.Errorf("%s %s; the last lines of its log:\n%s", service, what,
-		log.String())
+	return fmt.Errorf("%s %s; the last lines of its log:\n  %s", service, what,
+		log)
 }

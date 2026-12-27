@@ -1,6 +1,6 @@
 // Package environ describes the environments the tests run against, the
 // stands of a project, and the drivers that start, change and remove them.
-// compose (internal/environ/compose) is the only driver in this phase.
+// compose (internal/environ/compose) is the only driver.
 package environ
 
 import (

@@ -85,12 +85,12 @@ func TestBuild_Copies(t *testing.T) {
 	bin := buildApp(t, src)
 	build := func(dirs ...string) (Summary, string) {
 		t.Helper()
-		sum, err := Build(Options{DataDirs: dirs, SrcDir: src,
-			OutDir: t.TempDir()})
+		out := t.TempDir()
+		sum, err := Build(Options{DataDirs: dirs, SrcDir: src, OutDir: out})
 		if err != nil {
 			t.Fatal(err)
 		}
-		profile, err := os.ReadFile(sum.Profile)
+		profile, err := os.ReadFile(filepath.Join(out, "coverage.out"))
 		if err != nil {
 			t.Fatal(err)
 		}

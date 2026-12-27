@@ -164,7 +164,7 @@ func (h *Hurl) run(ctx context.Context, n int, cmd []string,
 	stopped := make(chan error, 1)
 	cancelStop := context.AfterFunc(ctx, func() { stopped <- h.stop(ctx, n) })
 	code, err := h.driver.Exec(ctx, h.env, h.service(), cmd, s)
-	stopErr := error(nil)
+	var stopErr error
 	switch {
 	case !cancelStop():
 		stopErr = <-stopped
@@ -307,7 +307,7 @@ func ReplaceReport(dir string, write func(tmp string) error) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	if err := write(tmp); err != nil {
 		return err
 	}
@@ -324,14 +324,14 @@ func (h *Hurl) untarReports(ctx context.Context, dir string) error {
 			// the padding after the end of the archive
 			_, err = io.Copy(io.Discard, pr)
 		}
-		pr.CloseWithError(err)
+		_ = pr.CloseWithError(err)
 		untarred <- err
 	}()
 	var stderr bytes.Buffer
 	code, err := h.driver.Exec(ctx, h.env, h.service(),
 		[]string{"tar", "-c", "-f", "-", "-C", h.reportsDir(), "."},
 		environ.Stdio{Stdout: pw, Stderr: &stderr})
-	pw.Close()
+	_ = pw.Close()
 	errUntar := <-untarred
 	switch {
 	case err != nil:
@@ -388,7 +388,7 @@ func writeOut(path string, r io.Reader) error {
 		return err
 	}
 	if _, err := io.Copy(f, r); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return f.Close()

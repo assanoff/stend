@@ -65,21 +65,23 @@ type Result struct {
 // Print shows the result: the files, what is left to fill in and what to
 // run next.
 func (r *Result) Print(w io.Writer) {
+	var b strings.Builder
 	for _, f := range r.Written {
-		fmt.Fprintln(w, "wrote "+f)
+		fmt.Fprintf(&b, "wrote %s\n", f)
 	}
 	for _, f := range r.Skipped {
-		fmt.Fprintf(w, "left %s as it is: it is there already\n", f)
+		fmt.Fprintf(&b, "left %s as it is: it is there already\n", f)
 	}
 	if len(r.Todo) > 0 {
-		fmt.Fprintln(w, "\nleft to fill in, marked TODO in the files:")
+		b.WriteString("\nleft to fill in, marked TODO in the files:\n")
 		for _, t := range r.Todo {
-			fmt.Fprintln(w, "  "+t)
+			fmt.Fprintf(&b, "  %s\n", t)
 		}
 	}
 	if r.Next != "" {
-		fmt.Fprintln(w, "\nnext: "+r.Next)
+		fmt.Fprintf(&b, "\nnext: %s\n", r.Next)
 	}
+	_, _ = io.WriteString(w, b.String())
 }
 
 // Init writes .stend/ of the project in o.Root, or with o.Workspace its
@@ -200,12 +202,12 @@ state/
 // stops before it, init can run again.
 func (p *project) render() []file {
 	var files []file
-	if p.gen != nil {
+	if p.generated {
 		files = append(files, file{composeFile, p.composeFile()})
-		if p.gen.dockerfile != "" {
-			files = append(files, file{dockerFile, p.dockerfile()},
-				file{dockerIgnore, p.dockerignore()})
-		}
+	}
+	if p.goCmd != "" {
+		files = append(files, file{dockerFile, p.dockerfile()},
+			file{dockerIgnore, p.dockerignore()})
 	}
 	if p.smoke {
 		suite := path.Join(p.dir, smokeSuite)
@@ -230,7 +232,7 @@ func (p *project) text(file string) *text {
 
 // line writes s at the indent depth, two spaces each.
 func (t *text) line(depth int, s string) {
-	t.b.WriteString(strings.Repeat("  ", depth) + s + "\n")
+	fmt.Fprintf(&t.b, "%s%s\n", strings.Repeat("  ", depth), s)
 }
 
 // todo writes the TODO comments of key at the indent depth.
@@ -298,8 +300,7 @@ func (p *project) manifest() string {
 // stendSection writes the keys of the sidecar: the service and port of a
 // described one, else its image and modules.
 func (p *project) stendSection(t *text) {
-	var s text
-	s.todos, s.file = t.todos, t.file
+	s := p.text(t.file)
 	if p.stend != "" && p.stend != manifest.DefaultStendService {
 		s.line(1, "service: "+quote(p.stend)+"  # described in the compose files")
 	}
@@ -314,12 +315,12 @@ func (p *project) stendSection(t *text) {
 	s.todo(1, "stend.postgres")
 	if len(p.postgres) > 0 {
 		s.line(1, "postgres:  # the database of stend db and of truncate resets")
-		module(&s, "stend.postgres", p.postgres)
+		module(s, "stend.postgres", p.postgres)
 	}
 	s.todo(1, "stend.rabbitmq")
 	if len(p.rabbitmq) > 0 {
 		s.line(1, "rabbitmq:  # the broker of stend publish and of the consumers")
-		module(&s, "stend.rabbitmq", p.rabbitmq)
+		module(s, "stend.rabbitmq", p.rabbitmq)
 		s.line(1, "# consumers: [{ name: orders, exchange: orders, queue: "+
 			"stend.orders }]")
 	}
@@ -355,15 +356,15 @@ func (p *project) composeFile() string {
 	t.line(2, "build:")
 	t.todo(3, "build")
 	t.line(3, "context: ${STEND_SOURCE:-.}")
-	if p.gen.dockerfile != "" {
-		t.line(3, "dockerfile: "+p.gen.dockerfile+"  # copies the binary of "+
+	if p.goCmd != "" {
+		t.line(3, "dockerfile: "+dockerFile+"  # copies the binary of "+
 			"build.run")
 	}
 	t.line(2, `ports: ["`+strconv.Itoa(p.port)+`"]`)
 	t.todo(2, "environment")
-	if len(p.gen.dependsOn) > 0 {
+	if len(p.dependsOn) > 0 {
 		t.line(2, "depends_on:")
-		for _, d := range p.gen.dependsOn {
+		for _, d := range p.dependsOn {
 			t.line(3, d.service+": { condition: "+d.condition+" }")
 		}
 	}

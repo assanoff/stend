@@ -26,9 +26,9 @@ import (
 // ImageRepo:X.Y.Z holds stend vX.Y.Z and hurl.
 const ImageRepo = "ghcr.io/assanoff/stend"
 
-// SidecarFile is the compose file of a generated sidecar, in the state
+// sidecarFile is the compose file of a generated sidecar, in the state
 // directory of the stand next to the override file.
-const SidecarFile = "sidecar.yml"
+const sidecarFile = "sidecar.yml"
 
 const (
 	// workDir is the working directory of stend serve in the image: the
@@ -153,21 +153,21 @@ func ReleaseImage(version string) (string, bool) {
 	return ImageRepo + ":" + strings.TrimPrefix(version, "v"), true
 }
 
-// WriteSidecar adds the stend sidecar to the stand env, whose compose files
+// writeSidecar adds the stend sidecar to the stand env, whose compose files
 // give cfg, when they do not describe it (service stend.service). It writes
-// the module files of the sidecar and its compose file, SidecarFile, into
+// the module files of the sidecar and its compose file, sidecarFile, into
 // env.StateDir(); the commands of the stand take that file after the
-// override file. A described sidecar is used as is: WriteSidecar removes
+// override file. A described sidecar is used as is: writeSidecar removes
 // what an earlier generated sidecar left. version is the version of this
 // binary, for the image.
-func WriteSidecar(env *environ.Env, cfg *Config, version string) error {
+func writeSidecar(env *environ.Env, cfg *Config, version string) error {
 	m, dir := env.Manifest, env.StateDir()
-	names := []string{SidecarFile, consumerFile}
+	names := []string{sidecarFile, consumerFile}
 	for _, md := range modules {
 		names = append(names, md.file)
 	}
 	files := map[string][]byte{}
-	if _, ok := cfg.Services[m.Stend.Service]; !ok {
+	if _, described := cfg.Services[m.Stend.Service]; !described {
 		image, imageErr := SidecarImage(m, version)
 		mods, modErr := moduleFiles(m)
 		err := errors.Join(imageErr, modErr, sidecarProblems(m, cfg))
@@ -178,8 +178,8 @@ func WriteSidecar(env *environ.Env, cfg *Config, version string) error {
 		if err != nil {
 			return err
 		}
-		files = mods
-		files[SidecarFile] = data
+		maps.Copy(files, mods)
+		files[sidecarFile] = data
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -230,72 +230,18 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 	m := env.Manifest
 	app := cfg.Services[m.App.Service]
 	port := strconv.Itoa(m.Stend.Port)
-	dir := m.Path(m.Dir)
 
 	s := mapping()
 	add(s, "image", literal(image))
-	if deps := dependencies(app); len(deps.Content) > 0 {
-		add(s, "depends_on", deps)
-	}
-
-	vars := mapping()
-	for _, k := range slices.Sorted(maps.Keys(m.Vars)) {
-		add(vars, "HURL_VAR_"+k, literal(m.Vars[k]))
-	}
-	if m.Stend.Docker {
-		add(vars, "STEND_DOCKER_PROJECT", literal(env.ID()))
-	}
-	mocks := filepath.Join(dir, "mocks", "mocks.yml")
-	if fi, err := os.Stat(mocks); err == nil && fi.Mode().IsRegular() {
-		add(vars, "STEND_INITIAL_MOCKS", str(workDir+"/mocks/mocks.yml"))
-	}
-	add(vars, "STEND_PORT", str(port))
-	add(s, "environment", vars)
-
+	addFilled(s, "depends_on", dependencies(app))
+	add(s, "environment", sidecarVars(env))
 	published := "127.0.0.1::" + port
 	if env.FixedPorts {
 		published = "127.0.0.1:" + port + ":" + port
 	}
 	add(s, "ports", seq(str(published)))
-
-	networks := mapping()
-	for _, name := range slices.Sorted(maps.Keys(app.Networks)) {
-		if cfg.Networks[name].External {
-			continue
-		}
-		attach := mapping()
-		if len(m.Stend.Aliases) > 0 {
-			aliases := seq()
-			for _, a := range m.Stend.Aliases {
-				aliases.Content = append(aliases.Content, literal(a))
-			}
-			add(attach, "aliases", aliases)
-		}
-		add(networks, name, attach)
-	}
-	if len(networks.Content) > 0 {
-		add(s, "networks", networks)
-	}
-
-	mounts := seq()
-	for _, sub := range sidecarDirs {
-		src := filepath.Join(dir, sub)
-		if fi, err := os.Stat(src); err == nil && fi.IsDir() {
-			mounts.Content = append(mounts.Content,
-				bind(src, workDir+"/"+sub, false))
-		}
-	}
-	mounts.Content = append(mounts.Content, reportMounts(env)...)
-	for _, f := range slices.Sorted(maps.Keys(files)) {
-		mounts.Content = append(mounts.Content,
-			bind(filepath.Join(env.StateDir(), f), workDir+"/"+f, true))
-	}
-	if m.Stend.Docker {
-		mounts.Content = append(mounts.Content,
-			bind(dockerSocket, dockerSocket, false))
-	}
-	add(s, "volumes", mounts)
-
+	addFilled(s, "networks", sidecarNetworks(m, app, cfg.Networks))
+	add(s, "volumes", sidecarMounts(env, files))
 	health := mapping()
 	add(health, "test", seq(str("CMD"), str("wget"), str("-q"), str("-O"),
 		str("/dev/null"), str("http://localhost:"+port+sidecarHealth)))
@@ -327,6 +273,67 @@ func sidecar(env *environ.Env, cfg *Config, image string,
 	doc := mapping()
 	add(doc, "services", services)
 	return encode(doc, env.ID(), "sidecar file")
+}
+
+// sidecarVars returns the environment of the generated sidecar of the stand
+// env.
+func sidecarVars(env *environ.Env) *yaml.Node {
+	m := env.Manifest
+	vars := mapping()
+	for _, k := range slices.Sorted(maps.Keys(m.Vars)) {
+		add(vars, "HURL_VAR_"+k, literal(m.Vars[k]))
+	}
+	if m.Stend.Docker {
+		add(vars, "STEND_DOCKER_PROJECT", literal(env.ID()))
+	}
+	mocks := filepath.Join(m.Path(m.Dir), "mocks", "mocks.yml")
+	if fi, err := os.Stat(mocks); err == nil && fi.Mode().IsRegular() {
+		add(vars, "STEND_INITIAL_MOCKS", str(workDir+"/mocks/mocks.yml"))
+	}
+	add(vars, "STEND_PORT", str(strconv.Itoa(m.Stend.Port)))
+	return vars
+}
+
+// sidecarNetworks returns the networks of the generated sidecar: those of
+// the application app that are not external, with the aliases of m.
+func sidecarNetworks(m *manifest.Manifest, app Service,
+	networks map[string]Resource) *yaml.Node {
+	aliases := seq()
+	for _, a := range m.Stend.Aliases {
+		aliases.Content = append(aliases.Content, literal(a))
+	}
+	joined := mapping()
+	for _, name := range slices.Sorted(maps.Keys(app.Networks)) {
+		if networks[name].External {
+			continue
+		}
+		attach := mapping()
+		addFilled(attach, "aliases", aliases)
+		add(joined, name, attach)
+	}
+	return joined
+}
+
+// sidecarMounts returns the mounts of the generated sidecar of the stand
+// env, whose module files are files.
+func sidecarMounts(env *environ.Env, files map[string][]byte) *yaml.Node {
+	m := env.Manifest
+	var mounts []*yaml.Node
+	for _, sub := range sidecarDirs {
+		src := filepath.Join(m.Path(m.Dir), sub)
+		if fi, err := os.Stat(src); err == nil && fi.IsDir() {
+			mounts = append(mounts, bind(src, workDir+"/"+sub, false))
+		}
+	}
+	mounts = append(mounts, reportMounts(env)...)
+	for _, f := range slices.Sorted(maps.Keys(files)) {
+		mounts = append(mounts,
+			bind(filepath.Join(env.StateDir(), f), workDir+"/"+f, true))
+	}
+	if m.Stend.Docker {
+		mounts = append(mounts, bind(dockerSocket, dockerSocket, false))
+	}
+	return seq(mounts...)
 }
 
 // hashFiles returns a hash of the names and the contents of files.
@@ -429,8 +436,8 @@ func envFile(m *manifest.Manifest, md module,
 		}
 	}
 	var b strings.Builder
-	b.WriteString("# Written by stend from " + md.key +
-		" of the manifest on every up: edits are lost.\n")
+	fmt.Fprintf(&b, "# Written by stend from %s of the manifest on every up: "+
+		"edits are lost.\n", md.key)
 	for _, k := range known {
 		v, ok := values[k]
 		if !ok {
@@ -448,7 +455,7 @@ func envFile(m *manifest.Manifest, md module,
 				"ends in \" or \\ cannot hold a space in %s", md.file))
 			continue
 		}
-		b.WriteString(k + "=" + ev + "\n")
+		fmt.Fprintf(&b, "%s=%s\n", k, ev)
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)

@@ -1,12 +1,10 @@
 package compose
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 
 	"github.com/assanoff/stend/internal/environ"
 )
@@ -53,19 +51,14 @@ type Pruner struct {
 // projects with a container that carries environ.ManagedLabel. Projects
 // without such a container are not looked at.
 func (p *Pruner) Stands(ctx context.Context) ([]Stand, error) {
-	out, err := p.ps(ctx, environ.ManagedLabel+"=true",
-		`{{.Label "`+projectLabel+`"}}`)
+	docker := &Command{Environ: p.Environ, Runner: p.Runner}
+	ids, err := docker.dockerPS(ctx, environ.ManagedLabel+"=true",
+		labelField(projectLabel))
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	for line := range strings.Lines(out) {
-		id := strings.TrimSpace(line)
-		if id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
 	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	stands := make([]Stand, 0, len(ids))
 	for _, id := range ids {
 		s, err := p.stand(ctx, id)
@@ -82,7 +75,7 @@ func (p *Pruner) Stands(ctx context.Context) ([]Stand, error) {
 // stand returns the stand id with all the containers of its compose
 // project, with the label or without it.
 func (p *Pruner) stand(ctx context.Context, id string) (Stand, error) {
-	owners, err := p.docker().owners(ctx, id)
+	owners, err := byName(id, p.Environ, p.Runner).owners(ctx)
 	if err != nil {
 		return Stand{}, err
 	}
@@ -96,29 +89,9 @@ func (p *Pruner) stand(ctx context.Context, id string) (Stand, error) {
 		}
 	}
 	slices.Sort(s.Dirs)
-	s.Gone = len(s.Dirs) > 0
-	for _, dir := range s.Dirs {
-		if !gone(dir) {
-			s.Gone = false
-		}
-	}
+	there := func(dir string) bool { return !gone(dir) }
+	s.Gone = len(s.Dirs) > 0 && !slices.ContainsFunc(s.Dirs, there)
 	return s, nil
-}
-
-// docker returns the command that runs docker for p, with no project.
-func (p *Pruner) docker() *Command {
-	return &Command{Environ: p.Environ, Runner: p.Runner}
-}
-
-// ps runs docker ps over all containers that match the label filter and
-// returns its output in format, a line a container.
-func (p *Pruner) ps(ctx context.Context, filter, format string) (string,
-	error) {
-	var out bytes.Buffer
-	err := p.docker().run(ctx, "docker ps", []string{"ps", "--all",
-		"--filter", "label=" + filter, "--format", format},
-		environ.Stdio{Stdout: &out})
-	return out.String(), err
 }
 
 // Remove removes the stand id with its containers, networks and volumes, by

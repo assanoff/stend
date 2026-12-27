@@ -24,7 +24,7 @@ const (
 	coverReportTarget = "/opt/stend/report/coverage"
 )
 
-// Override returns the override file of the stand env: a compose file given
+// override returns the override file of the stand env: a compose file given
 // after the compose files of the project, whose config is cfg. It lets
 // copies of a stand run side by side on one machine without editing the
 // compose files:
@@ -45,7 +45,7 @@ const (
 //
 // The mounts are bind mounts of the long syntax: compose does not create
 // their directories, the driver does before it starts the stand.
-func Override(env *environ.Env, cfg *Config) ([]byte, error) {
+func override(env *environ.Env, cfg *Config) ([]byte, error) {
 	m := env.Manifest
 	if err := hasService(m, cfg, "app.service", m.App.Service); err != nil {
 		return nil, err
@@ -65,25 +65,8 @@ func Override(env *environ.Env, cfg *Config) ([]byte, error) {
 	doc := mapping()
 	add(doc, "services", services)
 
-	networks := mapping()
-	for _, name := range slices.Sorted(maps.Keys(cfg.Networks)) {
-		if n := cfg.Networks[name]; !n.External && fixed(n.Name, project) {
-			add(networks, name, dropName())
-		}
-	}
-	if len(networks.Content) > 0 {
-		add(doc, "networks", networks)
-	}
-	volumes := mapping()
-	for _, name := range slices.Sorted(maps.Keys(cfg.Volumes)) {
-		if v := cfg.Volumes[name]; !v.External && fixed(v.Name, project) {
-			add(volumes, name, dropName())
-		}
-	}
-	if len(volumes.Content) > 0 {
-		add(doc, "volumes", volumes)
-	}
-
+	addFilled(doc, "networks", dropNames(cfg.Networks, project))
+	addFilled(doc, "volumes", dropNames(cfg.Volumes, project))
 	return encode(doc, project, "override file")
 }
 
@@ -118,10 +101,7 @@ func service(env *environ.Env, cfg *Config, name string) *yaml.Node {
 		add(n, "ports", ephemeral(s.Ports))
 	}
 	if dropped {
-		aliases := aliasNetworks(name, s, cfg.Networks)
-		if len(aliases.Content) > 0 {
-			add(n, "networks", aliases)
-		}
+		addFilled(n, "networks", aliasNetworks(name, s, cfg.Networks))
 	}
 	add(n, "labels", managed())
 
@@ -186,7 +166,7 @@ func managed() *yaml.Node {
 // every copy of the stand joins them, and a name there would lead to any of
 // the copies. A service in the network of another container has no aliases.
 func aliasNetworks(name string, s Service,
-	networks map[string]Network) *yaml.Node {
+	networks map[string]Resource) *yaml.Node {
 	n := mapping()
 	if s.NetworkMode != "" || s.ContainerName == name {
 		return n
@@ -266,11 +246,18 @@ func bind(source, target string, readOnly bool) *yaml.Node {
 	return n
 }
 
-// dropName returns the change of a network or volume that drops its name.
-func dropName() *yaml.Node {
-	n := mapping()
-	add(n, "name", reset())
-	return n
+// dropNames returns the changes that drop the fixed names of resources, the
+// networks or the volumes of the compose files, for the compose project.
+func dropNames(resources map[string]Resource, project string) *yaml.Node {
+	changes := mapping()
+	for _, key := range slices.Sorted(maps.Keys(resources)) {
+		if r := resources[key]; !r.External && fixed(r.Name, project) {
+			drop := mapping()
+			add(drop, "name", reset())
+			add(changes, key, drop)
+		}
+	}
+	return changes
 }
 
 // reset is !reset null: the key goes, as if the files before never set it.
@@ -309,4 +296,12 @@ func seq(items ...*yaml.Node) *yaml.Node {
 // add adds key and its value to the mapping m.
 func add(m *yaml.Node, key string, v *yaml.Node) {
 	m.Content = append(m.Content, str(key), v)
+}
+
+// addFilled is add for a mapping or a list v that may be empty: then it adds
+// nothing.
+func addFilled(m *yaml.Node, key string, v *yaml.Node) {
+	if len(v.Content) > 0 {
+		add(m, key, v)
+	}
 }

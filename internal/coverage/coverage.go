@@ -15,6 +15,7 @@ package coverage
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -47,7 +47,6 @@ type Summary struct {
 	Covered    int
 	Files      int
 	IndexPath  string
-	Profile    string
 	// LeftOut are the packages of the module, sorted, that the profile has
 	// and the sources do not, as after a change of the sources since the
 	// build: their files are not in the report.
@@ -56,10 +55,15 @@ type Summary struct {
 
 // Percent returns the share of covered statements.
 func (s Summary) Percent() float64 {
-	if s.Statements == 0 {
+	return percent(s.Covered, s.Statements)
+}
+
+// percent returns the share of covered among stmts statements.
+func percent(covered, stmts int) float64 {
+	if stmts == 0 {
 		return 0
 	}
-	return float64(s.Covered) * 100 / float64(s.Statements)
+	return float64(covered) * 100 / float64(stmts)
 }
 
 // block is one coverage profile block (a line range with a statement count).
@@ -79,16 +83,13 @@ type fileCov struct {
 }
 
 func (f *fileCov) percent() float64 {
-	if f.stmts == 0 {
-		return 0
-	}
-	return float64(f.covered) * 100 / float64(f.stmts)
+	return percent(f.covered, f.stmts)
 }
 
 // Build builds the whole report: textfmt → parsing → html.
 func Build(o Options) (Summary, error) {
 	if len(o.DataDirs) == 0 || slices.Contains(o.DataDirs, "") || o.SrcDir == "" || o.OutDir == "" {
-		return Summary{}, fmt.Errorf("coverage: --data, --src and --out are required")
+		return Summary{}, errors.New("coverage: --data, --src and --out are required")
 	}
 	// `go tool covdata` and `go list` run with Dir=SrcDir, so relative data and
 	// report paths would resolve against the service sources rather than the
@@ -116,12 +117,12 @@ func Build(o Options) (Summary, error) {
 	}
 
 	profile := filepath.Join(o.OutDir, "coverage.out")
-	if err := run(o.SrcDir, "go", "tool", "covdata", "textfmt",
+	if _, err := runGo(o.SrcDir, "tool", "covdata", "textfmt",
 		"-i="+strings.Join(dataDirs, ","), "-o="+profile); err != nil {
 		return Summary{}, fmt.Errorf("go tool covdata textfmt: %w", err)
 	}
 	// The standard report alongside: without it there's nothing to cross-check if our renderer lies.
-	_ = run(o.SrcDir, "go", "tool", "cover", "-html="+profile, "-o="+filepath.Join(o.OutDir, "coverage-go.html"))
+	_, _ = runGo(o.SrcDir, "tool", "cover", "-html="+profile, "-o="+filepath.Join(o.OutDir, "coverage-go.html"))
 
 	files, err := parseProfile(profile)
 	if err != nil {
@@ -151,9 +152,11 @@ func Build(o Options) (Summary, error) {
 		f.outName = strings.ReplaceAll(f.relPath, "/", "__") + ".html"
 		list = append(list, f)
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].relPath < list[j].relPath })
+	slices.SortFunc(list, func(a, b *fileCov) int {
+		return strings.Compare(a.relPath, b.relPath)
+	})
 
-	sum := Summary{Files: len(list), IndexPath: filepath.Join(o.OutDir, "index.html"), Profile: profile,
+	sum := Summary{Files: len(list), IndexPath: filepath.Join(o.OutDir, "index.html"),
 		LeftOut: slices.Sorted(maps.Keys(leftOut))}
 	for _, f := range list {
 		sum.Statements += f.stmts
@@ -174,7 +177,7 @@ func Build(o Options) (Summary, error) {
 func hasCounters(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("coverage: data directory %s is not accessible: %w", dir, err)
+		return fmt.Errorf("read the coverage data: %w", err)
 	}
 	var meta, counters int
 	for _, e := range entries {
@@ -217,20 +220,9 @@ func parseProfile(path string) (map[string]*fileCov, error) {
 		if colon < 0 {
 			continue
 		}
-		name, rest := line[:colon], line[colon+1:]
-		fields := strings.Fields(rest)
-		if len(fields) != 3 {
-			continue
-		}
-		rng := strings.Split(fields[0], ",")
-		if len(rng) != 2 {
-			continue
-		}
-		startLine, err1 := strconv.Atoi(strings.SplitN(rng[0], ".", 2)[0])
-		endLine, err2 := strconv.Atoi(strings.SplitN(rng[1], ".", 2)[0])
-		numStmt, err3 := strconv.Atoi(fields[1])
-		count, err4 := strconv.Atoi(fields[2])
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+		name := line[:colon]
+		b, ok := parseBlock(line[colon+1:])
+		if !ok {
 			continue
 		}
 
@@ -239,13 +231,31 @@ func parseProfile(path string) (map[string]*fileCov, error) {
 			f = &fileCov{importPath: filepath.ToSlash(filepath.Dir(name)), relPath: name}
 			out[name] = f
 		}
-		f.blocks = append(f.blocks, block{startLine: startLine, endLine: endLine, numStmt: numStmt, count: count})
-		f.stmts += numStmt
-		if count > 0 {
-			f.covered += numStmt
+		f.blocks = append(f.blocks, b)
+		f.stmts += b.numStmt
+		if b.count > 0 {
+			f.covered += b.numStmt
 		}
 	}
 	return out, sc.Err()
+}
+
+// parseBlock reads the part of a profile line after the file name; ok is
+// false when it is not one.
+func parseBlock(s string) (_ block, ok bool) {
+	fields := strings.Fields(s)
+	if len(fields) != 3 {
+		return block{}, false
+	}
+	start, end, _ := strings.Cut(fields[0], ",")
+	start, _, _ = strings.Cut(start, ".")
+	end, _, _ = strings.Cut(end, ".")
+	startLine, err1 := strconv.Atoi(start)
+	endLine, err2 := strconv.Atoi(end)
+	numStmt, err3 := strconv.Atoi(fields[1])
+	count, err4 := strconv.Atoi(fields[2])
+	return block{startLine: startLine, endLine: endLine, numStmt: numStmt, count: count},
+		errors.Join(err1, err2, err3, err4) == nil
 }
 
 // packages are the packages of the sources.
@@ -269,14 +279,14 @@ func (p *packages) inModule(importPath string) bool {
 // package that cannot be built, for a module that is not on this machine or
 // an error in its files, does not cost the report the others (-e).
 func listPackages(srcDir string) (*packages, error) {
-	out, err := output(srcDir, "go", "list", "-e", "-find",
+	out, err := runGo(srcDir, "list", "-e", "-find",
 		"-json=ImportPath,Dir,Module,Error", "./...")
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}
 	pkgs := &packages{dirs: map[string]string{}, modules: map[string]bool{}}
 	var failed error
-	dec := json.NewDecoder(strings.NewReader(out))
+	dec := json.NewDecoder(bytes.NewReader(out))
 	for {
 		var p struct {
 			ImportPath, Dir string
@@ -324,28 +334,18 @@ const (
 func lineStates(f *fileCov, total int) ([]lineState, []int) {
 	states := make([]lineState, total+1)
 	counts := make([]int, total+1)
-	hit := make([]bool, total+1)
 	miss := make([]bool, total+1)
 	for _, b := range f.blocks {
-		for l := b.startLine; l <= b.endLine && l <= total; l++ {
-			if l < 1 {
-				continue
-			}
-			if b.count > 0 {
-				hit[l] = true
-				if b.count > counts[l] {
-					counts[l] = b.count
-				}
-			} else {
-				miss[l] = true
-			}
+		for l := max(b.startLine, 1); l <= min(b.endLine, total); l++ {
+			counts[l] = max(counts[l], b.count)
+			miss[l] = miss[l] || b.count == 0
 		}
 	}
 	for l := 1; l <= total; l++ {
-		switch {
-		case hit[l] && miss[l]:
+		switch hit := counts[l] > 0; {
+		case hit && miss[l]:
 			states[l] = linePartial
-		case hit[l]:
+		case hit:
 			states[l] = lineCovered
 		case miss[l]:
 			states[l] = lineUncovered
@@ -354,19 +354,13 @@ func lineStates(f *fileCov, total int) ([]lineState, []int) {
 	return states, counts
 }
 
-func run(dir, name string, args ...string) error {
-	cmd := exec.Command(name, args...)
+// runGo runs the go command in dir and returns its stdout; its stderr is
+// shown as it comes.
+func runGo(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
-}
-
-func output(dir, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
-	cmd.Stderr = os.Stderr
-	b, err := cmd.Output()
-	return string(b), err
+	return cmd.Output()
 }
 
 func esc(s string) string { return html.EscapeString(s) }

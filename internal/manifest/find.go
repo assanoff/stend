@@ -243,7 +243,7 @@ func warn(path, who string) {
 	if _, ok := warned.LoadOrStore(path, true); ok {
 		return
 	}
-	fmt.Fprintf(warnOut, "[WARN] %s belongs to %s, not to you or root, and "+
-		"anyone can write to %s: stend passes it over\n", path, who,
+	_, _ = fmt.Fprintf(warnOut, "[WARN] %s belongs to %s, not to you or root, "+
+		"and anyone can write to %s: stend passes it over\n", path, who,
 		filepath.Dir(path))
 }

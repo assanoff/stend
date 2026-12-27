@@ -265,8 +265,8 @@ func TestDriver_Provision(t *testing.T) {
 	}
 
 	project := filepath.Join(root, "docker-compose.yml")
-	override := filepath.Join(env.StateDir(), OverrideFile)
-	sidecarFile := filepath.Join(env.StateDir(), SidecarFile)
+	override := filepath.Join(env.StateDir(), overrideFile)
+	sidecarPath := filepath.Join(env.StateDir(), sidecarFile)
 	config := s.find(t, "compose config")
 	if !slices.Equal(config.files, []string{project}) {
 		t.Errorf("config files = %q, want only the project's", config.files)
@@ -277,7 +277,7 @@ func TestDriver_Provision(t *testing.T) {
 	for _, prefix := range []string{"compose build", "compose up",
 		"compose ps"} {
 		got := s.find(t, prefix).files
-		if want := []string{project, override, sidecarFile}; !slices.Equal(got,
+		if want := []string{project, override, sidecarPath}; !slices.Equal(got,
 			want) {
 			t.Errorf("%s files:\n got %q\nwant %q", prefix, got, want)
 		}
@@ -290,7 +290,7 @@ func TestDriver_Provision(t *testing.T) {
 	}
 
 	if got := stateFiles(t, env); !slices.Equal(got,
-		[]string{"covdata", OverrideFile, SidecarFile}) {
+		[]string{"covdata", overrideFile, sidecarFile}) {
 		t.Errorf("state directory = %q", got)
 	}
 	fi, err := os.Stat(override)
@@ -419,7 +419,7 @@ func TestDriver_Provision_DescribedSidecar(t *testing.T) {
 	root := t.TempDir()
 	env := driverStand(root)
 	// a sidecar generated earlier
-	writeFile(t, filepath.Join(env.StateDir(), SidecarFile), "services: {}\n")
+	writeFile(t, filepath.Join(env.StateDir(), sidecarFile), "services: {}\n")
 	writeFile(t, filepath.Join(env.StateDir(), "postgres.env"), "DB_HOST=x\n")
 
 	h := newHealthServer(t)
@@ -430,12 +430,12 @@ func TestDriver_Provision_DescribedSidecar(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{filepath.Join(root, "docker-compose.yml"),
-		filepath.Join(env.StateDir(), OverrideFile)}
+		filepath.Join(env.StateDir(), overrideFile)}
 	if got := s.find(t, "compose up").files; !slices.Equal(got, want) {
 		t.Errorf("up files:\n got %q\nwant %q", got, want)
 	}
 	if got := stateFiles(t, env); !slices.Equal(got,
-		[]string{OverrideFile}) {
+		[]string{overrideFile}) {
 		t.Errorf("state directory = %q, want only the override file", got)
 	}
 	// the report of the stand exists for the mount of the override file
@@ -538,7 +538,7 @@ func TestDriver_Foreign(t *testing.T) {
 	stend := func(dirs ...string) string {
 		var b strings.Builder
 		for _, d := range dirs {
-			b.WriteString("true\t" + d + "\n")
+			fmt.Fprintf(&b, "true\t%s\n", d)
 		}
 		return b.String()
 	}
@@ -905,7 +905,7 @@ func TestDriver_Wait_Canceled(t *testing.T) {
 func TestDriver_Destroy(t *testing.T) {
 	root := t.TempDir()
 	env := driverStand(root)
-	for _, f := range []string{SidecarFile, OverrideFile, "env-worker.yml",
+	for _, f := range []string{sidecarFile, overrideFile, "env-worker.yml",
 		"env-app.yml", "postgres.env"} {
 		writeFile(t, filepath.Join(env.StateDir(), f), "services: {}\n")
 	}
@@ -928,7 +928,7 @@ func TestDriver_Destroy(t *testing.T) {
 		}
 		state := env.StateDir()
 		want := []string{filepath.Join(root, "docker-compose.yml"),
-			filepath.Join(state, OverrideFile), filepath.Join(state, SidecarFile),
+			filepath.Join(state, overrideFile), filepath.Join(state, sidecarFile),
 			filepath.Join(state, "env-app.yml"),
 			filepath.Join(state, "env-worker.yml")}
 		c := s.find(t, "compose down")
@@ -1010,7 +1010,7 @@ func TestDriver_Destroy_Fails(t *testing.T) {
 func TestDriver_Destroy_BrokenFiles(t *testing.T) {
 	root := t.TempDir()
 	env := driverStand(root)
-	writeFile(t, filepath.Join(env.StateDir(), OverrideFile), "services: {}\n")
+	writeFile(t, filepath.Join(env.StateDir(), overrideFile), "services: {}\n")
 	n := 0
 	s := &script{answer: func(line string) reply {
 		if strings.HasPrefix(line, "compose down") {
@@ -1051,7 +1051,7 @@ func TestDriver_Destroy_BrokenFiles(t *testing.T) {
 func TestDriver_Destroy_NoFiles(t *testing.T) {
 	env := driverStand(t.TempDir())
 	env.Manifest.Compose.Files = nil
-	writeFile(t, filepath.Join(env.StateDir(), OverrideFile), "services: {}\n")
+	writeFile(t, filepath.Join(env.StateDir(), overrideFile), "services: {}\n")
 	s := &script{}
 	var progress bytes.Buffer
 	d := &Driver{Runner: s.run, Progress: &progress}
@@ -1378,7 +1378,7 @@ func TestDriver_NoSource(t *testing.T) {
 					"services: {app: {build: "+
 						"\"${STEND_SOURCE:?no source}\"}}\n")
 				env := driverStand(root)
-				writeFile(t, filepath.Join(env.StateDir(), OverrideFile),
+				writeFile(t, filepath.Join(env.StateDir(), overrideFile),
 					"services: {}\n")
 				src.set(env)
 				s := &script{}
@@ -1685,7 +1685,7 @@ func TestServiceAddr(t *testing.T) {
 func TestDriver_Services(t *testing.T) {
 	root := t.TempDir()
 	env := driverStand(root)
-	writeFile(t, filepath.Join(env.StateDir(), OverrideFile), "services: {}\n")
+	writeFile(t, filepath.Join(env.StateDir(), overrideFile), "services: {}\n")
 	ps := `{"Service": "stend", "State": "running", "Health": "healthy",` +
 		` "Publishers": [{"URL": "127.0.0.1", "TargetPort": 8081,` +
 		` "PublishedPort": 49153, "Protocol": "tcp"}, {"URL": "",` +
@@ -1737,7 +1737,7 @@ func TestDriver_Services(t *testing.T) {
 		t.Errorf("commands %q", l)
 	}
 	files := []string{filepath.Join(root, "docker-compose.yml"),
-		filepath.Join(env.StateDir(), OverrideFile)}
+		filepath.Join(env.StateDir(), overrideFile)}
 	if got := s.find(t, "compose ps").files; !slices.Equal(got, files) {
 		t.Errorf("ps files:\n got %q\nwant %q", got, files)
 	}

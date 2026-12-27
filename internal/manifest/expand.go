@@ -38,13 +38,6 @@ func (e *Env) FileVars() map[string]string {
 	return maps.Clone(e.vars)
 }
 
-// Expand replaces ${NAME} and ${NAME:-default} in s. The default is taken
-// when the variable is unset or empty; an unset variable without a default
-// is an error. $$ is a $; any other $ is kept as written.
-func (e *Env) Expand(s string) (string, error) {
-	return expand(s, e.Lookup)
-}
-
 // notExpanded are keys whose values are left as written. Commands are run
 // by a shell, which expands their variables itself: build.run sees
 // STEND_COVER_FLAGS, which stend sets for the build, and those of reset run
@@ -103,11 +96,9 @@ func (m *Manifest) Expand(environ func(string) (string, bool)) (*Env, error) {
 		errs = append(errs, m.Problem("coverage.dir",
 			"%q: want an absolute path in the application's container", c.Dir))
 	}
-	if err := m.checkReport(); err != nil {
-		errs = append(errs, err)
-	}
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+	errs = append(errs, m.checkReport())
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
 	}
 	return e, nil
 }
@@ -162,11 +153,9 @@ func (x *expander) walk(v reflect.Value, key string) {
 			x.walk(v.FieldByName("Git"), JoinKey(key, "git"))
 			return
 		}
-		t := v.Type()
-		for i := range t.NumField() {
-			name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
-			if t.Field(i).IsExported() && name != "" && name != "-" {
-				x.walk(v.Field(i), JoinKey(key, name))
+		for f, fv := range v.Fields() {
+			if name, ok := yamlName(f); ok {
+				x.walk(fv, JoinKey(key, name))
 			}
 		}
 	case reflect.Map:
@@ -192,7 +181,7 @@ func (x *expander) walk(v reflect.Value, key string) {
 }
 
 func (x *expander) expand(s, key string) (string, bool) {
-	s, err := x.env.Expand(s)
+	s, err := expand(s, x.env.Lookup)
 	if err != nil {
 		x.errs = append(x.errs, x.m.Problem(key, "%v", err))
 		return "", false
@@ -209,8 +198,10 @@ func CheckVars(s string) error {
 
 var varName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// expand replaces ${NAME} and ${NAME:-default} in s with values of lookup;
-// the default may hold variables too. $$ is a $.
+// expand replaces ${NAME} and ${NAME:-default} in s with values of lookup.
+// The default is taken when the variable is unset or empty, and may hold
+// variables too; an unset variable without a default is an error. $$ is a $;
+// any other $ is kept as written.
 func expand(s string, lookup func(string) (string, bool)) (string, error) {
 	if !strings.Contains(s, "$") {
 		return s, nil
@@ -331,46 +322,45 @@ func (e *Env) parse(src string) error {
 		if !ok || !envKey.MatchString(key) {
 			return fmt.Errorf("%d: want KEY=value", start)
 		}
-		raw := val
-		val = strings.TrimLeft(val, " \t")
-
-		var q byte
-		if val != "" && (val[0] == '"' || val[0] == '\'') {
-			q, val = val[0], val[1:]
-			for {
-				end := closingQuote(val, q)
-				if end >= 0 {
-					if tail := strings.TrimSpace(val[end+1:]); tail != "" &&
-						tail[0] != '#' {
-						return fmt.Errorf("%d: %s: text after the closing %c",
-							start, key, q)
-					}
-					val = val[:end]
-					break
-				}
-				more, ok := next()
-				if !ok {
-					return fmt.Errorf("%d: %s: no closing %c", start, key, q)
-				}
-				val += "\n" + more
-			}
-		} else {
-			val = strings.TrimSpace(cutComment(raw))
+		v, err := e.value(val, next)
+		if err != nil {
+			return fmt.Errorf("%d: %s: %w", start, key, err)
 		}
+		e.vars[key] = v
+	}
+}
 
-		switch q {
-		case '\'':
-			e.vars[key] = val
-		case '"':
-			val = unescape(val)
-			fallthrough
-		default:
-			v, err := expand(val, e.Lookup)
-			if err != nil {
-				return fmt.Errorf("%d: %s: %w", start, key, err)
+// value reads the value of a line of an env file from s, the text after
+// KEY=; next returns the lines after it, for a value in quotes that goes on.
+func (e *Env) value(s string, next func() (string, bool)) (string, error) {
+	val := strings.TrimLeft(s, " \t")
+	if val == "" || val[0] != '"' && val[0] != '\'' {
+		return expand(strings.TrimSpace(cutComment(s)), e.Lookup)
+	}
+	q := val[0]
+	val, err := quoted(val[1:], q, next)
+	if err != nil || q == '\'' {
+		return val, err
+	}
+	return expand(unescape(val), e.Lookup)
+}
+
+// quoted returns s, the text after an opening quote q, up to the closing
+// one, which may be on one of the lines of next.
+func quoted(s string, q byte, next func() (string, bool)) (string, error) {
+	for {
+		if end := closingQuote(s, q); end >= 0 {
+			tail := strings.TrimSpace(s[end+1:])
+			if tail != "" && tail[0] != '#' {
+				return "", fmt.Errorf("text after the closing %c", q)
 			}
-			e.vars[key] = v
+			return s[:end], nil
 		}
+		line, ok := next()
+		if !ok {
+			return "", fmt.Errorf("no closing %c", q)
+		}
+		s += "\n" + line
 	}
 }
 

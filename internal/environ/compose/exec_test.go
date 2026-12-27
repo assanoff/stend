@@ -261,16 +261,14 @@ func TestDriver_Exec_Concurrent(t *testing.T) {
 	all := func() {
 		var wg sync.WaitGroup
 		for range 20 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				code, err := d.Exec(context.Background(), env, "app",
 					[]string{"true"},
 					environ.Stdio{Stdout: io.Discard, Stderr: io.Discard})
 				if code != 0 || err != nil {
 					t.Errorf("Exec = %d, %v", code, err)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 	}

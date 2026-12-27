@@ -513,8 +513,7 @@ func (d *localDriver) Exec(ctx context.Context, _ *environ.Env, _ string,
 	go func() { done <- c.Wait() }()
 	select {
 	case err := <-done:
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			return exit.ExitCode(), nil
 		}
 		return 0, err
@@ -742,8 +741,11 @@ func TestHurl_CopyReport(t *testing.T) {
 		t.Errorf("report:\n got %q\nwant %q", got, want)
 	}
 	fi, err := os.Stat(filepath.Join(dir, "store", "2.html"))
-	if err != nil || fi.Mode().Perm() != 0o644&^umask(t) {
-		t.Errorf("mode of a file: %v, %v", fi.Mode(), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fi.Mode().Perm(), 0o644&^umask(t); got != want {
+		t.Errorf("mode of a file: %v, want %v", got, want)
 	}
 	// one exec for a file, and one for the report of all of them
 	lines := s.lines()

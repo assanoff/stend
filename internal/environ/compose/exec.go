@@ -138,8 +138,7 @@ func (c *Command) exec(ctx context.Context, id string, cmd []string,
 		s.Stdout, s.Stderr = writerFunc(held.out), writerFunc(held.err)
 	}
 	err = c.run(ctx, "docker exec", args, s)
-	var e *Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*Error](err); ok {
 		code, err = e.Code, nil
 	} else if err != nil {
 		code = -1

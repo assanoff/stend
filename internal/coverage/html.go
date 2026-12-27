@@ -1,10 +1,11 @@
 package coverage
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -143,18 +144,15 @@ func bar(p float64) string {
 	return fmt.Sprintf(`<span class="bar"><i style="width:%.1f%%"></i></span>`, p)
 }
 
-func pctOf(covered, stmts int) float64 {
-	if stmts == 0 {
-		return 0
-	}
-	return float64(covered) * 100 / float64(stmts)
-}
-
 // pkgAgg is a package row: the totals of its files.
 type pkgAgg struct {
 	path           string
 	stmts, covered int
 	files          []*fileCov
+}
+
+func (p *pkgAgg) percent() float64 {
+	return percent(p.covered, p.stmts)
 }
 
 // writeIndex renders a single table: a package row with its files below it.
@@ -180,12 +178,8 @@ func writeIndex(o Options, files []*fileCov, sum Summary) error {
 	for _, p := range byPkg {
 		pkgs = append(pkgs, p)
 	}
-	sort.Slice(pkgs, func(i, j int) bool {
-		a, b := pctOf(pkgs[i].covered, pkgs[i].stmts), pctOf(pkgs[j].covered, pkgs[j].stmts)
-		if a == b {
-			return pkgs[i].path < pkgs[j].path
-		}
-		return a < b
+	slices.SortFunc(pkgs, func(a, b *pkgAgg) int {
+		return cmp.Or(cmp.Compare(a.percent(), b.percent()), strings.Compare(a.path, b.path))
 	})
 
 	var b strings.Builder
@@ -214,21 +208,17 @@ func writeIndex(o Options, files []*fileCov, sum Summary) error {
 <th class="no-sort"></th></tr></thead><tbody>`)
 
 	for _, p := range pkgs {
-		pp := pctOf(p.covered, p.stmts)
+		pp := p.percent()
 		fmt.Fprintf(&b, `<tr class="pkg" data-path="%s" data-stmts="%d" data-missed="%d" data-pct="%.4f">
 <td class="name"><span class="caret">&#9656;</span>%s<span class="count">%d file(s)</span></td>
 <td class="num">%d</td><td class="num">%d</td><td class="num">%.1f</td><td>%s</td></tr>`,
 			esc(p.path), p.stmts, p.stmts-p.covered, pp,
 			esc(p.path), len(p.files), p.stmts, p.stmts-p.covered, pp, bar(pp))
 
-		fs := append([]*fileCov(nil), p.files...)
-		sort.Slice(fs, func(i, j int) bool {
-			if fs[i].percent() == fs[j].percent() {
-				return fs[i].relPath < fs[j].relPath
-			}
-			return fs[i].percent() < fs[j].percent()
+		slices.SortFunc(p.files, func(a, b *fileCov) int {
+			return cmp.Or(cmp.Compare(a.percent(), b.percent()), strings.Compare(a.relPath, b.relPath))
 		})
-		for _, f := range fs {
+		for _, f := range p.files {
 			fmt.Fprintf(&b, `<tr class="file" data-path="%s" data-stmts="%d" data-missed="%d" data-pct="%.4f">
 <td class="name"><a href="files/%s" title="%s">%s</a></td>
 <td class="num">%d</td><td class="num">%d</td><td class="num">%.1f</td><td>%s</td></tr>`,
@@ -246,7 +236,7 @@ func writeIndex(o Options, files []*fileCov, sum Summary) error {
 func writeFilePage(o Options, f *fileCov) error {
 	src, err := os.ReadFile(filepath.Join(o.SrcDir, filepath.FromSlash(f.relPath)))
 	if err != nil {
-		return fmt.Errorf("coverage: cannot read %s: %w", f.relPath, err)
+		return fmt.Errorf("read the source of the coverage report: %w", err)
 	}
 	lines := strings.Split(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n")
 	states, counts := lineStates(f, len(lines))

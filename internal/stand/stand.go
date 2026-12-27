@@ -186,9 +186,12 @@ func (l Loader) Started(env *environ.Env) (srcErr, err error) {
 // the compose files a STEND_SOURCE.
 func (l Loader) Source(m *manifest.Manifest, vars *manifest.Env,
 	flag string) (string, error) {
-	home, err := l.home()
-	if err != nil {
-		return "", err
+	home := l.Home
+	if home == "" {
+		var err error
+		if home, err = manifest.Home(); err != nil {
+			return "", err
+		}
 	}
 	cfg, err := manifest.LoadConfig(home)
 	if err != nil {
@@ -206,14 +209,6 @@ func (l Loader) Source(m *manifest.Manifest, vars *manifest.Env,
 		}
 	}
 	return m.SourceDir(flag, cfg)
-}
-
-// home returns Home, or manifest.Home() when it is not set.
-func (l Loader) home() (string, error) {
-	if l.Home != "" {
-		return l.Home, nil
-	}
-	return manifest.Home()
 }
 
 // SidecarURL returns the base URL on this machine of the API and the UI of

@@ -113,7 +113,7 @@ func TestOverride_Golden(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Override(tt.env(), readConfig(t, tt.config))
+			got, err := override(tt.env(), readConfig(t, tt.config))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -125,7 +125,7 @@ func TestOverride_Golden(t *testing.T) {
 // TestOverride_Tags checks that the tags compose reads survive as tags: a
 // quoted !reset or !override would be a value.
 func TestOverride_Tags(t *testing.T) {
-	got, err := Override(overrideStand("b"), readConfig(t, "copy.json"))
+	got, err := override(overrideStand("b"), readConfig(t, "copy.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestOverride_GeneratedSidecar(t *testing.T) {
 	}
 	env := overrideStand("")
 	env.Cover = true
-	got, err := Override(env, cfg)
+	got, err := override(env, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestOverride_GeneratedSidecar(t *testing.T) {
 func TestOverride_NoApplication(t *testing.T) {
 	env := overrideStand("")
 	env.Manifest.App.Service = "api"
-	_, err := Override(env, readConfig(t, "default.json"))
+	_, err := override(env, readConfig(t, "default.json"))
 	want := `.stend/stend.yaml: app.service: the compose files have no ` +
 		`service "api", only app, cache, postgres, rabbitmq, stend, worker`
 	if err == nil || err.Error() != want {
@@ -220,7 +220,7 @@ func TestOverride_CoverDir(t *testing.T) {
 	env.Cover = true
 	env.Manifest.Coverage = nil
 	cfg := &Config{Services: map[string]Service{"app": {}}}
-	got, err := Override(env, cfg)
+	got, err := override(env, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

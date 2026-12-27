@@ -132,37 +132,35 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	fromLocal := m.Origin("source").File == m.Paths.Local()
+	// a path of local.yaml wins over the config, and the config over others
+	usePath := m.Source.Path != "" && (cfg.Sources[m.Project] == "" ||
+		m.Origin("source").File == m.Paths.Local())
 	var dir string
 	var err error
-	var fail func(format string, args ...any) error
+	var fail func(error) error // names what set dir
 	switch {
 	case flag != "":
 		dir, err = absPath(flag, "")
-		fail = func(format string, args ...any) error {
-			return fmt.Errorf("--source %s: %s", flag, fmt.Sprintf(format, args...))
+		fail = func(err error) error {
+			return fmt.Errorf("--source %s: %w", flag, err)
 		}
-	case m.Source.Path != "" && fromLocal:
+	case usePath:
 		dir, err = absPath(m.Source.Path, m.Paths.Root)
-		fail = m.sourceProblem
+		fail = func(err error) error { return m.Problem("source", "%v", err) }
 	case cfg.Sources[m.Project] != "":
 		dir = cfg.Sources[m.Project]
-		fail = func(format string, args ...any) error {
-			return fmt.Errorf("%s: sources.%s: %s", cfg.name(), m.Project,
-				fmt.Sprintf(format, args...))
+		fail = func(err error) error {
+			return fmt.Errorf("%s: sources.%s: %w", cfg.name(), m.Project, err)
 		}
-	case m.Source.Path != "":
-		dir, err = absPath(m.Source.Path, m.Paths.Root)
-		fail = m.sourceProblem
 	case m.Source.Git != "" && cfg.SourcesDir != "":
-		var name string
-		if name, err = repoName(m.Source.Git); err != nil {
+		name, err := repoName(m.Source.Git)
+		if err != nil {
 			return "", m.Problem("source.git", "%v", err)
 		}
 		dir = filepath.Join(cfg.SourcesDir, name)
-		fail = func(format string, args ...any) error {
-			return fmt.Errorf("%s: sources_dir: %s; clone %s there", cfg.name(),
-				fmt.Sprintf(format, args...), m.Source.Git)
+		fail = func(err error) error {
+			return fmt.Errorf("%s: sources_dir: %w; clone %s there",
+				cfg.name(), err, m.Source.Git)
 		}
 	case m.Source.Git != "":
 		return "", m.Problem("source.git",
@@ -175,24 +173,27 @@ func (m *Manifest) SourceDir(flag string, cfg *Config) (string, error) {
 			"or source in %s, %s", m.Project, cfg.name(),
 			m.Paths.Rel(m.Paths.Local()), sourceFlagHint)
 	}
-	if err != nil {
-		return "", fail("%v", err)
+	if err == nil {
+		err = checkDir(dir)
 	}
-	fi, err := os.Stat(dir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "", fail("%s: no such directory", dir)
-	case err != nil:
-		return "", fail("%v", err)
-	case !fi.IsDir():
-		return "", fail("%s: not a directory", dir)
+	if err != nil {
+		return "", fail(err)
 	}
 	return dir, nil
 }
 
-// sourceProblem reports a bad source path with the file it comes from.
-func (m *Manifest) sourceProblem(format string, args ...any) error {
-	return m.Problem("source", format, args...)
+// checkDir checks that dir is a directory.
+func checkDir(dir string) error {
+	fi, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%s: no such directory", dir)
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return fmt.Errorf("%s: not a directory", dir)
+	}
+	return nil
 }
 
 // scpURL is the short form of an ssh URL: [user@]host:path.
