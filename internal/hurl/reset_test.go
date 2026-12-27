@@ -3,6 +3,7 @@ package hurl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -130,5 +131,29 @@ func TestResetViaQuerier_ServerError(t *testing.T) {
 	})
 	if _, err := ResetViaQuerier(context.Background(), base, "truncate:orders"); err == nil {
 		t.Fatal("want an error on a 500 from the querier")
+	}
+}
+
+// TestResetViaQuerier_NotUp: a stend that does not answer is named once, by
+// its URL, with what to do; an interrupted reset has no such hint.
+func TestResetViaQuerier_NotUp(t *testing.T) {
+	hangUp := fakeQuerier(t, func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler) // the connection ends without an answer
+	})
+	_, err := ResetViaQuerier(t.Context(), hangUp, "truncate:orders,items")
+	want := "truncate [orders items]: request to stend, which may not be up " +
+		`(start it or check its address): Post "` + hangUp +
+		`/api/querier": EOF`
+	if err == nil || err.Error() != want || !errors.Is(err, io.EOF) {
+		t.Errorf("got  %v\nwant %s", err, want)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = ResetViaQuerier(ctx, hangUp, "truncate:orders")
+	want = `truncate [orders]: request to stend: Post "` + hangUp +
+		`/api/querier": context canceled`
+	if err == nil || err.Error() != want {
+		t.Errorf("interrupted:\ngot  %v\nwant %s", err, want)
 	}
 }

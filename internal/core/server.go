@@ -45,13 +45,8 @@ func NewServer(config *Config, log *slog.Logger) *Server {
 }
 
 // RegisterPlugin initializes plugin with config and adds it to the server,
-// which installs its routes when it runs. A plugin not enabled is left out.
-func (s *Server) RegisterPlugin(plugin Plugin, enabled bool, config map[string]any) error {
-	if !enabled {
-		s.log.Info("Plugin is disabled", "plugin", plugin.DisplayName())
-		return nil
-	}
-
+// which installs its routes when it runs.
+func (s *Server) RegisterPlugin(plugin Plugin, config map[string]any) error {
 	if err := plugin.Initialize(PluginConfig{Config: config}); err != nil {
 		return fmt.Errorf("initialize plugin %s: %w", plugin.Name(), err)
 	}

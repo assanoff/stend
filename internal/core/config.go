@@ -121,13 +121,13 @@ type GRPCConfig struct {
 // the CLI layer: go-flags + env + `.env`) and the optional plugin `*.env` files.
 // Flags and arguments are parsed by the CLI layer (internal/cli); this function
 // receives already resolved values.
-func LoadConfig(opts Options) (*Config, error) {
+func LoadConfig(opts Options) *Config {
 	return &Config{
 		Port:      opts.Port,
 		LogLevel:  opts.LogLevel,
 		Workspace: opts.Workspace,
 		Plugins:   loadPluginsConfig(opts),
-	}, nil
+	}
 }
 
 func loadPluginsConfig(opts Options) PluginsConfig {

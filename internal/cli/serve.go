@@ -32,10 +32,7 @@ type serveCommand struct {
 // Execute starts the HTTP server with its modules and serves until SIGINT or
 // SIGTERM, which skit app handles.
 func (c *serveCommand) Execute(_ []string) error {
-	config, err := core.LoadConfig(c.Options)
-	if err != nil {
-		return err
-	}
+	config := core.LoadConfig(c.Options)
 
 	// The default logger too: the modules log with the package-level slog.
 	skitLogger := newSkitLogger(config.LogLevel)
@@ -81,7 +78,7 @@ func newSkitLogger(level string) *slog.Logger {
 // start is logged, and the server goes on without it.
 func registerPlugins(ctx context.Context, server *core.Server, config *core.Config, d *deps.Deps) {
 	register := func(name string, plugin core.Plugin, options map[string]any) {
-		if err := server.RegisterPlugin(plugin, true, options); err != nil {
+		if err := server.RegisterPlugin(plugin, options); err != nil {
 			slog.Error("Failed to register "+name+" plugin", "error", err)
 		}
 	}

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/assanoff/skit/dbx"
-	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/assanoff/stend/internal/core"
 )

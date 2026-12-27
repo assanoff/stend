@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/assanoff/stend/internal/environ"
@@ -525,14 +527,31 @@ type events struct {
 // its messages (their data, lines joined) until the end of the test.
 func openEvents(t *testing.T, s *Server, query string) *events {
 	t.Helper()
+	return readEvents(t, &http.Client{}, "http://"+s.Addr().String(), query)
+}
+
+// openEventsInMemory is openEvents on a server s that does not run, for a
+// test in a synctest bubble: a connection of the network would hold its clock.
+// That clock stands while the test or a stream works, so a poll never falls
+// between two writes of the test.
+func openEventsInMemory(t *testing.T, s *Server, query string) *events {
+	t.Helper()
+	srv := httptest.NewTestServer(t, s.handler)
+	return readEvents(t, srv.Client(), srv.URL, query)
+}
+
+// readEvents opens /events with query at the URL base, for openEvents.
+func readEvents(t *testing.T, client *http.Client, base, query string) *events {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	req, err := http.NewRequestWithContext(ctx, "GET",
-		"http://"+s.Addr().String()+"/events"+query, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", base+"/events"+query,
+		nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := (&http.Client{}).Do(req)
+	req.Host = "localhost" // the server refuses a host that is not its own
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,9 +630,16 @@ func newEventsServer(t *testing.T, drv environ.Driver,
 
 // TestEvents_Run: the stream of a run page starts with every part of the
 // run, then sends the parts that change, and only those.
-func TestEvents_Run(t *testing.T) {
-	s, orders := newEventsServer(t, &fakeDriver{}, "/src/orders")
+func TestEvents_Run(t *testing.T) { synctest.Test(t, testEventsRun) }
+
+func testEventsRun(t *testing.T) {
+	s := newServer(t, Config{Driver: &fakeDriver{}})
+	s.hub.every = 2 * time.Millisecond
 	ctx := t.Context()
+	orders, err := s.store.EnsureProject(ctx, "orders", "/src/orders", true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r, err := s.store.CreateRun(ctx, history.NewRun{ProjectID: orders.ID,
 		Dir: "/src/orders", Stand: "stend-orders",
 		PID: os.Getpid()})
@@ -621,7 +647,7 @@ func TestEvents_Run(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e := openEvents(t, s, "?run="+r.ID)
+	e := openEventsInMemory(t, s, "?run="+r.ID)
 	e.want("status", part(partStatus), `run-status">running<`)
 	e.want("inputs", part(partInputs), "/src/orders")
 	e.want("files", part(partFiles), "No files yet")
@@ -808,13 +834,16 @@ func TestEvents_Envs(t *testing.T) {
 // whose state changed, which stend up and stend down in a terminal do
 // without a write: only those rows, and one round of lookups at a time.
 func TestEvents_EnvStates(t *testing.T) {
+	synctest.Test(t, testEventsEnvStates)
+}
+
+func testEventsEnvStates(t *testing.T) {
 	drv := &countingDriver{calls: map[string]int{}}
 	drv.services = map[string][]environ.Service{}
 	drv.errs = map[string]error{}
 	s := newServer(t, Config{Driver: drv})
-	s.hub.every = 2 * time.Millisecond
+	s.hub.every = 10 * time.Millisecond
 	s.stateEvery = 50 * time.Millisecond
-	start(t, s)
 	ctx := t.Context()
 	dir := newProject(t, "orders")
 	orders, err := s.store.EnsureProject(ctx, "orders", dir, true)
@@ -832,7 +861,7 @@ func TestEvents_EnvStates(t *testing.T) {
 		}
 	}
 
-	e := openEvents(t, s, "?page=envs")
+	e := openEventsInMemory(t, s, "?page=envs")
 	e.want("the list", `<tr id="env-stend-orders" class="env-row is-down">`,
 		`<tr id="env-stend-orders_b" class="env-row is-down">`)
 
@@ -843,18 +872,17 @@ func TestEvents_EnvStates(t *testing.T) {
 		t.Errorf("a row that did not change:\n%s", m)
 	}
 
-	// Nothing changes: no row, and the lookups go on at their pace.
-	began, before := time.Now(), drv.count("stend-orders_b")
+	// Nothing changes: no row, and the lookups go on at their pace. The wait
+	// ends between two polls, clear of the last round.
+	const rounds = 6
+	before := drv.count("stend-orders_b")
 	select {
 	case m := <-e.msgs:
 		t.Errorf("a message while nothing changed:\n%s", m)
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(rounds*s.stateEvery + s.hub.every/2):
 	}
-	n := drv.count("stend-orders_b") - before
-	most := int(time.Since(began)/s.stateEvery) + 1
-	if n < 1 || n > most {
-		t.Errorf("%d rounds of lookups in %s, want 1 to %d", n,
-			time.Since(began), most)
+	if n := drv.count("stend-orders_b") - before; n != rounds {
+		t.Errorf("%d rounds of lookups, want %d", n, rounds)
 	}
 
 	drv.set("stend-orders_b", nil, fmt.Errorf("cannot connect to the "+

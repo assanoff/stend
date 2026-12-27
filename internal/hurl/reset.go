@@ -73,8 +73,12 @@ func truncateQuerier(ctx context.Context, base, csv string, restart bool) error 
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: resetTimeout}
 	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("truncate %v via %s: %w — is the stack up?", tables, url, err)
+	if err != nil { // it names the URL
+		if ctx.Err() != nil { // interrupted: stend may well be up
+			return fmt.Errorf("truncate %v: request to stend: %w", tables, err)
+		}
+		return fmt.Errorf("truncate %v: request to stend, which may not be up "+
+			"(start it or check its address): %w", tables, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// The answer is only quoted in an error: what could be read of it will do.
