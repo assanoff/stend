@@ -1,11 +1,15 @@
 package mockserver
 
 import (
+	"encoding/json"
+	"maps"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -360,19 +364,230 @@ func TestSyncSourceRequestEditMovesEntry(t *testing.T) {
 	}
 }
 
-func TestSyncSourceFallsBackToRewrite(t *testing.T) {
-	for name, text := range map[string]string{"missing": "", "mapping": "a: b\n", "broken": "- [\n"} {
-		path := filepath.Join(t.TempDir(), "mocks.yml")
-		if text != "" {
-			path = writeTemp(t, text)
+// newMock is a mock to add, laid out as stend writes it.
+const newMock = "- request:\n    path: /x\n    method: GET\n" +
+	"  response:\n    status: 200\n"
+
+// TestWriteBackWithoutMocks: a file that has no mocks yet gets the first one
+// below its text. The comments used to be erased.
+func TestWriteBackWithoutMocks(t *testing.T) {
+	const comment = "# Why there are no mocks.\n#\n\n#   - request: ...\n"
+	for name, tc := range map[string]struct{ file, want string }{
+		"missing":                  {"", newMock},
+		"blank":                    {"\n", "\n" + newMock},
+		"comments":                 {comment, comment + "\n" + newMock},
+		"no line feed at the end":  {"# a\n# b", "# a\n# b\n\n" + newMock},
+		"blank line at the end":    {comment + "\n", comment + "\n" + newMock},
+		"start of a document":      {"---\n# a\n", "---\n# a\n\n" + newMock},
+		"comment of an empty list": {"# a\n[]\n", "# a\n[{request: {path: /x, method: GET}, response: {status: 200}}]\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mocks.yml")
+			if tc.file != "" {
+				path = writeTemp(t, tc.file)
+			}
+			p, h := newTestPlugin(t, path)
+			p.loadInitialMocks()
+			if w := do(h, "POST", "/api/mockserver/mocks", "", newMock); w.Code != 200 {
+				t.Fatalf("load: %d %s", w.Code, w.Body)
+			}
+			if got := readText(t, path); got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if stubs, err := readSource(path); err != nil || len(stubs) != 1 {
+				t.Errorf("the file has %d mocks, %v, want 1", len(stubs), err)
+			}
+			if name != "comments" {
+				return
+			}
+			w := do(h, "DELETE", "/api/mockserver/mocks/"+onlyStub(t, p).Meta.ID, "", "")
+			if got := readText(t, path); w.Code != 204 || got != tc.file {
+				t.Errorf("after the mock is deleted, %d, got:\n%s\nwant:\n%s",
+					w.Code, got, tc.file)
+			}
+		})
+	}
+}
+
+// changes are the requests that write the source file.
+func changes(t *testing.T, id string) map[string][3]string {
+	t.Helper()
+	form := editorJSON(t, map[string]string{"request.path.value": "/x"})
+	const base = "/api/mockserver"
+	return map[string][3]string{
+		"load":              {"POST", base + "/mocks", newMock},
+		"load with a reset": {"POST", base + "/mocks?reset=true", newMock},
+		"update":            {"PUT", base + "/mocks/" + id, newMock[2:]},
+		"delete":            {"DELETE", base + "/mocks/" + id, ""},
+		"create in the UI":  {"POST", base + "/fragments/mock", form},
+		"edit in the UI":    {"PUT", base + "/fragments/mock/" + id, form},
+	}
+}
+
+// TestWriteBackLeavesFileNotLoaded: a file that stend has not loaded whole is
+// never written, and the request that would write it changes nothing and says
+// why. It used to leave only the mocks of the session in the file.
+func TestWriteBackLeavesFileNotLoaded(t *testing.T) {
+	const good = "# kept\n- request: { path: /a }\n  response: { status: 200 }\n"
+	for name, tc := range map[string]struct{ file, why string }{
+		"typo in a matcher": {good + "- request:\n    path: { matcher: ShouldMach, value: /b }\n" +
+			"  response: { status: 200 }\n", `line 4: invalid matcher "ShouldMach"`},
+		"broken YAML": {good + "- [\n", "yaml: line"},
+		"unknown engine": {good + "- request: { path: /b }\n" +
+			"  dynamic_response: { engine: luaa, script: \"\" }\n", "line 4: The dynamic response engine"},
+		"mock without an answer": {good + "- request: { path: /b }\n", "line 4: The route must define"},
+		"entry without a mock":   {good + "-\n", "line 4: The route must define"},
+		"second document":        {good + "---\n" + good, "only the first of its YAML documents"},
+		"not a list":             {"mocks:\n  - a\n", "not a list of mocks"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The stand starts with the file, or it is up when the file changes.
+			for _, start := range []string{tc.file, good} {
+				path := writeTemp(t, start)
+				p, h := newTestPlugin(t, path)
+				p.loadInitialMocks()
+				ids, err := p.store.Add(p.store.CurrentID(), session(t, good)...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.file), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				before := formsOf(p.store.Current().Mocks)
+				for change, req := range changes(t, ids[0]) {
+					w := do(h, req[0], req[1], "", req[2])
+					if w.Code != 409 {
+						t.Errorf("%s: %d %s, want 409", change, w.Code, w.Body)
+					}
+					var answer map[string]string
+					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil ||
+						!strings.Contains(answer["message"], tc.why) {
+						t.Errorf("%s: got %s, %v, want %q", change, w.Body, err, tc.why)
+					}
+				}
+				// A lock is not in the file: it is not refused, nor written.
+				if w := do(h, "POST", "/api/mockserver/fragments/mock/"+ids[0]+"/lock",
+					"", ""); w.Code != 200 {
+					t.Errorf("lock: %d %s", w.Code, w.Body)
+				}
+				if got := readText(t, path); got != tc.file {
+					t.Errorf("the file is\n%s\nwant\n%s", got, tc.file)
+				}
+				if got := formsOf(p.store.Current().Mocks); !maps.Equal(got, before) {
+					t.Errorf("the session is\n%v\nwant\n%v", got, before)
+				}
+			}
+		})
+	}
+}
+
+// TestWriteBackLeavesEditsOfFile: what somebody wrote into the file since it
+// was loaded is not erased either: a correction of the typo that kept the file
+// from loading, or a mock added by hand. After a load the file is written.
+func TestWriteBackLeavesEditsOfFile(t *testing.T) {
+	const good = "- request: { path: /a }\n  response: { status: 200 }\n"
+	const more = good + "- request: { path: /b }\n  response: { status: 200 }\n"
+	for name, start := range map[string]string{
+		"typo corrected": strings.Replace(more, "path: /b", "path: { matcher: No }", 1),
+		"mock added":     good,
+		"answer edited":  strings.Replace(more, "200", "500", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeTemp(t, start)
+			p, h := newTestPlugin(t, path)
+			p.loadInitialMocks()
+			if err := os.WriteFile(path, []byte(more), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			w := do(h, "POST", "/api/mockserver/mocks", "", newMock)
+			if w.Code != 409 || !strings.Contains(w.Body.String(), "not in the session") {
+				t.Errorf("load of another file: %d %s, want 409", w.Code, w.Body)
+			}
+			if got := readText(t, path); got != more {
+				t.Fatalf("the file is\n%s\nwant\n%s", got, more)
+			}
+			for _, load := range [][3]string{
+				{"POST", "/api/mockserver/mocks?reset=true", more},
+				{"POST", "/api/mockserver/mocks/reload", ""},
+			} {
+				if err := os.WriteFile(path, []byte(more), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if w := do(h, load[0], load[1], "", load[2]); w.Code != 200 {
+					t.Fatalf("%s: %d %s", load[1], w.Code, w.Body)
+				}
+				w := do(h, "POST", "/api/mockserver/mocks", "", newMock)
+				if got := readText(t, path); w.Code != 200 || got != more+newMock {
+					t.Fatalf("after %s: %d, the file is\n%s\nwant\n%s", load[1],
+						w.Code, got, more+newMock)
+				}
+			}
+		})
+	}
+}
+
+// TestWriteBackReadOnlyFile: with a file that cannot be written, such as one of
+// a ConfigMap, the mocks change in memory, any number of times.
+func TestWriteBackReadOnlyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into any directory")
+	}
+	path := writeTemp(t, newMock)
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	p, h := newTestPlugin(t, path)
+	p.loadInitialMocks()
+	for _, body := range []string{"one", "two"} {
+		fields := editorFields(onlyStub(t, p))
+		fields["response.body"] = body
+		w := do(h, "PUT", "/api/mockserver/fragments/mock/"+onlyStub(t, p).Meta.ID,
+			"application/json", editorJSON(t, fields))
+		if got := onlyStub(t, p).Reply.Body; w.Code != 200 || got != body {
+			t.Errorf("save: %d %s, the body is %q, want %q", w.Code, w.Body, got, body)
 		}
-		stubs := session(t, "- request: {method: GET, path: /x}\n  response: {status: 200}\n")
-		if err := syncSource(path, stubs); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		want := "- request:\n    path: /x\n    method: GET\n  response:\n    status: 200\n"
-		if got := readText(t, path); got != want {
-			t.Fatalf("%s: got %q", name, got)
+	}
+	if got := readText(t, path); got != newMock {
+		t.Errorf("the file is\n%s", got)
+	}
+}
+
+// TestSyncSourceRefusesUnreadableResult: a mock that would not load again does
+// not get into the file.
+func TestSyncSourceRefusesUnreadableResult(t *testing.T) {
+	path := writeTemp(t, authored)
+	stubs := session(t, authored)
+	stubs[0].Reply.Delay.Min = time.Second // the format needs a max too
+	if err := syncSource(path, stubs); err == nil {
+		t.Error("got no error, want one")
+	}
+	if got := readText(t, path); got != authored {
+		t.Errorf("the file is\n%s\nwant\n%s", got, authored)
+	}
+}
+
+// TestUIRefusalPlaces: the page has a place for the message of a refused
+// change: the error box of the editor, the line of the file for a card.
+func TestUIRefusalPlaces(t *testing.T) {
+	path := writeTemp(t, "- [\n")
+	p, h := newTestPlugin(t, path)
+	ids, err := p.store.Add(p.store.CurrentID(), session(t, newMock)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for change, target := range map[string]string{
+		"edit in the UI": "", "delete": "#mocks-file-status",
+	} {
+		req := changes(t, ids[0])[change]
+		r := httptest.NewRequest(req[0], req[1], strings.NewReader(req[2]))
+		r.Header.Set("HX-Request", "true")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 409 || w.Header().Get("HX-Retarget") != target ||
+			!strings.HasPrefix(w.Body.String(), `<div class="alert alert-error">`) {
+			t.Errorf("%s: got %d %v %s", change, w.Code, w.Header(), w.Body)
 		}
 	}
 }

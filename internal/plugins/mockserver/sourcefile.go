@@ -1,6 +1,9 @@
 package mockserver
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,27 +105,40 @@ func inFileOrder(stubs []*mock.Stub) []*mock.Stub {
 	return slices.DeleteFunc(out, func(st *mock.Stub) bool { return st == nil })
 }
 
-// renderSource renders stubs as a whole new source file.
-func renderSource(stubs []*mock.Stub) ([]byte, error) {
-	ordered := inFileOrder(stubs)
-	clean := make([]mock.Stub, len(ordered))
-	for i, st := range ordered {
-		clean[i] = fileForm(st)
+// parseSource reads the text of a source file whole: its document, with a list
+// of entries, and the stub of each entry with the defaults of Prepare. The list
+// is empty when the text holds nothing but comments. A text of which stend
+// loads only a part is an error: written back, the file would lose the rest.
+func parseSource(text string) (*yaml.Node, []*mock.Stub, error) {
+	var doc yaml.Node
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	err := dec.Decode(&doc)
+	if errors.Is(err, io.EOF) {
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Tag: "!!null"}}}
+	} else if err != nil {
+		return nil, nil, err
+	} else if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, nil, errors.New("only the first of its YAML documents is loaded")
 	}
-	return codec.YAMLTwoSpace(clean)
-}
-
-// writeSource rewrites the source file from scratch. An empty path is a
-// no-op.
-func writeSource(path string, stubs []*mock.Stub) error {
-	if path == "" {
-		return nil
+	list := doc.Content[0]
+	if list.Tag == "!!null" {
+		list.Kind, list.Tag, list.Value, list.Column = yaml.SequenceNode, "!!seq", "", 1
 	}
-	data, err := renderSource(stubs)
-	if err != nil {
-		return err
+	if list.Kind != yaml.SequenceNode {
+		return nil, nil, errors.New("it is not a list of mocks")
 	}
-	return replaceFile(path, data)
+	stubs := make([]*mock.Stub, len(list.Content))
+	for i, entry := range list.Content {
+		stubs[i] = &mock.Stub{}
+		err := entry.Decode(stubs[i])
+		if err == nil {
+			err = stubs[i].Prepare()
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("line %d: %w", entry.Line, err)
+		}
+	}
+	return &doc, stubs, nil
 }
 
 // requestOf identifies a stub in the file by its request conditions.
@@ -133,11 +149,19 @@ func requestOf(st *mock.Stub) string {
 	return string(data)
 }
 
-// sameStub reports whether two stubs have the same file form.
-func sameStub(a, b *mock.Stub) bool {
-	x, _ := codec.Marshal(fileForm(a))
-	y, _ := codec.Marshal(fileForm(b))
-	return string(x) == string(y)
+// formOf returns the file form of a stub as text, the same for equal stubs.
+func formOf(st *mock.Stub) string {
+	data, _ := codec.Marshal(fileForm(st))
+	return string(data)
+}
+
+// formsOf returns the set of the file forms of stubs.
+func formsOf(stubs []*mock.Stub) map[string]bool {
+	forms := make(map[string]bool, len(stubs))
+	for _, st := range inFileOrder(stubs) {
+		forms[formOf(st)] = true
+	}
+	return forms
 }
 
 // syncSource brings the source file in line with the session stubs while
@@ -145,20 +169,19 @@ func sameStub(a, b *mock.Stub) bool {
 // byte (comments and layout included), changed entries are re-encoded keeping
 // the comments around them, entries without a stub are removed and new stubs
 // are appended. An entry is compared as the session holds it, with the
-// defaults of Prepare. A file whose entries are all unchanged is not written.
-// A missing file, or one that is not a YAML list, is rewritten from scratch.
+// defaults of Prepare. A file whose entries are all unchanged is not written,
+// nor is one that parseSource does not read, before the edit or after it.
 func syncSource(path string, stubs []*mock.Stub) error {
 	if path == "" {
 		return nil
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readSourceText(path)
 	if err != nil {
-		return writeSource(path, stubs)
+		return err
 	}
-	var doc yaml.Node
-	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Content) == 0 ||
-		doc.Content[0].Kind != yaml.SequenceNode {
-		return writeSource(path, stubs)
+	doc, olds, err := parseSource(raw)
+	if err != nil {
+		return err
 	}
 	list := doc.Content[0]
 
@@ -173,17 +196,13 @@ func syncSource(path string, stubs []*mock.Stub) error {
 	unchanged := 0
 
 	for i, entry := range list.Content {
-		var old mock.Stub
-		if entry.Decode(&old) != nil || old.Prepare() != nil {
-			continue
-		}
-		key := requestOf(&old)
+		key := requestOf(olds[i])
 		want, ok := byRequest[key]
 		if !ok || placed[key] {
 			continue
 		}
 		placed[key] = true
-		if sameStub(&old, want) {
+		if formOf(olds[i]) == formOf(want) {
 			entries[i] = entry
 			unchanged++
 			continue
@@ -213,29 +232,40 @@ func syncSource(path string, stubs []*mock.Stub) error {
 	if unchanged == len(entries) && len(added) == 0 {
 		return nil
 	}
-	text, err := editText(string(raw), list, entries, added)
+	text, err := editText(raw, list, entries, added)
 	if err != nil {
 		return err
 	}
 	list.Content = slices.DeleteFunc(slices.Concat(entries, added),
 		func(n *yaml.Node) bool { return n == nil })
-	if holds(text, &doc) {
-		return replaceFile(path, []byte(text))
+	if !holds(text, doc) {
+		// A layout editText does not know, such as a list in brackets: the
+		// encoder lays the whole file out anew.
+		out, err := codec.YAMLTwoSpace(doc)
+		if err != nil {
+			return err
+		}
+		text = string(out)
 	}
-	// A layout editText does not know, such as a list in brackets: the encoder
-	// lays the whole file out anew.
-	out, err := codec.YAMLTwoSpace(&doc)
-	if err != nil {
-		return err
+	if _, _, err := parseSource(text); err != nil {
+		return fmt.Errorf("the file would not load after the change: %w", err)
 	}
-	return replaceFile(path, out)
+	return replaceFile(path, []byte(text))
 }
 
 // editText edits the text of the source file: entries has a node for each
 // entry of list, the entry itself to leave it, another one to write in its
-// place, or nil to remove it. The added nodes go after the last entry. All
-// other lines stay as they are.
+// place, or nil to remove it. The added nodes go after the last entry, or below
+// a text without entries, with a blank line between: a comment right above an
+// entry is of that entry. All other lines stay as they are.
 func editText(text string, list *yaml.Node, entries, added []*yaml.Node) (string, error) {
+	if len(entries) == 0 {
+		for strings.TrimSpace(text) != "" && !strings.HasSuffix(text, "\n\n") {
+			text += "\n"
+		}
+		written, err := entryLines(added, list.Column)
+		return text + strings.Join(written, ""), err
+	}
 	lines := strings.SplitAfter(strings.TrimSuffix(text, "\n")+"\n", "\n")
 	next := len(lines) // the line with the dash of the entry below
 	for i, entry := range slices.Backward(list.Content) {
@@ -301,11 +331,12 @@ func entryLines(nodes []*yaml.Node, column int) ([]string, error) {
 	return lines, nil
 }
 
-// holds reports whether a text has the values of doc.
+// holds reports whether a text has the values of the list in doc. A text
+// without a list has those of an empty one.
 func holds(text string, doc *yaml.Node) bool {
-	var got, want any
+	var got, want []any
 	return yaml.Unmarshal([]byte(text), &got) == nil && doc.Decode(&want) == nil &&
-		reflect.DeepEqual(got, want)
+		(len(got)+len(want) == 0 || reflect.DeepEqual(got, want))
 }
 
 // stubNode encodes the file form of a stub as a YAML node.

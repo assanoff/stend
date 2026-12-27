@@ -4,13 +4,16 @@
 package mockserver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -41,6 +44,12 @@ type Plugin struct {
 	// whole session.
 	ephemeralMu sync.Mutex
 	ephemeral   map[string]bool
+
+	// inFile has the file forms (formOf) of the mocks that the session had
+	// when it was last loaded from the source file or written to it. Another
+	// mock in the file was written there by somebody else since.
+	fileMu sync.Mutex
+	inFile map[string]bool
 }
 
 // loadStatus reports how loading the initial mock file went.
@@ -143,6 +152,7 @@ func (p *Plugin) loadInitialMocks() loadStatus {
 	if p.sourceFile == "" {
 		return loadStatus{Message: "Initial mocks file is not configured"}
 	}
+	defer p.noteLoaded()
 	path := filepath.Clean(p.sourceFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -224,21 +234,21 @@ func (p *Plugin) Install(register func(pattern string, h http.Handler)) {
 	register("GET "+base+"/fragments/visualization", serve(u.visualization))
 	register("GET "+base+"/fragments/initial-status", serve(u.initialStatus))
 	register("GET "+base+"/fragments/mocks-source", serve(u.mocksSource))
-	register("POST "+base+"/mocks/source", serve(u.saveSource))
-	register("POST "+base+"/mocks/reload", serve(u.reloadSource))
+	register("POST "+base+"/mocks/source", serve(p.loading(u.saveSource)))
+	register("POST "+base+"/mocks/reload", serve(p.loading(u.reloadSource)))
 	// The mock editor and the card lock buttons (HTML in, HTML out; the
 	// changes are synced to the source file, see ui_mocks.go).
-	register("POST "+base+"/fragments/mock", serve(u.createMock))
-	register("PUT "+base+"/fragments/mock/{id}", serve(u.updateMock))
+	register("POST "+base+"/fragments/mock", serve(p.checked(u.createMock)))
+	register("PUT "+base+"/fragments/mock/{id}", serve(p.checked(u.updateMock)))
 	register("POST "+base+"/fragments/mock/{id}/lock", serve(u.lockMock(true)))
 	register("POST "+base+"/fragments/mock/{id}/unlock", serve(u.lockMock(false)))
 
 	// Stub changes: synced to the source file in the UI namespace only.
-	register("POST "+base+"/mocks", serve(p.synced(dropIDs(a.addMocks))))
+	register("POST "+base+"/mocks", serve(p.checked(p.synced(dropIDs(a.addMocks)))))
 	register("POST "+base+"/mocks/lock", serve(p.synced(a.lockMocks)))
 	register("POST "+base+"/mocks/unlock", serve(p.synced(a.unlockMocks)))
-	register("PUT "+base+"/mocks/{id}", serve(p.synced(a.updateMock)))
-	register("DELETE "+base+"/mocks/{id}", serve(p.synced(a.deleteMock)))
+	register("PUT "+base+"/mocks/{id}", serve(p.checked(p.synced(a.updateMock))))
+	register("DELETE "+base+"/mocks/{id}", serve(p.checked(p.synced(a.deleteMock))))
 	register("GET "+api+"/mocks", serve(a.listMocks))
 	register("POST "+api+"/mocks", serve(p.ephemeralAdd(a.addMocks)))
 	register("POST "+api+"/mocks/lock", serve(a.lockMocks))
@@ -302,6 +312,81 @@ func (p *Plugin) synced(fn endpoint) endpoint {
 	}
 }
 
+// checked refuses a change of the mocks with 409 before fn makes it when the
+// source file cannot be written back (see notLoaded): the author of the change
+// would take it for saved.
+func (p *Plugin) checked(fn endpoint) endpoint {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return fail(http.StatusBadRequest, "failed to read payload")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next, _ := readStubs(r) // what is wrong with them is for fn to say
+		for _, st := range next {
+			_ = st.Prepare()
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+
+		p.fileMu.Lock()
+		err = p.notLoaded(next)
+		p.fileMu.Unlock()
+		if err == nil {
+			return fn(w, r)
+		}
+		err = fmt.Errorf("the change is not made: %w", err)
+		if r.Header.Get("HX-Request") != "true" {
+			return fail(http.StatusConflict, err.Error())
+		}
+		if r.Method == http.MethodDelete { // a card has no place for a message
+			w.Header().Set("HX-Retarget", "#mocks-file-status")
+			w.Header().Set("HX-Reswap", "innerHTML")
+		}
+		return editorFailure(w, http.StatusConflict, err)
+	}
+}
+
+// loading notes what fn has loaded from the source file.
+func (p *Plugin) loading(fn endpoint) endpoint {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		defer p.noteLoaded()
+		return fn(w, r)
+	}
+}
+
+// noteLoaded notes that the source file has the mocks of the session.
+func (p *Plugin) noteLoaded() {
+	p.fileMu.Lock()
+	defer p.fileMu.Unlock()
+	p.inFile = formsOf(p.store.Current().Mocks)
+}
+
+// notLoaded reports what the source file holds that stend has not loaded, so
+// that a write would erase it: a part that does not load, or a mock written
+// there by somebody else that is not among stubs either. A file that cannot be
+// opened is not an error here: nor can it be written. It needs fileMu.
+func (p *Plugin) notLoaded(stubs []*mock.Stub) error {
+	text, err := readSourceText(p.sourceFile)
+	if err != nil {
+		return nil
+	}
+	doc, held, err := parseSource(text)
+	if err == nil {
+		known := formsOf(stubs)
+		i := slices.IndexFunc(held, func(st *mock.Stub) bool {
+			return !known[formOf(st)] && !p.inFile[formOf(st)]
+		})
+		if i < 0 {
+			return nil
+		}
+		err = fmt.Errorf("line %d: a mock that is not in the session",
+			doc.Content[0].Content[i].Line)
+	}
+	return fmt.Errorf("a write to %s would erase what is not loaded from it: "+
+		"%w; correct the file and load it: Reload from file in the UI, or "+
+		"stend mocks load --reset FILE", filepath.Base(p.sourceFile), err)
+}
+
 // withoutEphemeral filters the ephemeral stubs out of the stubs written to
 // the source file. Since they are never in the file, this only keeps them
 // from being appended. IDs no longer in the session (after a reset, a
@@ -331,10 +416,18 @@ func (p *Plugin) syncSourceFile() {
 	if p.sourceFile == "" || p.store == nil {
 		return
 	}
+	p.fileMu.Lock()
+	defer p.fileMu.Unlock()
 	stubs := p.withoutEphemeral(p.store.Current().Mocks)
-	if err := syncSource(p.sourceFile, stubs); err != nil {
-		slog.Error("Failed to sync mocks to source file", "file", p.sourceFile, "error", err)
+	err := p.notLoaded(stubs)
+	if err == nil {
+		err = syncSource(p.sourceFile, stubs)
 	}
+	if err != nil {
+		slog.Error("Failed to sync mocks to source file", "file", p.sourceFile, "error", err)
+		return
+	}
+	p.inFile = formsOf(stubs)
 }
 
 // HealthCheck reports whether the plugin is initialized.

@@ -28,6 +28,7 @@ up, runs Hurl files in it, lets the tests control what surrounds the service, an
 - **Runs.** `stend test` brings the stand up and runs every suite with its resets, seeds and matrix.
   `--only` runs a part of them, `--vars` takes other variables, `--parallel N` spreads the suites
   over copies of the stand. `stend suite --url` tests an environment stend did not start.
+- **Kubernetes.** The tests run against a cluster as [examples/kind](examples/kind/README.md) shows.
 - **What surrounds the service.** HTTP and gRPC mocks with the history of requests, SQL over HTTP, a
   RabbitMQ publisher and consumer, a websocket client, Docker exec, logs, stop and start.
 - **gRPC.** Hurl files test a gRPC service too: the sidecar turns JSON into unary calls.
@@ -43,12 +44,9 @@ up, runs Hurl files in it, lets the tests control what surrounds the service, an
 
 ## Next, in this order
 
-1. **Kubernetes as an environment** the tests run in, also on this machine with kind. stend deploys
-   nothing: the project deploys itself, and the sidecar of stend runs beside the service. A design
-   comes first, checked on a real cluster.
-2. **The first public release**: the final name (`stend` is a working one), a public repository with
+1. **The first public release**: the final name (`stend` is a working one), a public repository with
    a clean history, the image for amd64 and arm64 and `go install` checked from the release.
-3. **[The backlog](docs/backlog/)**, and small items: the `QUERY` method in the metrics and traces
+2. **[The backlog](docs/backlog/)**, and small items: the `QUERY` method in the metrics and traces
    of skit, which label it `_OTHER`; `http.MethodQuery` with Go 1.28; an OpenAPI document next to
    `/api/docs`; `truncate` without `CASCADE`, if a suite needs it.
 
@@ -62,6 +60,7 @@ test editors of the UI.
 | Load testing: `stend load`, k6, hurl's `--repeat` and `--jobs` | it asks how fast, not whether correct; a load tool can use the same stand |
 | Several replicas of the service | how it scales is a question of its deployment |
 | A Kubernetes driver, BuildKit builds, a helm chart | that is deploying: the project deploys itself |
+| A manifest for an environment stend did not start | no real suite has asked for seeds or coverage in a cluster; back when one does, as host commands in the manifest |
 | A queue of runs and an agent: `rerun`, `cancel`, `env hold` | that is scheduling: built, and removed after v0.7; CI starts runs |
 | A shared server: separate agents, Postgres, S3, authentication, checks of merge requests, `stend submit` | that is a platform; a CI job runs `stend test --report` and keeps the report |
 | A warm pool of stands | `stend test` leaves the stand up for the next run |

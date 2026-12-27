@@ -2,6 +2,7 @@ package mockserver
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -97,7 +98,17 @@ func editorStub(body []byte) (*mock.Stub, error) {
 	if strings.TrimSpace(f["form_version"]) != "v2" {
 		return nil, errNotEditorForm
 	}
-	return editorForm(f).stub()
+	st, err := editorForm(f).stub()
+	if err != nil {
+		return nil, err
+	}
+	// The form takes what the source file would not load with, such as a wrong
+	// regular expression or a negative delay.
+	n, err := stubNode(st)
+	if err != nil {
+		return nil, err
+	}
+	return st, n.Decode(new(mock.Stub))
 }
 
 // editorForm is the flat field map of the mock editor.
@@ -195,8 +206,8 @@ func (f editorForm) headers(prefix string) mock.Headers {
 	return h
 }
 
-// delay reads "<prefix>.delay.min" and "<prefix>.delay.max". A blank max
-// is allowed whatever min is.
+// delay reads "<prefix>.delay.min" and "<prefix>.delay.max". A blank max is
+// the min: a fixed delay, which the file format does not read without a max.
 func (f editorForm) delay(prefix string) (mock.Delay, error) {
 	var d mock.Delay
 	var err error
@@ -206,7 +217,8 @@ func (f editorForm) delay(prefix string) (mock.Delay, error) {
 	if d.Max, err = parseDuration(f.field(prefix + ".delay.max")); err != nil {
 		return d, fmt.Errorf("invalid %s.delay.max: %w", prefix, err)
 	}
-	if d.Max != 0 && d.Max < d.Min {
+	d.Max = cmp.Or(d.Max, d.Min)
+	if d.Max < d.Min {
 		return d, fmt.Errorf("%s.delay.max must be >= min", prefix)
 	}
 	return d, nil

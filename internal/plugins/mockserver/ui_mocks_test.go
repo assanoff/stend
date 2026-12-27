@@ -247,6 +247,54 @@ func TestEditorSetsTimes(t *testing.T) {
 	}
 }
 
+// TestEditorDelays: a delay the editor accepts loads again from the file. One
+// with only a min used to make the file unreadable.
+func TestEditorDelays(t *testing.T) {
+	for name, tc := range map[string]struct {
+		min, max string
+		status   int
+		want     string
+	}{
+		"only min": {"10ms", "", 200, "    delay:\n      min: 10ms\n      max: 10ms\n"},
+		"only max": {"", "10ms", 200, "    delay:\n      max: 10ms\n"},
+		"range":    {"10ms", "1s", 200, "    delay:\n      min: 10ms\n      max: 1s\n"},
+		"negative": {"-10ms", "", 422, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeTemp(t, "")
+			_, h := newTestPlugin(t, path)
+			w := do(h, "POST", "/api/mockserver/fragments/mock", "application/json",
+				editorJSON(t, map[string]string{"request.path.value": "/x",
+					"response.delay.min": tc.min, "response.delay.max": tc.max}))
+			if w.Code != tc.status {
+				t.Errorf("save: %d %s, want %d", w.Code, w.Body, tc.status)
+			}
+			got := readText(t, path)
+			if !strings.Contains(got, tc.want) || tc.want == "" && got != "" {
+				t.Errorf("the file is\n%s\nwant it with\n%s", got, tc.want)
+			}
+			if _, err := readSource(path); err != nil {
+				t.Errorf("the file does not load: %v", err)
+			}
+		})
+	}
+}
+
+// TestEditorRefusesWrongExpression: the file would not load with it.
+func TestEditorRefusesWrongExpression(t *testing.T) {
+	path := writeTemp(t, "# none yet\n")
+	_, h := newTestPlugin(t, path)
+	w := do(h, "POST", "/api/mockserver/fragments/mock", "application/json",
+		editorJSON(t, map[string]string{"request.path.matcher": "ShouldMatch",
+			"request.path.value": "["}))
+	if w.Code != 422 || !strings.Contains(w.Body.String(), "invalid regular expression") {
+		t.Errorf("got %d %s", w.Code, w.Body)
+	}
+	if got := readText(t, path); got != "# none yet\n" {
+		t.Errorf("the file is\n%s", got)
+	}
+}
+
 func TestEditorRejectsBadForms(t *testing.T) {
 	p, h := newTestPlugin(t, "")
 	w := do(h, "POST", "/api/mockserver/fragments/mock", "application/json", editorJSON(t,

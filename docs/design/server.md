@@ -10,8 +10,8 @@
 >   over plain copies of the stand, without leases.
 > - **Built and removed after v0.7:** the queue, the agent and the holds of stands: `stend server
 >   --agent`, `stend rerun`, `stend cancel`, `stend env hold`.
-> - **Still planned:** Kubernetes, but as an environment the tests run in, not as a driver that
->   deploys.
+> - **Kubernetes** stays without code of its own: the tests run against a cluster as
+>   [examples/kind](../../examples/kind/README.md) shows.
 > - **No longer planned:** the warm pool, reruns of failed suites, the console, test history and
 >   coverage trend (the rest of phase 3), and phases 5 and 6 whole: separate agents, Postgres, S3,
 >   authentication, GitLab and GitHub, `stend submit`, the k8s driver, BuildKit, the helm chart.

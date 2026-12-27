@@ -244,7 +244,9 @@ The mock server has two parts: an admin API on the API port and the mock engine 
 - **Two namespaces** expose the same handlers:
   - `/api/mockserver/api/*` - for tests and scripts. Mocks added here live in memory only.
   - `/api/mockserver/*` - used by the UI. After a successful mock change the current session's
-    mocks are written back to the `STEND_INITIAL_MOCKS` file (when it is set).
+    mocks are written back to the `STEND_INITIAL_MOCKS` file (when it is set). A file that stend
+    has not loaded whole is not written: it has an error, or a mock that somebody added since. Such
+    a change is not made, and the answer is a **409** with the reason; correct the file and load it.
 - Request bodies: JSON with `Content-Type: application/json`, YAML with `application/x-yaml` or
   no `Content-Type`.
 - Responses are JSON; send `Accept: application/x-yaml` to get YAML. Errors are

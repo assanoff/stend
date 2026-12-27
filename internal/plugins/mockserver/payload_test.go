@@ -181,7 +181,7 @@ func TestEditorFormStatic(t *testing.T) {
 	headers := mock.Headers{"Expires": {"Wed, 21 Oct"}, "X-Two": {"a", ""}}
 	if st.Reply.Status != 200 || st.Reply.Body != "  raw  " ||
 		!reflect.DeepEqual(st.Reply.Headers, headers) ||
-		st.Reply.Delay != (mock.Delay{Min: 10 * time.Millisecond}) {
+		st.Reply.Delay != (mock.Delay{Min: 10 * time.Millisecond, Max: 10 * time.Millisecond}) {
 		t.Fatalf("reply: %+v", st.Reply)
 	}
 	if st.Quota.Times != 0 || !st.Meta.Locked {
