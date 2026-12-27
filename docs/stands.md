@@ -104,6 +104,9 @@ stend prune       # the stands of this machine whose project directory is gone
   copy alone. Copies you started with `stend up --name` need their own `stend down --name`.
 - It finds these copies by their directories in `.stend/state/envs/`, not by the names Docker has.
   A copy another checkout started is left alone, with a warning.
+- `down` keeps the data only of named volumes. A database without one, as `postgres` in a compose
+  file that mounts nothing for it, starts empty after the next `up`, and Docker keeps its old
+  anonymous volume; `down -v` removes that too.
 - `down -v` keeps the latest report of the default stand.
 - `prune` asks first, unless `-y`. It touches only compose projects all of whose containers carry
   the label `stend.io/managed`.
@@ -148,8 +151,9 @@ compose project with containers it did not start.
 - A fixed container name is dropped, unless it starts with the compose project, and stays a
   network alias of its service.
 - Fixed names of networks and volumes are dropped the same way, except external ones.
-- An image a service builds gets the tag of the stand, `<image>:<compose project>`, so a copy does
-  not run the build of another.
+- The image of a service with both `build` and `image` gets the compose project for its tag:
+  `image: orders:dev` is `orders:stend-<project>`, so a copy does not run the build of another.
+  Without `image` compose names it `stend-<project>-<service>`.
 - Every service gets the label `stend.io/managed=true`.
 
 Of the variables of compose itself, `COMPOSE_PROFILES` counts; `COMPOSE_FILE`,
@@ -201,7 +205,8 @@ docker build -f Dockerfile.local -t stend-dev .
 ```
 
 Name it in `.stend/local.yaml`, or write `image: ${STEND_IMAGE:-}` in the manifest: a release then
-takes its own image, and a checkout names its build in `STEND_IMAGE`.
+takes its own image, and a checkout names its build in `STEND_IMAGE`. The variable counts only
+through that line: `stend init` of a checkout writes `# image:` commented out.
 
 ## Without the sources
 

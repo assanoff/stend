@@ -68,9 +68,9 @@ still work.
 ## One run per stand
 
 With a manifest `stend suite` and `stend test` refuse a stand on which another run is running and
-name it: wait for it, or test a copy with `--name`. Only recorded runs are checked. Without a
-manifest, with `STEND_HISTORY=0` or with a history that cannot be written, two terminals may run on
-one stand.
+name it: wait for it, or test a copy with `--name`. A run that was killed holds its stand until its
+last heartbeat is 60 seconds old. Only recorded runs are checked. Without a manifest, with
+`STEND_HISTORY=0` or with a history that cannot be written, two terminals may run on one stand.
 
 ## The server
 

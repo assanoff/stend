@@ -28,6 +28,9 @@ together with `--report`, which wins), `--name N` tests a [copy](stands.md#named
 `stend run` looks a suite or a file up in the working directory, then in `dir` and in `tests/` of
 `dir`. It runs on the data that is there; for a run with resets use `--only`.
 
+`stend suite` and `stend run` use the stand as it is. After a change of the manifest, such as a new
+name in `stend.aliases`, run `stend test` or `stend up`; `vars` and `reset` apply without it.
+
 ### Run a part
 
 ```sh
@@ -56,7 +59,8 @@ fails.
   `--source` replaces the first.
 - `--no-build` tests a stand whose application and sidecar run as it is. It is faster, and tests
   the build the stand has.
-- A stand on which another recorded run is running is refused, not rebuilt under it.
+- A stand on which another recorded run is running [is refused](history.md#one-run-per-stand), not
+  rebuilt under it.
 - The coverage report, which restarts the application, is made only with `--report`.
 - The stand stays up: the last lines are its addresses and the `stend down` that removes it.
 
@@ -85,7 +89,8 @@ See [examples/basic](../examples/basic/tests/) for four suites. A line that star
 
 ## Write a test
 
-A test calls the service, then checks what it stored and what it sent:
+A test calls the service, then checks what it stored and what it sent. `host` and `stend_host` are
+[variables](#variables) of the manifest; `stend init` writes only `host`, so add the other:
 
 ````hurl
 POST http://{{host}}/orders
@@ -127,7 +132,7 @@ vars: { host: "app:8080", stend_host: "localhost:8081" }   # .stend/stend.yaml
 
 hurl runs inside the stand, so these are addresses inside it: the service and port of the compose
 files, and `localhost:<stend.port>` for stend itself. `stend_host` is a convention: stend does not
-set it.
+set it, and until you do a test that uses it fails with "you must set the variable stend_host".
 
 Each file runs as
 
@@ -169,6 +174,25 @@ Without `suite.conf` a suite uses `before = remigrate`. When a suite needs `remi
 manifest has no `reset.remigrate`, the run stops before anything runs. An unknown reset falls back
 to `remigrate` with a warning. The UI cannot `remigrate`: it does not start such a suite, and shows
 the `stend suite --only` that runs it.
+
+### Mocks and their history
+
+These resets are of the database alone. The mocks a test adds and the history of requests stay for
+the files, suites and runs after it, until the sidecar is recreated. A file that counts requests, or
+must not meet the mocks of another, starts with:
+
+```hurl
+POST http://{{stend_host}}/api/mockserver/api/reset
+HTTP 200
+
+POST http://{{stend_host}}/api/mockserver/mocks/reload
+HTTP 200
+```
+
+`reset` empties the history and drops every mock, also those of `mocks/mocks.yml`; `reload` loads
+that file again. After `reset` alone the service gets a [666](sidecar.md#mock-server), except from
+the mocks that have `state: { locked: true }` in the file. `reload` alone drops the mocks of the
+tests and keeps the history.
 
 ## Seeds
 
@@ -226,9 +250,19 @@ FEATURE_X = off, on       # listed in env: the application is recreated with it
 
 Wait for a result that comes later, such as a row a worker writes or a webhook, with hurl's retry
 on the entry that checks it. It runs again until its asserts pass, so the test waits only as long
-as needed:
+as needed. This one counts, so it starts with a [clean history](#mocks-and-their-history):
 
 ```hurl
+POST http://{{stend_host}}/api/mockserver/api/reset
+HTTP 200
+
+POST http://{{stend_host}}/api/mockserver/mocks/reload
+HTTP 200
+
+POST http://{{host}}/orders
+{"sku": "tea", "quantity": 1}
+HTTP 201
+
 GET http://{{stend_host}}/api/mockserver/api/history
 [Options]
 retry: 20

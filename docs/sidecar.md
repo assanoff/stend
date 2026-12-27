@@ -27,6 +27,9 @@ They talk to a running stend. The first that applies:
 2. in a project, the sidecar of its stand, which has to be up, or of its copy with `--name N`;
 3. without a manifest, or with `STEND_MANIFEST=0`, the one at `http://localhost:8081`.
 
+`stend mocks load` takes the file from the working directory, not from `dir` of the manifest: with
+`dir: e2e`, as `stend init` writes for a new project, it is `e2e/mocks/mocks.yml` in the root.
+
 `insert` and `update` take the [JSON model](API.md#json-model) of the querier without `operation`.
 
 ## Modules
@@ -74,6 +77,25 @@ sent with `GET /api/mockserver/api/history`; see
 [examples/basic](../examples/basic/tests/03.prices/). [Mock format](API.md#53-mock-format) has the
 matchers, delays, dynamic responses and the proxy.
 
+A request that no mock matches gets status **666**, so a 666 in the log of the service means a
+missing mock; the history shows the request. 601 and 602 are a dynamic response and a proxy that
+failed: see [the statuses of the engine](API.md#55-mock-engine-port-8080).
+
+Newer mocks win, and one with `context.times` steps aside once it is used up. So an API that fails
+once is:
+
+```hurl
+POST http://{{stend_host}}/api/mockserver/api/mocks
+{"request": {"method": "GET", "path": "/prices/tea"},
+ "response": {"status": 500}, "context": {"times": 1}}
+HTTP 200
+```
+
+For a connection that is cut or slow put toxiproxy between the service and what it calls, as
+[examples/faults](../examples/faults/) does.
+
+- The mocks and the history stay from one test to the next: see
+  [how to start with clean ones](tests.md#mocks-and-their-history).
 - The mocks file is loaded only when the current session has no mocks. Sessions and their history
   survive restarts.
 - Mocks edited in the UI or loaded with `stend mocks load` are written back to that file, so it can
@@ -128,6 +150,13 @@ is in the headers `grpc-status` and `grpc-message`, and its body is the list of 
 A test adds a mock and checks what the service sent as with HTTP:
 
 ```hurl
+# A clean history, with the mocks of mocks/mocks.yml.
+POST http://{{stend_host}}/api/mockserver/api/reset
+HTTP 200
+
+POST http://{{stend_host}}/api/mockserver/mocks/reload
+HTTP 200
+
 # The prices service is down for one call.
 POST http://{{stend_host}}/api/mockserver/api/mocks
 Content-Type: application/json

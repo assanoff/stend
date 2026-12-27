@@ -12,6 +12,10 @@ make lint
 make generate-templ   # regenerate *_templ.go after editing .templ files
 ```
 
+A build of yours is not a release and has no image for the sidecar, so `stend up` stops with
+`stend.image: required`. [The image of the sidecar](stands.md#the-image-of-the-sidecar) says how to
+build one and name it in the manifest of the project you test.
+
 The golden answers (`testdata/golden/`) are rewritten with `-update`, which only the packages
 that have them take:
 

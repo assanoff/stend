@@ -268,6 +268,7 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 | `POST /mocks` | `reset=true`, `session=<name>` | Mock or list of Mocks | all mocks of the current session |
 | `PUT /mocks/{id}` | `session` | Mock | the updated mock; it keeps its `context` when the body has none; **404** unknown id |
 | `DELETE /mocks/{id}` | `session` | - | **204** |
+| `POST /mocks/reload` (only under `/api/mockserver`) | - | - | the mocks of the current session are replaced by those of the mocks file; HTML, so check the status: **409** when the file is not loaded whole |
 | `POST /mocks/lock` | - | list of mock ids | the affected mocks |
 | `POST /mocks/unlock` | - | list of mock ids | the affected mocks |
 | `GET /history` (only under `/api`) | `session`, `path`, `method`, `status`, `only_failed`, `limit` | - | history entries (5.6) |
@@ -296,6 +297,9 @@ Details:
   values outside 1-1000 fall back to 200.
 - `POST /reset` removes all sessions and their history and starts a new session that keeps the
   locked mocks; with `force=true` locked mocks are dropped too.
+- `POST /mocks/reload` keeps the history. After `POST /reset` it brings back the mocks of the file:
+  [the start of a test that counts requests](tests.md#mocks-and-their-history). Without a mocks file
+  it changes nothing and answers 200.
 
 UI-only routes under `/api/mockserver` (HTML):
 
@@ -305,7 +309,6 @@ UI-only routes under `/api/mockserver` (HTML):
 | `GET /api/mockserver/fragments/{history-list, history-detail, mocks-list, mock-editor, mocks-source, sessions-list, session-summary, session-verify, import-modal, visualization, initial-status}` | htmx fragments |
 | `POST /api/mockserver/fragments/session-verify`, `POST /api/mockserver/fragments/import` | verify, import sessions |
 | `POST /api/mockserver/mocks/source` | save raw YAML to the mocks file and reload the session |
-| `POST /api/mockserver/mocks/reload` | reload the session's mocks from the mocks file |
 | `POST /api/mockserver/fragments/mock`, `PUT /api/mockserver/fragments/mock/{id}` | mock editor: create / update a mock from the editor form (flat JSON); answers HTML, 4xx with an alert. A header with several values has a row for each. An update keeps the conditions on body fields unless the form sets a body matcher, and `context.times` when the form has no such field |
 | `POST /api/mockserver/fragments/mock/{id}/lock`, `.../unlock` | lock / unlock a mock of the current session; answers its card |
 
@@ -424,7 +427,8 @@ Every request is recorded in the session history, matched or not. The exception 
   `response.body` is parsed JSON when possible.
 - `origin` comes from `X-Forwarded-For`, then `X-Real-Ip`, then the client address.
 
-Typical assertion in Hurl:
+Typical assertion in Hurl. The history holds the requests of every test since the last reset, so a
+file that counts them starts [with a clean one](tests.md#mocks-and-their-history):
 
 ```hurl
 GET http://{{stend_host}}/api/mockserver/api/history
@@ -871,8 +875,8 @@ API port (8081)
   POST   /sessions/import   GET /sessions/export   POST /reset
 
   mock server, UI namespace /api/mockserver
-  the same without GET /mocks and GET /history, plus pages, /fragments/*,
-  POST /mocks/source, POST /mocks/reload
+  the same without GET /mocks and GET /history, plus POST /mocks/reload (5.2),
+  and for the UI only pages, /fragments/*, POST /mocks/source
 
   /api/hurl/*, /api/scenario/*                UI modules (section 10)
 

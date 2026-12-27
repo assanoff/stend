@@ -34,8 +34,8 @@ stend down -v    # removes the stand
 `stend test` again rebuilds only what changed. `--report` adds the reports, `--parallel 4` runs
 the suites on four copies of the stand. `stend check` lists what the manifest still lacks.
 
-A test mocks the external API, calls the service and checks the database (it is the service of
-[examples/basic](examples/basic/), whose manifest sets `host` and `stend_host`):
+A test mocks the external API, calls the service and checks the database, here of the service in
+[examples/app](examples/app/):
 
 ````hurl
 POST http://{{stend_host}}/api/mockserver/api/mocks
@@ -57,6 +57,17 @@ HTTP 200
 [Asserts]
 jsonpath "$[0].total" == 1350
 ````
+
+To run it, save it beside the smoke suite of `stend init` as `02.orders/01.create.hurl`, with a
+`02.orders/suite.conf` that says `before = truncate:orders`. Then add two keys, which `stend init`
+does not write, to `stend` and `vars` of `.stend/stend.yaml`, and run `stend test`:
+
+```yaml
+stend:
+  aliases: [prices]            # the mock server answers as http://prices:8080
+vars:
+  stend_host: localhost:8081   # stend itself; hurl runs inside the stand
+```
 
 ## Where to go next
 
