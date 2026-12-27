@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -273,37 +274,53 @@ func (u *ui) saveSource(w http.ResponseWriter, r *http.Request) error {
 			return writeHTML(w, http.StatusOK, alert("alert-error", "Failed to read the payload"))
 		}
 	}
-	var stubs []*mock.Stub
-	if err := yaml.Unmarshal(text, &stubs); err != nil {
-		return writeHTML(w, http.StatusOK, alert("alert-error", "YAML did not parse: "+err.Error()))
+	stubs, err := decodeSource(text)
+	if err != nil {
+		return writeHTML(w, http.StatusConflict, alert("alert-error",
+			"YAML did not parse: "+err.Error()))
 	}
 	if err := writeSourceText(u.sourceFile, text); err != nil {
 		return writeHTML(w, http.StatusOK, alert("alert-error",
 			"Failed to write the file: "+err.Error()))
 	}
-	_ = u.store.Replace(u.store.CurrentID(), stubs)
-	w.Header().Set("HX-Trigger", "session-data-updated")
-	return writeHTML(w, http.StatusOK,
-		alert("alert-success alert-transient", "✓ mocks.yml saved and reloaded"))
+	return u.replaceMocks(w, text, stubs, "mocks.yml saved and reloaded")
 }
 
 // reloadSource replaces the stubs of the current session with the source
-// file, dropping runtime edits in favour of the git version.
+// file, dropping runtime edits in favour of the git version. A file that does
+// not parse leaves the session as it is.
 func (u *ui) reloadSource(w http.ResponseWriter, _ *http.Request) error {
 	if u.sourceFile == "" {
 		return writeHTML(w, http.StatusOK, alert("alert-error", "File-first is not configured"))
 	}
-	stubs, err := readSource(u.sourceFile)
+	text, err := os.ReadFile(u.sourceFile)
 	if err != nil {
 		return writeHTML(w, http.StatusOK, alert("alert-error",
 			"Failed to read mocks.yml: "+err.Error()))
 	}
+	stubs, err := decodeSource(text)
+	if err != nil {
+		return writeHTML(w, http.StatusConflict, alert("alert-error",
+			"Failed to read mocks.yml: "+err.Error()))
+	}
+	return u.replaceMocks(w, text, stubs, "Reloaded from mocks.yml")
+}
+
+// replaceMocks replaces the stubs of the current session with those decoded
+// from text, the source file, and answers that it is done. A stub that is not
+// valid is skipped, as at the start of a stand. The answer is then a 409 with
+// its line and the reason, so that a script does not take the file for loaded.
+func (u *ui) replaceMocks(w http.ResponseWriter, text []byte, stubs []*mock.Stub, done string) error {
 	if err := u.store.Replace(u.store.CurrentID(), stubs); err != nil {
 		return writeHTML(w, http.StatusOK, alert("alert-error", err.Error()))
 	}
 	w.Header().Set("HX-Trigger", "session-data-updated")
+	if _, _, err := parseSource(string(text)); err != nil {
+		return writeHTML(w, http.StatusConflict,
+			alert("alert-error", done+", but not whole: "+err.Error()))
+	}
 	return writeHTML(w, http.StatusOK,
-		alert("alert-success alert-transient", "✓ Reloaded from mocks.yml"))
+		alert("alert-success alert-transient", "✓ "+done))
 }
 
 // visualization renders the request flow of a session as a Mermaid graph.

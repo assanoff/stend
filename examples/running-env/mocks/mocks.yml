@@ -6,4 +6,3 @@
     status: 200
     headers: { Content-Type: application/json }
     body: '{"price": 450}'
-- request:

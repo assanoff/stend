@@ -306,6 +306,11 @@ UI-only routes under `/api/mockserver` (HTML):
 | `POST /api/mockserver/fragments/mock`, `PUT /api/mockserver/fragments/mock/{id}` | mock editor: create / update a mock from the editor form (flat JSON); answers HTML, 4xx with an alert. A header with several values has a row for each. An update keeps the conditions on body fields unless the form sets a body matcher, and `context.times` when the form has no such field |
 | `POST /api/mockserver/fragments/mock/{id}/lock`, `.../unlock` | lock / unlock a mock of the current session; answers its card |
 
+`mocks/source` and `mocks/reload` answer a **409** with the line and the reason when the file is not
+loaded whole. As at the start of a stand, a mock without an answer or with an unknown engine is
+skipped and the others are loaded; an error in the YAML or in a matcher loads nothing, and
+`mocks/source` does not save such a text.
+
 Note: `GET /api/mockserver/mocks` and `GET /api/mockserver/history` are UI pages; JSON lives under
 `/api/mockserver/api/`.
 

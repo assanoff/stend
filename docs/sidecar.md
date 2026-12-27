@@ -80,6 +80,9 @@ matchers, delays, dynamic responses and the proxy.
   session, which are without the mocks of the file. Load the file, corrected if it has an error:
   press "Reload from file" on the page of the mocks, or run `stend mocks load --reset
   mocks/mocks.yml`. With `--reset` another file replaces the mocks of this one.
+- When the file is not loaded whole, "Reload from file" and the save in the mocks.yml tab name the
+  line and the reason in place of the tick. The valid mocks are loaded, as at the start of a stand,
+  unless the YAML or a matcher is wrong: then none are.
 
 #### gRPC upstreams
 

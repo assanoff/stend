@@ -2,8 +2,10 @@ package mockserver
 
 import (
 	"encoding/json"
+	"html"
 	"maps"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -394,7 +396,7 @@ func TestWriteBackWithoutMocks(t *testing.T) {
 			if got := readText(t, path); got != tc.want {
 				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
 			}
-			if stubs, err := readSource(path); err != nil || len(stubs) != 1 {
+			if stubs, err := decodeSource([]byte(tc.want)); err != nil || len(stubs) != 1 {
 				t.Errorf("the file has %d mocks, %v, want 1", len(stubs), err)
 			}
 			if name != "comments" {
@@ -479,6 +481,98 @@ func TestWriteBackLeavesFileNotLoaded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLoadTellsSkippedMocks: "Reload from file" and the save of the mocks.yml
+// tab load what the start of a stand loads from the same file, and when that is
+// not the whole of it, say so in place of the tick, with a status that a script
+// notices. A file that is right again gives the plain answer.
+func TestLoadTellsSkippedMocks(t *testing.T) {
+	const good = "- request: { path: /a }\n  response: { status: 200 }\n"
+	const last = "- request: { path: /c }\n  response: { status: 200 }\n"
+	for name, tc := range map[string]struct {
+		file, why string
+		partly    bool // loaded in part, not left alone
+	}{
+		"mock without an answer": {good + "- request: { path: /b }\n" + last,
+			"line 3: The route must define at least a response", true},
+		"unknown engine": {good + "- request: { path: /b }\n" +
+			"  dynamic_response: { engine: luaa, script: x }\n" + last,
+			"line 3: The dynamic response engine must be", true},
+		"no valid mock": {"- request: { path: /b }\n",
+			"line 1: The route must define at least a response", true},
+		"second document": {good + "---\n" + last,
+			"only the first of its YAML documents is loaded", true},
+		"typo in a matcher": {good + "- request: { path: { matcher: No } }\n",
+			"line 3: invalid matcher", false},
+		"broken YAML": {good + "- [\n", "yaml: line", false},
+	} {
+		for route, done := range map[string]string{
+			"/mocks/reload": "Reloaded from mocks.yml",
+			"/mocks/source": "mocks.yml saved and reloaded",
+		} {
+			t.Run(name+", "+route, func(t *testing.T) {
+				path := writeTemp(t, good)
+				p, h := newTestPlugin(t, path)
+				p.loadInitialMocks()
+				wantFile, want := good, sessionForms(p)
+				if tc.partly {
+					start, _ := newTestPlugin(t, writeTemp(t, tc.file))
+					start.loadInitialMocks()
+					wantFile, want = tc.file, sessionForms(start)
+				}
+				load := func(text string) *httptest.ResponseRecorder {
+					t.Helper()
+					if route == "/mocks/source" {
+						return do(h, "POST", "/api/mockserver"+route,
+							"application/x-www-form-urlencoded",
+							url.Values{"raw": {text}}.Encode())
+					}
+					if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					wantFile = text
+					return do(h, "POST", "/api/mockserver"+route, "", "")
+				}
+
+				w := load(tc.file)
+				text := html.UnescapeString(w.Body.String())
+				if w.Code != 409 || !strings.Contains(text, tc.why) ||
+					!strings.HasPrefix(text, `<div class="alert alert-error">`) ||
+					strings.Contains(text, done+", but not whole: ") != tc.partly {
+					t.Errorf("got %d %s, want 409 with %q", w.Code, text, tc.why)
+				}
+				refreshes := w.Header().Get("HX-Trigger") == "session-data-updated"
+				if refreshes != tc.partly {
+					t.Errorf("the page refreshes its mocks: %v", refreshes)
+				}
+				if got := sessionForms(p); !slices.Equal(got, want) {
+					t.Errorf("the session is\n%q\nwant\n%q", got, want)
+				}
+				if got := readText(t, path); got != wantFile {
+					t.Errorf("the file is\n%s\nwant\n%s", got, wantFile)
+				}
+
+				w = load(good + last)
+				const tick = `<div class="alert alert-success alert-transient">✓ `
+				if got := w.Body.String(); w.Code != 200 || got != tick+done+"</div>" {
+					t.Errorf("a corrected file: %d %s", w.Code, got)
+				}
+				if got := len(sessionForms(p)); got != 2 {
+					t.Errorf("the session has %d mocks, want 2", got)
+				}
+			})
+		}
+	}
+}
+
+// sessionForms returns the forms of the mocks of the session, in their order.
+func sessionForms(p *Plugin) []string {
+	var forms []string
+	for _, st := range p.store.Current().Mocks {
+		forms = append(forms, formOf(st))
+	}
+	return forms
 }
 
 // TestWriteBackLeavesEditsOfFile: what somebody wrote into the file since it

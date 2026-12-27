@@ -24,17 +24,19 @@ import (
 // A session keeps its stubs newest first, while the file lists them in the
 // order they are loaded (oldest first), so every write reverses the list.
 
-// readSource parses the source file into stubs, in file order.
-func readSource(path string) ([]*mock.Stub, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+// decodeSource returns the stubs in the text of a source file, in file order, as
+// the start of a stand reads them. An error in the YAML or in a field of a mock
+// leaves none; a stub that fails Prepare is among them, for the store to skip.
+func decodeSource(text []byte) ([]*mock.Stub, error) {
 	var stubs []*mock.Stub
-	if err := yaml.Unmarshal(data, &stubs); err != nil {
-		return nil, err
+	err := yaml.Unmarshal(text, &stubs)
+	if err == nil {
+		return stubs, nil
 	}
-	return stubs, nil
+	if _, _, named := parseSource(string(text)); named != nil {
+		err = named // with the line of the mock
+	}
+	return nil, err
 }
 
 // readSourceText returns the source file as text. A missing file (or no

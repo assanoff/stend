@@ -273,7 +273,7 @@ func TestEditorDelays(t *testing.T) {
 			if !strings.Contains(got, tc.want) || tc.want == "" && got != "" {
 				t.Errorf("the file is\n%s\nwant it with\n%s", got, tc.want)
 			}
-			if _, err := readSource(path); err != nil {
+			if _, err := decodeSource([]byte(got)); err != nil {
 				t.Errorf("the file does not load: %v", err)
 			}
 		})
