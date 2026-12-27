@@ -526,6 +526,93 @@ func TestWriteBackLeavesEditsOfFile(t *testing.T) {
 	}
 }
 
+// TestWriteBackAfterReset: a session without the mocks of the file, whatever
+// left it without them, does not erase them with its next write. The API of the
+// tests is never refused, but what it resets is the session that the UI and
+// stend mocks load write. Only a load with a reset replaces the mocks.
+func TestWriteBackAfterReset(t *testing.T) {
+	const base, load = "/api/mockserver", "/api/mockserver/mocks"
+	const file = "- request: { path: /a }\n  response: { status: 200 }\n" +
+		"- request: { path: /b }\n  response: { status: 200 }\n"
+	fixture := strings.Replace(newMock, "/x", "/fixture", 1)
+	form := editorJSON(t, map[string]string{"request.path.value": "/x"})
+	for name, tc := range map[string]struct{ before, query string }{
+		"reset":                       {before: base + "/reset"},
+		"forced reset":                {before: base + "/reset?force=true"},
+		"new session":                 {before: base + "/sessions?name=n"},
+		"load into a session":         {query: "?session=n"},
+		"load into a newSession":      {query: "?newSession=n"},
+		"test API: reset":             {before: base + "/api/reset"},
+		"test API: new session":       {before: base + "/api/sessions"},
+		"test API: mocks, reset":      {before: base + "/api/mocks?reset=true"},
+		"test API: mocks, in session": {before: base + "/api/mocks?session=n"},
+	} {
+		for then, want := range map[string]string{
+			"/mocks/reload": file + newMock, "/mocks?reset=true": newMock,
+		} {
+			t.Run(name+", then "+then, func(t *testing.T) {
+				path := writeTemp(t, file)
+				p, h := newTestPlugin(t, path)
+				p.loadInitialMocks()
+				post := func(status int, target, body string) {
+					t.Helper()
+					if w := do(h, "POST", target, "", body); w.Code != status {
+						t.Errorf("%s: %d %s, want %d", target, w.Code, w.Body, status)
+					}
+				}
+				if tc.before != "" {
+					post(200, tc.before, fixture)
+					post(409, base+"/fragments/mock", form)
+				}
+				before := p.store.Current()
+				post(409, load+tc.query, newMock)
+				after := p.store.Current()
+				if after.ID != before.ID || len(after.Mocks) != len(before.Mocks) {
+					t.Errorf("the refused load changed the session")
+				}
+				for _, st := range after.Mocks { // a lock writes the file too
+					post(200, base+"/fragments/mock/"+st.Meta.ID+"/lock", "")
+					post(200, base+"/fragments/mock/"+st.Meta.ID+"/unlock", "")
+				}
+				if got := readText(t, path); got != file {
+					t.Fatalf("the file is\n%s\nwant\n%s", got, file)
+				}
+				post(200, base+then, newMock)
+				post(200, load, newMock)
+				if got := readText(t, path); got != want {
+					t.Errorf("after %s the file is\n%s\nwant\n%s", then, got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestWriteBackOfLockedMocks: a reset leaves the locked mocks in the session.
+// When these are all that the file has, it is written as before the reset.
+func TestWriteBackOfLockedMocks(t *testing.T) {
+	const locked = "- request: { path: /a }\n  response: { status: 200 }\n" +
+		"  state: { locked: true }\n"
+	for file, want := range map[string]struct {
+		status int
+		file   string
+	}{
+		locked:           {204, ""},
+		locked + newMock: {409, locked + newMock},
+	} {
+		path := writeTemp(t, file)
+		p, h := newTestPlugin(t, path)
+		p.loadInitialMocks()
+		if w := do(h, "POST", "/api/mockserver/reset", "", ""); w.Code != 200 {
+			t.Fatalf("reset: %d %s", w.Code, w.Body)
+		}
+		w := do(h, "DELETE", "/api/mockserver/mocks/"+onlyStub(t, p).Meta.ID, "", "")
+		if got := readText(t, path); w.Code != want.status || got != want.file {
+			t.Errorf("delete: %d %s, the file is\n%s\nwant %d and\n%s", w.Code,
+				w.Body, got, want.status, want.file)
+		}
+	}
+}
+
 // TestWriteBackReadOnlyFile: with a file that cannot be written, such as one of
 // a ConfigMap, the mocks change in memory, any number of times.
 func TestWriteBackReadOnlyFile(t *testing.T) {

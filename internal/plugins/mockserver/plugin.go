@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,11 +46,13 @@ type Plugin struct {
 	ephemeralMu sync.Mutex
 	ephemeral   map[string]bool
 
-	// inFile has the file forms (formOf) of the mocks that the session had
-	// when it was last loaded from the source file or written to it. Another
-	// mock in the file was written there by somebody else since.
+	// inFile has the file forms (formOf) of the mocks that the session fileOf
+	// had when it was last loaded from the source file or written to it. Another
+	// mock in the file was written there by somebody else since. Another current
+	// session, after a reset too, is without the mocks of the file.
 	fileMu sync.Mutex
 	inFile map[string]bool
+	fileOf string
 }
 
 // loadStatus reports how loading the initial mock file went.
@@ -301,11 +304,17 @@ func (p *Plugin) ephemeralAdd(fn adding) endpoint {
 }
 
 // synced writes the session back to the source file after fn succeeds.
-// A reset is never synced: it would empty the file.
+// A reset is never synced: it would empty the file. Mocks added with a reset
+// replace those of the file.
 func (p *Plugin) synced(fn endpoint) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		err := fn(w, r)
 		if err == nil {
+			if queryBool(r, "reset") {
+				p.fileMu.Lock()
+				p.fileOf = p.store.CurrentID()
+				p.fileMu.Unlock()
+			}
 			p.syncSourceFile()
 		}
 		return err
@@ -328,10 +337,7 @@ func (p *Plugin) checked(fn endpoint) endpoint {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 
-		p.fileMu.Lock()
-		err = p.notLoaded(next)
-		p.fileMu.Unlock()
-		if err == nil {
+		if err = p.writable(r, next); err == nil {
 			return fn(w, r)
 		}
 		err = fmt.Errorf("the change is not made: %w", err)
@@ -346,6 +352,31 @@ func (p *Plugin) checked(fn endpoint) endpoint {
 	}
 }
 
+// writable is notLoaded for a request that adds next, before it is done. A
+// session that it opens gets only the locked mocks of the current one.
+func (p *Plugin) writable(r *http.Request, next []*mock.Stub) error {
+	q := r.URL.Query()
+	opens := r.PathValue("id") == "" && q.Get("session")+q.Get("newSession") != ""
+	reset := queryBool(r, "reset")
+
+	p.fileMu.Lock()
+	defer p.fileMu.Unlock()
+	current := p.store.Current()
+	has := p.withoutEphemeral(current.Mocks)
+	if opens {
+		has = slices.DeleteFunc(has, func(st *mock.Stub) bool {
+			return st.Meta == nil || !st.Meta.Locked
+		})
+	}
+	err := p.notLoaded(slices.Concat(next, has), !opens && (reset || current.ID == p.fileOf))
+	if err == nil && !opens && !reset && current.ID != p.fileOf {
+		// The session has the mocks of the file again: the request may
+		// change or delete them.
+		p.inFile, p.fileOf = formsOf(has), current.ID
+	}
+	return err
+}
+
 // loading notes what fn has loaded from the source file.
 func (p *Plugin) loading(fn endpoint) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) error {
@@ -358,14 +389,15 @@ func (p *Plugin) loading(fn endpoint) endpoint {
 func (p *Plugin) noteLoaded() {
 	p.fileMu.Lock()
 	defer p.fileMu.Unlock()
-	p.inFile = formsOf(p.store.Current().Mocks)
+	current := p.store.Current()
+	p.inFile, p.fileOf = formsOf(current.Mocks), current.ID
 }
 
 // notLoaded reports what the source file holds that stend has not loaded, so
-// that a write would erase it: a part that does not load, or a mock written
-// there by somebody else that is not among stubs either. A file that cannot be
-// opened is not an error here: nor can it be written. It needs fileMu.
-func (p *Plugin) notLoaded(stubs []*mock.Stub) error {
+// that a write would erase it: a part that does not load, or a mock that is
+// neither among stubs nor, with loaded, in inFile. A file that cannot be opened
+// is not an error here: nor can it be written. It needs fileMu.
+func (p *Plugin) notLoaded(stubs []*mock.Stub, loaded bool) error {
 	text, err := readSourceText(p.sourceFile)
 	if err != nil {
 		return nil
@@ -373,8 +405,11 @@ func (p *Plugin) notLoaded(stubs []*mock.Stub) error {
 	doc, held, err := parseSource(text)
 	if err == nil {
 		known := formsOf(stubs)
+		if loaded {
+			maps.Copy(known, p.inFile)
+		}
 		i := slices.IndexFunc(held, func(st *mock.Stub) bool {
-			return !known[formOf(st)] && !p.inFile[formOf(st)]
+			return !known[formOf(st)]
 		})
 		if i < 0 {
 			return nil
@@ -383,8 +418,9 @@ func (p *Plugin) notLoaded(stubs []*mock.Stub) error {
 			doc.Content[0].Content[i].Line)
 	}
 	return fmt.Errorf("a write to %s would erase what is not loaded from it: "+
-		"%w; correct the file and load it: Reload from file in the UI, or "+
-		"stend mocks load --reset FILE", filepath.Base(p.sourceFile), err)
+		"%w; load the file, corrected if it has an error: Reload from file in "+
+		"the UI, or stend mocks load --reset with this file",
+		filepath.Base(p.sourceFile), err)
 }
 
 // withoutEphemeral filters the ephemeral stubs out of the stubs written to
@@ -418,8 +454,9 @@ func (p *Plugin) syncSourceFile() {
 	}
 	p.fileMu.Lock()
 	defer p.fileMu.Unlock()
-	stubs := p.withoutEphemeral(p.store.Current().Mocks)
-	err := p.notLoaded(stubs)
+	current := p.store.Current()
+	stubs := p.withoutEphemeral(current.Mocks)
+	err := p.notLoaded(stubs, current.ID == p.fileOf)
 	if err == nil {
 		err = syncSource(p.sourceFile, stubs)
 	}
@@ -427,7 +464,7 @@ func (p *Plugin) syncSourceFile() {
 		slog.Error("Failed to sync mocks to source file", "file", p.sourceFile, "error", err)
 		return
 	}
-	p.inFile = formsOf(stubs)
+	p.inFile, p.fileOf = formsOf(stubs), current.ID
 }
 
 // HealthCheck reports whether the plugin is initialized.

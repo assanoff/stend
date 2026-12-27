@@ -76,8 +76,10 @@ matchers, delays, dynamic responses and the proxy.
   live in git next to the tests. It keeps its owner, and the mocks that did not change keep their
   place, layout and comments. Mocks added through `/api/mockserver/api/*` stay in memory.
 - A file with an error, or with a mock added by hand and not loaded yet, is never written: the edit
-  or the load is refused with the reason. Correct the file, then press "Reload from file" on the
-  page of the mocks, or run `stend mocks load --reset mocks/mocks.yml`.
+  or the load is refused with the reason. So it is after a reset, a test's too, and in a new
+  session, which are without the mocks of the file. Load the file, corrected if it has an error:
+  press "Reload from file" on the page of the mocks, or run `stend mocks load --reset
+  mocks/mocks.yml`. With `--reset` another file replaces the mocks of this one.
 
 #### gRPC upstreams
 
