@@ -18,8 +18,8 @@ runs and CI: **never expose it to an untrusted network.**
 go install github.com/assanoff/stend/cmd/stend@latest
 ```
 
-It needs Docker with compose 2.24 or later. The tests run inside the stand, in the image of
-stend, which has hurl.
+It needs Go 1.27 or later, and Docker with compose 2.24 or later. The tests run inside the
+stand, in the image of stend, which has hurl.
 
 ## Quick start
 
@@ -68,4 +68,5 @@ jsonpath "$[0].total" == 1350
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The licenses of the files of others that the UI embeds are in
+[NOTICE.md](NOTICE.md).

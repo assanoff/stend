@@ -17,11 +17,14 @@ that have them take:
 
 ```sh
 go test ./internal/core ./internal/cli ./internal/ui/shell \
+  ./internal/scaffold ./internal/environ/compose \
   $(go list ./internal/plugins/... | grep -v /templates) -update
 ```
 
-`docker-compose.yml` starts PostgreSQL, RabbitMQ and Centrifugo for a `stend serve` of its own;
-copy each `*.env.example` to its `.env` name next to it.
+`docker-compose.yml` starts stend with every module on, and the PostgreSQL, RabbitMQ and
+Centrifugo they need. For a `stend serve` from source start only these three,
+`docker compose up -d postgres rabbitmq centrifugo`, and copy the `*.example` files of the modules
+you want to the same names without `.example`.
 
 Releases are tags, cut by [rel](https://github.com/assanoff/cmd/tree/master/rel): `rel next`, `rel auto`
 (`.rel.yaml` holds what it verifies first).

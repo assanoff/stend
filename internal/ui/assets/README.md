@@ -16,7 +16,7 @@ rendered by `shell.Icon` (`internal/ui/shell/icon.go`), so there is no icon font
 | `htmx.min.js` | 4.0.2 (`version="4.0.2"` inside the file) | `https://unpkg.com/htmx.org@4.0.2/dist/htmx.min.js` | 0BSD — Zero-Clause BSD (`LICENSE` in the npm package; `package.json` says `BSD-0-Clause`). The minified file carries no header. |
 | `hx-prompt.js` | 4.0.2 (byte-identical to 4.0.1) | `https://unpkg.com/htmx.org@4.0.2/dist/ext/hx-prompt.js` (official htmx 4 extension; restores `hx-prompt`) | 0BSD (same package) |
 | `hx-sse.js` | 4.0.2 | `https://unpkg.com/htmx.org@4.0.2/dist/ext/hx-sse.js` (official htmx 4 extension; `hx-sse:connect` streams, the live run progress of the Hurl navigation) | 0BSD (same package) |
-| `mermaid.min.js` | 10.9.3 | `https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.min.js` (byte-identical, checked) | MIT (`package.json` of `mermaid@10.9.3`; the bundled DOMPurify 3.1.6 is Apache-2.0 / MPL-2.0 per its `@license` comment) |
+| `mermaid.min.js` | 10.9.3 | `https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.min.js` (byte-identical, checked) | MIT (`package.json` of `mermaid@10.9.3`; it bundles other libraries, elkjs under EPL-2.0 among them: the list is in [NOTICE.md](../../../NOTICE.md)) |
 | `sortable.min.js` | 1.15.2 (file header) | `https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js` (byte-identical, checked) | MIT (file header) |
 | Lucide icons, inlined in `internal/ui/shell/icon.go` | lucide-static 1.69.0 | `https://unpkg.com/lucide-static@1.69.0/icons/<name>.svg` — only the icons in use | ISC (`LICENSE` of `lucide-static@1.69.0`). `check`, `chevron-down`, `chevron-right`, `code`, `download`, `external-link`, `lock`, `moon`, `plus`, `trash-2`, `upload` and `x` derive from Feather: MIT, © Cole Bemis (same `LICENSE` file). |
 
@@ -53,8 +53,8 @@ rendered by `shell.Icon` (`internal/ui/shell/icon.go`), so there is no icon font
   deprecates in favour of `mermaid.run`. It is loaded only on that page; the flow fragment waits
   for it, since a boosted visit loads the page's scripts asynchronously.
 - `sortable.min.js` is loaded only by the scenario builder.
-- When adding or replacing a file, add it to the `//go:embed` directives in `assets.go` and to the
-  tables above.
+- When adding or replacing a file, add it to the `//go:embed` directives in `assets.go`, to the
+  tables above and, when others wrote it, to [NOTICE.md](../../../NOTICE.md).
 
 ## Re-vendor
 

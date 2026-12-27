@@ -31,6 +31,7 @@ FROM ghcr.io/orange-opensource/hurl:${HURL_VERSION}
 WORKDIR /opt/stend
 EXPOSE 8080 8081
 
+COPY LICENSE NOTICE.md /usr/share/licenses/stend/
 COPY --from=backend /go/src/stend/build/stend ./stend
 
 # The image of hurl runs hurl; this one runs the server of stend.
