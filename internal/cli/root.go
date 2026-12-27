@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	skconfig "github.com/assanoff/skit/config"
+	skitconfig "github.com/assanoff/skit/config"
 	"github.com/jessevdk/go-flags"
 )
 
@@ -60,41 +60,43 @@ var startEnviron []string
 // stend test.
 var startDir string
 
-// Execute changes to the directory of -C, loads .env, parses flags/env and
+// Execute runs the command line of the process and exits with its code (see
+// execute).
+func Execute() { os.Exit(execute()) }
+
+// execute changes to the directory of -C, loads .env, parses flags/env and
 // runs the selected subcommand (the skit config parser calls Execute of the
-// active command). The process exits here: --help → 0, a parse or command
-// error → 1, a command that ends with an exitCode → that code. go-flags
-// prints the errors of the parse and of the command itself.
-func Execute() {
+// active command). It returns the exit code: 0 also for --help, 1 for a parse
+// or command error, and of a command that ends with an exitCode that code.
+// go-flags prints the errors of the parse and of the command itself.
+func execute() int {
 	dropServicePort(os.Stderr)
 	startEnviron = os.Environ()
 	// without it the hints of stend test take the directory it runs in
 	startDir, _ = os.Getwd()
 	err := chdir(os.Args[1:])
 	if err == nil {
-		err = skconfig.LoadDotenv(".env")
+		err = skitconfig.LoadDotenv(".env")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 	var opts Opts
 	var code exitCode
-	p := skconfig.NewParser(&opts)
+	p := skitconfig.NewParser(&opts)
 	url := p.Find("suite").FindOptionByLongName("url")
 	opts.Suite.urlFlag = func() bool {
 		return url.IsSet() && !url.IsSetDefault() // STEND_URL is a default
 	}
 	p.CommandHandler = commandHandler(&code)
 	if _, err := p.Parse(); err != nil {
-		if skconfig.IsHelp(err) {
-			os.Exit(0)
+		if skitconfig.IsHelp(err) {
+			return 0
 		}
-		os.Exit(1)
+		return 1
 	}
-	if code != 0 {
-		os.Exit(int(code))
-	}
+	return int(code)
 }
 
 // dropServicePort unsets a STEND_PORT that Kubernetes made: for a Service
@@ -138,7 +140,7 @@ func commandHandler(code *exitCode) func(flags.Commander, []string) error {
 // command; their errors are left to the parse that runs it.
 func chdir(args []string) error {
 	var opts Opts
-	p := skconfig.NewParser(&opts)
+	p := skitconfig.NewParser(&opts)
 	p.Options &^= flags.PrintErrors
 	p.CommandHandler = func(flags.Commander, []string) error { return nil }
 	if _, err := p.ParseArgs(args); err != nil {

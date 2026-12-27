@@ -38,8 +38,7 @@ const postTimeout = 2 * time.Second
 // newReporter reports a run of the project at root to the stend at base, under
 // the id of the run rec records (a new id when rec is nil), and to rec;
 // warnings go to warn.
-func newReporter(base, root string, rec *recorder,
-	warn io.Writer) *reporter {
+func newReporter(base, root string, rec *recorder, warn io.Writer) *reporter {
 	return &reporter{
 		url:     base + "/api/hurl/progress",
 		root:    root,
@@ -53,28 +52,24 @@ func newReporter(base, root string, rec *recorder,
 
 // start reports the start of the run over files, total file runs (files ×
 // matrix variants), to the stend.
-func (r *reporter) start(ctx context.Context, files []string,
-	total int) {
+func (r *reporter) start(ctx context.Context, files []string, total int) {
 	rel := make([]string, len(files))
 	for i, f := range files {
 		rel[i] = relFile(r.root, f)
 	}
-	r.send(ctx, hurl.Progress{Type: hurl.ProgressStart, Files: rel,
-		Total: total})
+	r.send(ctx, hurl.Progress{Type: hurl.ProgressStart, Files: rel, Total: total})
 }
 
 // running reports that file runs.
 func (r *reporter) running(ctx context.Context, file string) {
-	r.send(ctx, hurl.Progress{Type: hurl.ProgressRunning,
-		File: relFile(r.root, file)})
+	r.send(ctx, hurl.Progress{Type: hurl.ProgressRunning, File: relFile(r.root, file)})
 }
 
 // done reports how file went in the matrix variant, "" without a matrix.
 // The stend gets no variant: its page shows the file's latest run.
-func (r *reporter) done(ctx context.Context, file, variant string,
-	o hurl.Outcome) {
+func (r *reporter) done(ctx context.Context, file, variant string, o hurl.Outcome) {
 	rel := relFile(r.root, file)
-	r.rec.done(rel, variant, o)
+	r.rec.done(ctx, rel, variant, o)
 	r.send(ctx, hurl.Progress{Type: hurl.ProgressDone, File: rel, Result: &o})
 }
 
@@ -139,6 +134,7 @@ func (r *reporter) post(ctx context.Context, p hurl.Progress) error {
 		return errNotTaken
 	}
 	if resp.StatusCode != http.StatusNoContent {
+		// a body that cannot be read is left out: the status is the error
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("POST %s: %s %s", r.url, resp.Status,
 			bytes.TrimSpace(msg))

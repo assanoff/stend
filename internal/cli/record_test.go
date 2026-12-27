@@ -923,9 +923,9 @@ func TestRecord_HeartbeatAfterError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &recorder{store: s, id: run.ID, ctx: context.Background()}
+	r := &recorder{store: s, id: run.ID}
 	r.fail(errors.New("disk I/O error")) // a write of a result failed
-	r.beat(pid)
+	r.beat(t.Context(), pid)
 	defer r.stopBeat()
 
 	deadline := time.Now().Add(5 * time.Second)

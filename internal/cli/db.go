@@ -9,70 +9,76 @@ import (
 // dbCommand is `stend db`: the querier of a stend that runs (/api/querier),
 // from the command line.
 type dbCommand struct {
-	Query    dbQueryCmd    `command:"query"    description:"run read-only SQL and print the rows as JSON"`
-	Exec     dbExecCmd     `command:"exec"     description:"run SQL that changes data and print rows_affected"`
-	Truncate dbTruncateCmd `command:"truncate" description:"empty tables, with those that refer to them (TRUNCATE ... CASCADE)"`
-	Insert   dbInsertCmd   `command:"insert"   description:"insert the rows of a JSON body: {\"table\": ..., \"rows\": [...]}"`
-	Update   dbUpdateCmd   `command:"update"   description:"update rows by a JSON body: {\"table\": ..., \"set\": ..., \"where\": ...}"`
+	Query    dbQueryCommand    `command:"query"    description:"run read-only SQL and print the rows as JSON"`
+	Exec     dbExecCommand     `command:"exec"     description:"run SQL that changes data and print rows_affected"`
+	Truncate dbTruncateCommand `command:"truncate" description:"empty tables, with those that refer to them (TRUNCATE ... CASCADE)"`
+	Insert   dbInsertCommand   `command:"insert"   description:"insert the rows of a JSON body: {\"table\": ..., \"rows\": [...]}"`
+	Update   dbUpdateCommand   `command:"update"   description:"update rows by a JSON body: {\"table\": ..., \"set\": ..., \"where\": ...}"`
 }
 
-// dbQueryCmd is `stend db query`.
-type dbQueryCmd struct {
+// dbQueryCommand is `stend db query`.
+type dbQueryCommand struct {
 	sidecarOpts
+
 	Args struct {
 		SQL string `positional-arg-name:"sql" required:"yes" description:"the SQL, one argument"`
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *dbQueryCmd) Execute(_ []string) error {
+func (c *dbQueryCommand) Execute(_ []string) error {
 	return c.send("QUERY", "/api/querier", "text/plain", []byte(c.Args.SQL))
 }
 
-// dbExecCmd is `stend db exec`.
-type dbExecCmd struct {
+// dbExecCommand is `stend db exec`.
+type dbExecCommand struct {
 	sidecarOpts
+
 	Args struct {
 		SQL string `positional-arg-name:"sql" required:"yes" description:"the SQL, one argument"`
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *dbExecCmd) Execute(_ []string) error {
+func (c *dbExecCommand) Execute(_ []string) error {
 	return c.send("POST", "/api/querier", "text/plain", []byte(c.Args.SQL))
 }
 
-// dbTruncateCmd is `stend db truncate`.
-type dbTruncateCmd struct {
+// dbTruncateCommand is `stend db truncate`.
+type dbTruncateCommand struct {
 	sidecarOpts
+
 	RestartIdentity bool `long:"restart-identity" description:"reset the sequences of the tables too (RESTART IDENTITY)"`
 	Args            struct {
 		Tables string `positional-arg-name:"t1,t2" required:"yes" description:"the tables, separated by commas"`
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *dbTruncateCmd) Execute(_ []string) error {
+func (c *dbTruncateCommand) Execute(_ []string) error {
 	tables := splitCSV(c.Args.Tables)
 	if len(tables) == 0 {
 		return errors.New("no tables given")
 	}
-	body, _ := json.Marshal(map[string]any{"operation": "truncate",
-		"tables": tables, "restart_identity": c.RestartIdentity})
-	return c.send("POST", "/api/querier", "application/json", body)
+	return c.sendJSON("/api/querier", map[string]any{
+		"operation":        "truncate",
+		"tables":           tables,
+		"restart_identity": c.RestartIdentity,
+	})
 }
 
-// dbInsertCmd is `stend db insert`.
-type dbInsertCmd struct{ dbMutateJSON }
+// dbInsertCommand is `stend db insert`.
+type dbInsertCommand struct{ dbMutateJSON }
 
-func (c *dbInsertCmd) Execute(_ []string) error { return c.run("insert") }
+func (c *dbInsertCommand) Execute(_ []string) error { return c.run("insert") }
 
-// dbUpdateCmd is `stend db update`.
-type dbUpdateCmd struct{ dbMutateJSON }
+// dbUpdateCommand is `stend db update`.
+type dbUpdateCommand struct{ dbMutateJSON }
 
-func (c *dbUpdateCmd) Execute(_ []string) error { return c.run("update") }
+func (c *dbUpdateCommand) Execute(_ []string) error { return c.run("update") }
 
 // dbMutateJSON is a command whose argument is the JSON model of the querier
 // without its operation, which run adds.
 type dbMutateJSON struct {
 	sidecarOpts
+
 	Args struct {
 		Body string `positional-arg-name:"json" required:"yes" description:"the body of POST /api/querier without its operation"`
 	} `positional-args:"yes" required:"yes"`
@@ -84,6 +90,5 @@ func (c *dbMutateJSON) run(op string) error {
 		return fmt.Errorf("parse the JSON body: %w", err)
 	}
 	m["operation"] = op
-	body, _ := json.Marshal(m)
-	return c.send("POST", "/api/querier", "application/json", body)
+	return c.sendJSON("/api/querier", m)
 }

@@ -63,8 +63,7 @@ func (c *checkCommand) run(ctx context.Context, s *stands) error {
 		return withInitHint(err)
 	}
 	k := &checker{s: s, paths: paths, sourceFlag: c.Source}
-	checks := []check{k.manifest(), k.docker(ctx), k.sources(),
-		k.services(ctx)}
+	checks := []check{k.manifest(), k.docker(ctx), k.sources(), k.services(ctx)}
 	switch n := printChecks(s.stdout, checks); n {
 	case 0:
 		return nil
@@ -196,6 +195,7 @@ func (k *checker) services(ctx context.Context) check {
 	m := k.m
 	sidecar := "of the compose files"
 	if _, ok := cfg.Services[m.Stend.Service]; !ok {
+		// Check has refused a manifest whose sidecar has no image
 		image, _ := compose.SidecarImage(m, k.s.version)
 		sidecar = "generated, " + image
 	}
@@ -351,8 +351,9 @@ func (w *configWalk) walk(v reflect.Value, key string, whole, secret bool) {
 		if v.IsZero() && !written {
 			return
 		}
-		w.rows = append(w.rows, configRow{origin: originText(w.m, o),
-			key: key, value: configValue(v, secret)})
+		w.rows = append(w.rows, configRow{
+			origin: originText(w.m, o), key: key, value: configValue(v, secret),
+		})
 	}
 }
 

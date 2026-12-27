@@ -1480,20 +1480,20 @@ func TestCoverageReportOptions(t *testing.T) {
 	tests := []struct {
 		name string
 		dir  string
-		cmd  coverageReportCmd
+		cmd  coverageReportCommand
 		want coverage.Options
 		err  string
 	}{
 		{
 			name: "no manifest", dir: plain,
-			cmd: coverageReportCmd{Src: "/src/orders-api"},
+			cmd: coverageReportCommand{Src: "/src/orders-api"},
 			want: coverage.Options{DataDirs: []string{"report/coverage/data"},
 				SrcDir: "/src/orders-api", OutDir: "report/coverage",
 				Title: "orders-api"},
 		},
 		{
 			name: "no manifest, flags", dir: plain,
-			cmd: coverageReportCmd{Data: "d", Src: "s", Out: "o", Title: "t"},
+			cmd: coverageReportCommand{Data: "d", Src: "s", Out: "o", Title: "t"},
 			want: coverage.Options{DataDirs: []string{"d"}, SrcDir: "s", OutDir: "o",
 				Title: "t"},
 		},
@@ -1510,7 +1510,7 @@ func TestCoverageReportOptions(t *testing.T) {
 				Title:    "orders-api"},
 		},
 		{
-			name: "copy", dir: project, cmd: coverageReportCmd{Name: "b"},
+			name: "copy", dir: project, cmd: coverageReportCommand{Name: "b"},
 			want: coverage.Options{
 				DataDirs: []string{filepath.Join(state, "envs", "b", "covdata")},
 				SrcDir:   filepath.Join(project, "src"),
@@ -1519,7 +1519,7 @@ func TestCoverageReportOptions(t *testing.T) {
 		},
 		{
 			name: "manifest, flags", dir: project,
-			cmd: coverageReportCmd{Data: "d", Src: "s", Out: "o", Title: "t"},
+			cmd: coverageReportCommand{Data: "d", Src: "s", Out: "o", Title: "t"},
 			want: coverage.Options{DataDirs: []string{"d"}, SrcDir: "s", OutDir: "o",
 				Title: "t"},
 		},
@@ -1536,7 +1536,7 @@ func TestCoverageReportOptions(t *testing.T) {
 		},
 		{
 			name: "sources gone, --src", dir: gone,
-			cmd: coverageReportCmd{Src: "s"},
+			cmd: coverageReportCommand{Src: "s"},
 			want: coverage.Options{
 				DataDirs: []string{filepath.Join(gone, ".stend", "state", "envs",
 					"default", "covdata")},
@@ -1624,7 +1624,7 @@ func TestReportOpen(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Chdir(tt.dir)
-		err := (&reportOpenCmd{Name: tt.name}).Execute(nil)
+		err := (&reportOpenCommand{Name: tt.name}).Execute(nil)
 		want := "report not found: " + filepath.Join(tt.report,
 			"index.html") + " (run `stend suite --report` first)"
 		if err == nil || err.Error() != want {
@@ -1654,7 +1654,7 @@ func TestOpenInBrowser(t *testing.T) {
 	report := filepath.Join(dir, "report", "index.html")
 
 	// no opener installed
-	err := (&reportOpenCmd{}).Execute(nil)
+	err := (&reportOpenCommand{}).Execute(nil)
 	want := fmt.Sprintf("%q not found for opening the report; open it "+
 		"manually: file://%s", browser(), report)
 	if err == nil || err.Error() != want {
@@ -1665,10 +1665,10 @@ func TestOpenInBrowser(t *testing.T) {
 	if err := os.WriteFile(opener, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&reportOpenCmd{}).Execute(nil); err != nil {
+	if err := (&reportOpenCommand{}).Execute(nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&coverageOpenCmd{}).Execute(nil); err != nil {
+	if err := (&coverageOpenCommand{}).Execute(nil); err != nil {
 		t.Fatal(err)
 	}
 	wantOpened := [][2]string{{browser(), report},

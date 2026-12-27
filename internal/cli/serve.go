@@ -79,8 +79,7 @@ func newSkitLogger(level string) *slog.Logger {
 
 // registerPlugins registers the modules that config enables. One that does not
 // start is logged, and the server goes on without it.
-func registerPlugins(ctx context.Context, server *core.Server,
-	config *core.Config, d *deps.Deps) {
+func registerPlugins(ctx context.Context, server *core.Server, config *core.Config, d *deps.Deps) {
 	register := func(name string, plugin core.Plugin, options map[string]any) {
 		if err := server.RegisterPlugin(plugin, true, options); err != nil {
 			slog.Error("Failed to register "+name+" plugin", "error", err)

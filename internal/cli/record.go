@@ -44,14 +44,14 @@ var heartbeatEvery = history.HeartbeatEvery
 // start and done may be called by several goroutines, the copies of stend
 // test --parallel: the history takes concurrent writes, and mu guards the
 // state here. finish comes after all of them.
+//
+// The writes outlive the end of the context they are given, a Ctrl-C: the
+// run still ends aborted.
 type recorder struct {
 	store   *history.Store
 	id      string
 	project int64 // the ID of the run's project
-	// ctx is the context of the writes: it outlives a Ctrl-C, so that the
-	// run still ends aborted.
-	ctx  context.Context
-	warn io.Writer
+	warn    io.Writer
 	// stopBeat stops the heartbeat; nil before it starts.
 	stopBeat func()
 
@@ -76,7 +76,7 @@ func startRecord(ctx context.Context, t *target) (*recorder, error) {
 	if off {
 		return nil, nil
 	}
-	r := &recorder{ctx: context.WithoutCancel(ctx), warn: t.stderr}
+	r := &recorder{warn: t.stderr}
 	err = r.create(ctx, t)
 	if errors.Is(err, history.ErrConflict) {
 		r.close()
@@ -90,7 +90,7 @@ func startRecord(ctx context.Context, t *target) (*recorder, error) {
 		r.close()
 		return nil, nil
 	}
-	r.beat(os.Getpid())
+	r.beat(ctx, os.Getpid())
 	return r, nil
 }
 
@@ -103,11 +103,13 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 	if err != nil {
 		return err
 	}
-	if r.store, err = history.Open(ctx, home); err != nil {
+	r.store, err = history.Open(ctx, home)
+	if err != nil {
 		return err
 	}
+	writeCtx := context.WithoutCancel(ctx)
 	ref := t.project()
-	p, err := r.store.EnsureProject(r.ctx, ref.Name, ref.Dir, ref.Manifest)
+	p, err := r.store.EnsureProject(writeCtx, ref.Name, ref.Dir, ref.Manifest)
 	if err != nil {
 		return err
 	}
@@ -115,13 +117,13 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 	standID, name := "", ""
 	if t.env != nil {
 		standID, name = t.env.ID(), t.env.Name
-		err := r.store.EnsureEnv(r.ctx, standID, p.ID, ref.Dir, name)
+		err := r.store.EnsureEnv(writeCtx, standID, p.ID, ref.Dir, name)
 		if err != nil {
 			return err
 		}
 	}
 	rev, dirty := gitState(ctx, t.sources())
-	run, err := r.store.CreateRun(r.ctx, history.NewRun{
+	run, err := r.store.CreateRun(writeCtx, history.NewRun{
 		ProjectID:    p.ID,
 		Dir:          ref.Dir,
 		Stand:        standID,
@@ -131,8 +133,11 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 		StendVersion: version.String(),
 		PID:          os.Getpid(),
 	})
+	if err != nil {
+		return err
+	}
 	r.id = run.ID
-	return err
+	return nil
 }
 
 // historyOff tells whether STEND_HISTORY turns the history off; a value
@@ -167,8 +172,7 @@ func (t *target) project() stand.ProjectRef {
 		return stand.NoManifest(t.root)
 	}
 	m := t.env.Manifest
-	return stand.ProjectRef{Name: m.Project, Dir: m.Paths.Root,
-		Manifest: true}
+	return stand.ProjectRef{Name: m.Project, Dir: m.Paths.Root, Manifest: true}
 }
 
 // sources returns the directory of the sources the target t tests, whose
@@ -200,8 +204,7 @@ func gitState(ctx context.Context, dir string) (rev string, dirty bool) {
 
 // gitOutput returns the output of git with args in dir; what git writes on
 // stderr is dropped.
-func gitOutput(ctx context.Context, dir string,
-	args ...string) (string, error) {
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir},
 		args...)...)
 	cmd.WaitDelay = time.Second
@@ -222,8 +225,8 @@ func (r *recorder) runID() string {
 // longer running stops it. An error of the history, of a heartbeat or of
 // another write, does not: the run goes on, and without its heartbeat it
 // would be marked interrupted, its stand free, while it still runs.
-func (r *recorder) beat(pid int) {
-	ctx, cancel := context.WithCancel(r.ctx)
+func (r *recorder) beat(ctx context.Context, pid int) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -254,16 +257,16 @@ func (r *recorder) beat(pid int) {
 }
 
 // start records the number of file runs the run has to go.
-func (r *recorder) start(total int) {
+func (r *recorder) start(ctx context.Context, total int) {
 	r.write(func() error {
-		_, err := r.store.SetTotal(r.ctx, r.id, total)
+		_, err := r.store.SetTotal(context.WithoutCancel(ctx), r.id, total)
 		return err
 	})
 }
 
 // done records how the run of file, relative to the project with slashes,
 // went in the matrix variant.
-func (r *recorder) done(file, variant string, o hurl.Outcome) {
+func (r *recorder) done(ctx context.Context, file, variant string, o hurl.Outcome) {
 	if r == nil {
 		return
 	}
@@ -271,7 +274,7 @@ func (r *recorder) done(file, variant string, o hurl.Outcome) {
 	r.ran = true
 	r.mu.Unlock()
 	r.write(func() error {
-		_, err := r.store.AddResult(r.ctx, r.id, history.Result{
+		_, err := r.store.AddResult(context.WithoutCancel(ctx), r.id, history.Result{
 			File:      file,
 			Variant:   variant,
 			OK:        o.OK,
@@ -294,7 +297,7 @@ func (r *recorder) fileTimes(ctx context.Context) (map[string]int, error) {
 }
 
 // finish ends the run after the suites ended with err: passed for nil,
-// failed for filesFailed, either of them with the error of the report for
+// failed for filesFailedError, either of them with the error of the report for
 // reportError, aborted with the error for any other. Before, it copies the
 // report directory report ("": none) when a file of the run wrote to it, and
 // the coverage report coverReport ("": none), into the run's directory. It
@@ -303,7 +306,7 @@ func (r *recorder) fileTimes(ctx context.Context) (map[string]int, error) {
 // The end is written even when an error turned the recorder off: a copy
 // that failed, or a write of a result or of the heartbeat. A run left
 // running would look busy, then interrupted, its end lost.
-func (r *recorder) finish(err error, report, coverReport string) {
+func (r *recorder) finish(ctx context.Context, err error, report, coverReport string) {
 	if r == nil {
 		return
 	}
@@ -319,7 +322,8 @@ func (r *recorder) finish(err error, report, coverReport string) {
 		})
 	}
 	status, msg := runStatus(err)
-	if _, err := r.store.FinishRun(r.ctx, r.id, status, msg); err != nil {
+	_, err = r.store.FinishRun(context.WithoutCancel(ctx), r.id, status, msg)
+	if err != nil {
 		r.fail(err)
 	}
 	r.warnOnce()
@@ -330,7 +334,7 @@ func (r *recorder) finish(err error, report, coverReport string) {
 // how the files went: the run passed or failed, with that error.
 func runStatus(err error) (history.Status, string) {
 	report, noReport := errors.AsType[*reportError](err)
-	_, failed := errors.AsType[filesFailed](err)
+	_, failed := errors.AsType[filesFailedError](err)
 	switch {
 	case err == nil:
 		return history.Passed, ""

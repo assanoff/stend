@@ -13,15 +13,15 @@ import (
 // reportCommand is `stend report`: works with the hurl HTML report (report/;
 // with .stend/stend.yaml the report directory of the stand).
 type reportCommand struct {
-	Open reportOpenCmd `command:"open" description:"open the latest HTML report in a browser: report/index.html, or with .stend/stend.yaml that of the stand"`
+	Open reportOpenCommand `command:"open" description:"open the latest HTML report in a browser: report/index.html, or with .stend/stend.yaml that of the stand"`
 }
 
-// reportOpenCmd is `stend report open`.
-type reportOpenCmd struct {
+// reportOpenCommand is `stend report open`.
+type reportOpenCommand struct {
 	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: open the report of the copy of the stand named NAME"`
 }
 
-func (c *reportOpenCmd) Execute(_ []string) error {
+func (c *reportOpenCommand) Execute(_ []string) error {
 	t, err := findTarget(c.Name, newStands)
 	if err != nil {
 		return err

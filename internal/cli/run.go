@@ -54,7 +54,7 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 		if err != nil {
 			return err
 		}
-		defer ms.close()
+		defer ms.close(ctx)
 		st = ms
 	}
 

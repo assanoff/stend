@@ -88,8 +88,7 @@ func seedPath(root, name string) string {
 }
 
 // resetAndSeed applies the reset strategy spec to st, then loads seeds.
-func resetAndSeed(ctx context.Context, st testedStand, spec string,
-	seeds []string) error {
+func resetAndSeed(ctx context.Context, st testedStand, spec string, seeds []string) error {
 	if err := st.reset(ctx, spec); err != nil {
 		return err
 	}

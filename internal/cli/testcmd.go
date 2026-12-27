@@ -19,6 +19,7 @@ import (
 // testCommand is `stend test`.
 type testCommand struct {
 	suiteOpts
+
 	Source   string `long:"source" value-name:"DIR" description:"directory of the application's sources, over the manifest and ~/.stend/config.yaml"`
 	NoBuild  bool   `long:"no-build" description:"test a stand that is up as it runs, without building it again"`
 	Parallel *int   `long:"parallel" value-name:"N" description:"run the suites on N copies of the stand side by side, 1 to 8; default: parallel of the manifest, else 1"`
@@ -39,7 +40,7 @@ func (c *testCommand) Execute(args []string) error {
 // run brings the stand up, runs the suites on it and prints where it is.
 // The run is recorded before the stand is touched: a stand on which another
 // recorded run is running is refused, not rebuilt under that run.
-func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
+func (c *testCommand) run(ctx context.Context, s *stands) error {
 	if err := checkVars(c.Vars); err != nil {
 		return err
 	}
@@ -69,7 +70,7 @@ func (c *testCommand) run(ctx context.Context, s *stands) (err error) {
 	}
 	env, _, err := c.bringUp(ctx, s, t.env)
 	if err != nil {
-		rec.finish(err, "", "")
+		rec.finish(ctx, err, "", "")
 		return err
 	}
 	t.env, t.srcErr = env, nil
@@ -92,9 +93,10 @@ func (c *testCommand) target(s *stands) (*target, error) {
 		return nil, err
 	}
 	if off {
-		return nil, fmt.Errorf("%s=0 turns .stend/stend.yaml off, and stend "+
-			"test brings up its stand: stend suite tests a stend that runs "+
-			"(--url); stend init writes a manifest", manifest.ManifestVar)
+		return nil, fmt.Errorf("%s=0 turns .stend/stend.yaml off, and "+
+			"stend test brings up its stand: "+
+			"stend suite tests a stend that runs (--url); "+
+			"stend init writes a manifest", manifest.ManifestVar)
 	}
 	paths, err := manifest.Find(s.dir)
 	if errors.Is(err, manifest.ErrNotFound) {
@@ -118,8 +120,8 @@ func (c *testCommand) target(s *stands) (*target, error) {
 // is that of stend check. The stand gets the sources of --source, unless
 // --no-build may leave it with those it was built from.
 func (c *testCommand) findSource(s *stands, t *target) error {
-	if c.Source == "" &&
-		(t.srcErr != nil || t.env.Source != "" || c.NoBuild) {
+	settled := t.srcErr != nil || t.env.Source != "" || c.NoBuild
+	if c.Source == "" && settled {
 		return t.srcErr
 	}
 	// also without --source: a stend up that failed may have left a record
@@ -139,8 +141,7 @@ func (c *testCommand) findSource(s *stands, t *target) error {
 // is built again with what stend up last gave it, env, but for --source, and
 // compose recreates only what changed. With --no-build a stand whose application
 // and sidecar run is left as it is, and built is false.
-func (c *testCommand) bringUp(ctx context.Context, s *stands,
-	env *environ.Env) (up *environ.Env, built bool, err error) {
+func (c *testCommand) bringUp(ctx context.Context, s *stands, env *environ.Env) (up *environ.Env, built bool, err error) {
 	services, err := s.driver.Services(ctx, env)
 	if err != nil {
 		return nil, false, err
@@ -163,8 +164,7 @@ func (c *testCommand) bringUp(ctx context.Context, s *stands,
 
 // asItRuns tells whether --no-build leaves the stand env, which has
 // services, as it is, and says so.
-func (c *testCommand) asItRuns(s *stands, env *environ.Env,
-	services []environ.Service) bool {
+func (c *testCommand) asItRuns(s *stands, env *environ.Env, services []environ.Service) bool {
 	if !c.NoBuild || !running(env, services) {
 		return false
 	}
@@ -192,8 +192,7 @@ func running(env *environ.Env, services []environ.Service) bool {
 // where prints the addresses of the stand env and how to remove it, also
 // after a Ctrl-C. A stand that cannot be looked at is a warning: the result
 // of the run stands.
-func (c *testCommand) where(ctx context.Context, s *stands,
-	env *environ.Env) {
+func (c *testCommand) where(ctx context.Context, s *stands, env *environ.Env) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx),
 		closeTimeout)
 	defer cancel()
@@ -213,11 +212,13 @@ func downHint(env *environ.Env) string {
 	root := env.Manifest.Paths.Root
 	dir := startDir
 	if dir == "" {
+		// without a directory the hint names the project with -C
 		dir, _ = os.Getwd()
 	}
 	hint := "stend "
-	if p, err := manifest.Find(dir); err != nil ||
-		!environ.SameDir(p.Root, root) {
+	p, err := manifest.Find(dir)
+	here := err == nil && environ.SameDir(p.Root, root)
+	if !here {
 		hint += "-C " + root + " "
 	}
 	hint += "down"

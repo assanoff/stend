@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	skconfig "github.com/assanoff/skit/config"
+	skitconfig "github.com/assanoff/skit/config"
 	"github.com/jessevdk/go-flags"
 
 	"github.com/assanoff/stend/internal/golden"
@@ -29,7 +29,7 @@ func TestServerOptions(t *testing.T) {
 // the options of stend before it.
 func commandOptions(t *testing.T, name string) []byte {
 	t.Helper()
-	p := skconfig.NewParser(&Opts{})
+	p := skitconfig.NewParser(&Opts{})
 	cmd := p.Find(name)
 	if cmd == nil {
 		t.Fatalf("no command %s", name)

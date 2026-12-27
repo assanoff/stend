@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -22,10 +23,6 @@ import (
 	"github.com/assanoff/stend/internal/manifest"
 	"github.com/assanoff/stend/internal/stand"
 )
-
-// stateIgnore is the .gitignore of .stend/state/: nothing there belongs in
-// git.
-const stateIgnore = "*\n"
 
 // upCommand is `stend up`.
 type upCommand struct {
@@ -88,8 +85,7 @@ func (c *upCommand) run(ctx context.Context, s *stands) error {
 }
 
 // start builds and starts the stand, waits for its health and returns it.
-func (c *upCommand) start(ctx context.Context,
-	s *stands) (*environ.Env, error) {
+func (c *upCommand) start(ctx context.Context, s *stands) (*environ.Env, error) {
 	if err := environ.CheckName(c.Name); err != nil {
 		return nil, err
 	}
@@ -100,7 +96,8 @@ func (c *upCommand) start(ctx context.Context,
 	env := s.Env(m, vars, c.Name)
 	env.FixedPorts = c.FixedPorts
 	env.Cover = env.Cover && !c.NoCover
-	if env.Source, err = s.Source(m, vars, c.Source); err != nil {
+	env.Source, err = s.Source(m, vars, c.Source)
+	if err != nil {
 		return nil, err
 	}
 	if env.Source != "" {
@@ -149,8 +146,7 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 // checkout: such a copy is left alone with a warning. Without -v a copy that
 // has no containers is down already and is passed over; its volumes and
 // state wait for -v. A copy that cannot be removed does not keep the others.
-func (c *downCommand) removeCopies(ctx context.Context, s *stands,
-	env *environ.Env) error {
+func (c *downCommand) removeCopies(ctx context.Context, s *stands, env *environ.Env) error {
 	names, err := environ.Names(env.Manifest)
 	if err != nil {
 		return err
@@ -163,26 +159,26 @@ func (c *downCommand) removeCopies(ctx context.Context, s *stands,
 		if ctx.Err() != nil {
 			return errors.Join(append(errs, ctx.Err())...)
 		}
-		sc := s.Env(env.Manifest, env.Vars, name)
+		copyEnv := s.Env(env.Manifest, env.Vars, name)
 		// removing needs no sources: those that cannot be found are left out
-		if _, err := s.Started(sc); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", sc.ID(), err))
+		if _, err := s.Started(copyEnv); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", copyEnv.ID(), err))
 			continue
 		}
 		if !c.Volumes {
 			// on an error Destroy decides: it also removes a stand whose
 			// compose files no longer work
-			services, err := s.driver.Services(ctx, sc)
+			services, err := s.driver.Services(ctx, copyEnv)
 			if err == nil && len(services) == 0 {
 				continue
 			}
 		}
-		err := c.remove(ctx, s, sc)
+		err := c.remove(ctx, s, copyEnv)
 		switch {
 		case errors.Is(err, environ.ErrForeign):
 			_, _ = fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
 		case err != nil:
-			errs = append(errs, fmt.Errorf("%s: %w", sc.ID(), err))
+			errs = append(errs, fmt.Errorf("%s: %w", copyEnv.ID(), err))
 		}
 	}
 	return errors.Join(errs...)
@@ -190,8 +186,7 @@ func (c *downCommand) removeCopies(ctx context.Context, s *stands,
 
 // remove stops and removes the stand env; with -v also its volumes and its
 // state directory.
-func (c *downCommand) remove(ctx context.Context, s *stands,
-	env *environ.Env) error {
+func (c *downCommand) remove(ctx context.Context, s *stands, env *environ.Env) error {
 	if err := s.driver.Destroy(ctx, env, c.Volumes); err != nil {
 		return err
 	}
@@ -286,38 +281,41 @@ func (s *stands) psJSON(ctx context.Context) error {
 // --json.
 func newStandJSON(env *environ.Env, services []environ.Service) standJSON {
 	m := env.Manifest
-	out := standJSON{ID: env.ID(), Name: env.Name, Project: m.Project,
-		Dir: m.Paths.Root}
+	out := standJSON{
+		ID: env.ID(), Name: env.Name, Project: m.Project, Dir: m.Paths.Root,
+	}
 	// a service without its port has no URL: no error of ps
 	out.UI, _ = stand.ServiceURL(env, services, m.Stend.Service, m.Stend.Port)
 	out.App, _ = stand.ServiceURL(env, services, m.App.Service, m.App.Port)
 	for _, sv := range services {
-		ports := []portJSON{}
+		ports := []portJSON{} // [] in the JSON without any, not null
 		for _, p := range sv.Ports {
-			ports = append(ports, portJSON{Port: p.Target,
-				Protocol: p.Protocol, Addr: p.Addr})
+			ports = append(ports, portJSON{Port: p.Target, Protocol: p.Protocol, Addr: p.Addr})
 		}
-		out.Services = append(out.Services, serviceJSON{Name: sv.Name,
-			State: sv.State, Health: sv.Health, ExitCode: sv.ExitCode,
-			Ports: ports})
+		out.Services = append(out.Services, serviceJSON{
+			Name: sv.Name, State: sv.State, Health: sv.Health,
+			ExitCode: sv.ExitCode, Ports: ports,
+		})
 	}
 	return out
 }
 
+// showStand shows a stand that has services. dir is the directory of its
+// project in the workspace, "" outside the root of one.
+type showStand func(env *environ.Env, dir string, services []environ.Service)
+
 // eachStand calls show for every stand of the project that has containers,
-// or in the root of a workspace for those of all its projects; dir is then the
-// directory of the project in the workspace, else "". none names what was
-// looked at, for a message that nothing is up.
-func (s *stands) eachStand(ctx context.Context, show func(env *environ.Env,
-	dir string, services []environ.Service)) (none string, err error) {
+// or in the root of a workspace for those of all its projects. none names
+// what was looked at, for a message that nothing is up.
+func (s *stands) eachStand(ctx context.Context, show showStand) (none string, err error) {
 	paths, err := manifest.Find(s.dir)
-	if err == nil {
+	if err == nil { // the directory is in a project
 		return s.projectStands(ctx, paths, "", show)
 	}
 	// Find takes no project from the root of a workspace: it holds the
 	// workspace file and the projects below.
-	if !errors.Is(err, manifest.ErrNotFound) ||
-		!hurl.FileExists(manifest.WorkspaceFile(s.dir)) {
+	inWorkspace := hurl.FileExists(manifest.WorkspaceFile(s.dir))
+	if !errors.Is(err, manifest.ErrNotFound) || !inWorkspace {
 		return "", withInitHint(err)
 	}
 	roots, err := findProjects(s.dir)
@@ -345,9 +343,7 @@ func (s *stands) eachStand(ctx context.Context, show func(env *environ.Env,
 // that have containers, and returns the name of the project. Stands are found
 // by their state directories (environ.Names). A stand whose containers belong
 // to another checkout is left out: it is not a stand of this directory.
-func (s *stands) projectStands(ctx context.Context, paths manifest.Paths,
-	dir string, show func(*environ.Env, string,
-		[]environ.Service)) (project string, err error) {
+func (s *stands) projectStands(ctx context.Context, paths manifest.Paths, dir string, show showStand) (project string, err error) {
 	m, vars, err := s.Load(paths)
 	if err != nil {
 		return "", err
@@ -395,7 +391,7 @@ func writeStateIgnore(m *manifest.Manifest) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(stateIgnore)
+	_, err = f.WriteString("*\n")
 	return errors.Join(err, f.Close())
 }
 
@@ -431,8 +427,7 @@ type row struct {
 
 // printStand prints head, then the rows of the stand of the project m that
 // has services (see describe).
-func printStand(w io.Writer, head string, m *manifest.Manifest,
-	services []environ.Service) {
+func printStand(w io.Writer, head string, m *manifest.Manifest, services []environ.Service) {
 	_, _ = fmt.Fprintln(w, head)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, r := range describe(m, services) {
@@ -468,8 +463,8 @@ func describe(m *manifest.Manifest, services []environ.Service) []row {
 			state = ""
 		}
 		if len(ports) > 0 || state != "" {
-			rest = append(rest, row{sv.Name,
-				join(state, strings.Join(ports, ", "))})
+			value := join(state, strings.Join(ports, ", "))
+			rest = append(rest, row{sv.Name, value})
 		}
 	}
 	return slices.Concat(ui, app, rest)
@@ -478,7 +473,7 @@ func describe(m *manifest.Manifest, services []environ.Service) []row {
 // portText shows a published port: 127.0.0.1:49155 (5432), and
 // 127.0.0.1:49156 (53/udp) for one that is not TCP.
 func portText(p environ.Port) string {
-	target := fmt.Sprint(p.Target)
+	target := strconv.Itoa(p.Target)
 	if p.Protocol != "tcp" {
 		target += "/" + p.Protocol
 	}

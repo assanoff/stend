@@ -175,6 +175,22 @@ func TestServerRestart(t *testing.T) {
 	}
 }
 
+// TestServerRestart_BadState: a server.json that cannot be parsed is the
+// error of restart, not a server that was never started.
+func TestServerRestart_BadState(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, serverStateName)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := runStend(t, t.TempDir(), []string{"STEND_HOME=" + home}, "server",
+		"restart")
+	if r.code != 1 || !strings.Contains(r.stderr, "parse "+path+": ") {
+		t.Errorf("exit %d, want 1 with the error of %s\nstderr:\n%s", r.code,
+			path, r.stderr)
+	}
+}
+
 // TestServerRestart_Agent: a server that v0.7 started with --agent is
 // started again without the flags of the agent, which are no more.
 func TestServerRestart_Agent(t *testing.T) {

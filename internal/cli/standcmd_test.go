@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	skconfig "github.com/assanoff/skit/config"
+	skitconfig "github.com/assanoff/skit/config"
 	"github.com/jessevdk/go-flags"
 
 	"github.com/assanoff/stend/internal/environ"
@@ -691,7 +691,7 @@ func parseArgs(t *testing.T, args ...string) (flags.Commander, []string,
 	error) {
 	t.Helper()
 	var opts Opts
-	p := skconfig.NewParser(&opts)
+	p := skitconfig.NewParser(&opts)
 	p.Options &^= flags.PrintErrors
 	var cmd flags.Commander
 	var rest []string

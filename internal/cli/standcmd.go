@@ -117,8 +117,10 @@ func (c *execCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	stdio := environ.Stdio{Stdin: s.stdin, Stdout: s.stdout, Stderr: s.stderr,
-		TTY: isTerminal(s.stdin) && isTerminal(s.stdout)}
+	stdio := environ.Stdio{
+		Stdin: s.stdin, Stdout: s.stdout, Stderr: s.stderr,
+		TTY: isTerminal(s.stdin) && isTerminal(s.stdout),
+	}
 	code, err := s.driver.Exec(ctx, env, c.Args.Service, c.Args.Cmd, stdio)
 	if err != nil {
 		return err
@@ -143,7 +145,8 @@ func (c *restartCommand) run(ctx context.Context, s *stands) error {
 	if err := s.driver.RestartContainer(ctx, env, service); err != nil {
 		return err
 	}
-	if services, err = s.driver.Services(ctx, env); err != nil {
+	services, err = s.driver.Services(ctx, env)
+	if err != nil {
 		return err
 	}
 	printStand(s.stdout, env.ID()+": "+service+" is restarted", env.Manifest,
@@ -187,8 +190,7 @@ func (c *openCommand) run(ctx context.Context, s *stands) error {
 
 // url returns the URL of what to open of the stand env, or the path of a
 // report.
-func (c *openCommand) url(ctx context.Context, s *stands,
-	env *environ.Env) (string, error) {
+func (c *openCommand) url(ctx context.Context, s *stands, env *environ.Env) (string, error) {
 	m := env.Manifest
 	switch c.Args.What {
 	case "report":

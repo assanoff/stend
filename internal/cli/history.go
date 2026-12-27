@@ -19,19 +19,19 @@ import (
 
 // projectCommand is `stend project`.
 type projectCommand struct {
-	Add  projectAddCmd  `command:"add" description:"register the project of a directory for the pages of stend server: the project of its .stend/stend.yaml, or without one a project of the history only, named after the directory"`
-	List projectListCmd `command:"list" description:"list the projects of the history: name, whether it has .stend/stend.yaml, directory"`
-	Rm   projectRmCmd   `command:"rm" description:"hide a project from the projects of the history; its runs stay, and its next run brings it back"`
+	Add  projectAddCommand  `command:"add" description:"register the project of a directory for the pages of stend server: the project of its .stend/stend.yaml, or without one a project of the history only, named after the directory"`
+	List projectListCommand `command:"list" description:"list the projects of the history: name, whether it has .stend/stend.yaml, directory"`
+	Rm   projectRmCommand   `command:"rm" description:"hide a project from the projects of the history; its runs stay, and its next run brings it back"`
 }
 
-// projectAddCmd is `stend project add`.
-type projectAddCmd struct {
+// projectAddCommand is `stend project add`.
+type projectAddCommand struct {
 	Args struct {
 		Dir string `positional-arg-name:"dir" description:"the directory of the project, or one below it; the working directory by default"`
 	} `positional-args:"yes"`
 }
 
-func (c *projectAddCmd) Execute(args []string) error {
+func (c *projectAddCommand) Execute(args []string) error {
 	if err := noMore("project add", args); err != nil {
 		return err
 	}
@@ -43,8 +43,7 @@ func (c *projectAddCmd) Execute(args []string) error {
 // run records the project of the directory the command names, as stend
 // suite in that directory would: a known project gets the directory, and
 // comes back when stend project rm hid it.
-func (c *projectAddCmd) run(ctx context.Context, s *history.Store,
-	w io.Writer) error {
+func (c *projectAddCommand) run(ctx context.Context, s *history.Store, w io.Writer) error {
 	dir, err := filepath.Abs(cmp.Or(c.Args.Dir, "."))
 	if err != nil {
 		return err
@@ -66,10 +65,10 @@ func (c *projectAddCmd) run(ctx context.Context, s *history.Store,
 	return nil
 }
 
-// projectListCmd is `stend project list`.
-type projectListCmd struct{}
+// projectListCommand is `stend project list`.
+type projectListCommand struct{}
 
-func (c *projectListCmd) Execute(args []string) error {
+func (c *projectListCommand) Execute(args []string) error {
 	if err := noMore("project list", args); err != nil {
 		return err
 	}
@@ -80,8 +79,7 @@ func (c *projectListCmd) Execute(args []string) error {
 
 // run prints the projects of the history by name, without those stend
 // project rm hid.
-func (c *projectListCmd) run(ctx context.Context, s *history.Store,
-	w io.Writer) error {
+func (c *projectListCommand) run(ctx context.Context, s *history.Store, w io.Writer) error {
 	ps, err := s.Projects(ctx)
 	if err != nil {
 		return err
@@ -102,14 +100,14 @@ func (c *projectListCmd) run(ctx context.Context, s *history.Store,
 	return tw.Flush()
 }
 
-// projectRmCmd is `stend project rm`.
-type projectRmCmd struct {
+// projectRmCommand is `stend project rm`.
+type projectRmCommand struct {
 	Args struct {
 		Name string `positional-arg-name:"name" required:"yes" description:"the name of the project, as stend project list shows it"`
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *projectRmCmd) Execute(args []string) error {
+func (c *projectRmCommand) Execute(args []string) error {
 	if err := noMore("project rm", args); err != nil {
 		return err
 	}
@@ -120,8 +118,7 @@ func (c *projectRmCmd) Execute(args []string) error {
 
 // run hides the project the command names; a project with a running run
 // is refused.
-func (c *projectRmCmd) run(ctx context.Context, s *history.Store,
-	w io.Writer) error {
+func (c *projectRmCommand) run(ctx context.Context, s *history.Store, w io.Writer) error {
 	if err := s.RemoveProject(ctx, c.Args.Name); err != nil {
 		return err
 	}

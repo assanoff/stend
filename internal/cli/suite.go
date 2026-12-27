@@ -19,8 +19,11 @@ import (
 // database and restarts the application, and hurl runs on this machine; with
 // it the suites run inside the stand of the manifest (see stand.go).
 type suiteCommand struct {
+	// URL is before suiteOpts, since --help shows the flags in this order.
 	URL string `long:"url" env:"STEND_URL" value-name:"URL" description:"base URL of the stend API, without .stend/stend.yaml (default http://localhost:8081)"`
+
 	suiteOpts
+
 	// skipCover leaves out the coverage report after the run, and with it
 	// the restart of the application: stend test without --report.
 	skipCover bool
@@ -42,13 +45,13 @@ type suiteOpts struct {
 // noSuites returns an error for the arguments args of the command cmd, which
 // takes suites only with --only, and says how to run a part.
 func noSuites(cmd string, args []string) error {
-	err := noMore(cmd, args)
-	if err == nil {
-		return nil
+	if err := noMore(cmd, args); err != nil {
+		return fmt.Errorf("%w: stend %s runs every suite of the project, "+
+			"or those of --only <suite|file.hurl>; "+
+			"stend run <suite|dir|file.hurl> runs one on a stand that is up, "+
+			"without the resets", err, cmd)
 	}
-	return fmt.Errorf("%w: stend %s runs every suite of the project, or "+
-		"those of --only <suite|file.hurl>; stend run <suite|dir|file.hurl> "+
-		"runs one on a stand that is up, without the resets", err, cmd)
+	return nil
 }
 
 func (c *suiteCommand) Execute(args []string) error {
@@ -101,14 +104,13 @@ func (c *suiteCommand) run(ctx context.Context, t *target) error {
 
 // recorded runs the suites of the target t until ctx ends; rec records the
 // run, and ends it once the coverage report is built.
-func (c *suiteCommand) recorded(ctx context.Context, t *target,
-	rec *recorder) (err error) {
+func (c *suiteCommand) recorded(ctx context.Context, t *target, rec *recorder) (err error) {
 	var report, coverReport string
 	defer func() {
 		if ctx.Err() != nil { // stopped: a copy would hold up its exit
 			report = ""
 		}
-		rec.finish(err, report, coverReport)
+		rec.finish(ctx, err, report, coverReport)
 	}()
 	if c.Report {
 		report = t.report
@@ -124,14 +126,16 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 
 	// Without a manifest the stend is at --url; with one it is the sidecar.
 	base := baseURL(c.URL)
-	var st testedStand = makeStand{root: t.root, base: base,
-		stdout: t.stdout, stderr: t.stderr}
+	var st testedStand = makeStand{
+		root: t.root, base: base, stdout: t.stdout, stderr: t.stderr,
+	}
 	var ms *manifestStand
 	if t.env != nil {
-		if ms, err = t.openStand(ctx); err != nil {
+		ms, err = t.openStand(ctx)
+		if err != nil {
 			return err
 		}
-		defer ms.close()
+		defer ms.close(ctx)
 		_, _ = fmt.Fprintf(t.stderr, "[INFO] Stand: %s, stend at %s\n",
 			t.env.ID(), ms.base)
 		st, base = ms, ms.base
@@ -140,14 +144,19 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 	if ran.reportErr != nil {
 		report = "" // what is there is of an earlier run
 	}
-	switch {
-	case ms == nil || ctx.Err() != nil:
-	case c.skipCover:
+	// only a stand of a manifest has coverage, and a run that was stopped
+	// does not build its report
+	if ms == nil || ctx.Err() != nil {
+		return err
+	}
+	if c.skipCover {
 		if t.env.Cover {
 			_, _ = fmt.Fprintln(t.stderr, "[INFO] coverage: skipped; "+
 				"--report builds it")
 		}
-	case t.cover(ctx, ms):
+		return err
+	}
+	if t.cover(ctx, ms) {
 		coverReport = t.env.CoverReportDir()
 	}
 	return err
@@ -155,15 +164,13 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 
 // loop runs suites on the stand st, whose stend is at base; rec
 // records them. The totals are of the files that ran, also with an error.
-func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
-	base string, suites []hurl.Suite,
-	rec *recorder) (suiteTotals, error) {
+func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand, base string, suites []hurl.Suite, rec *recorder) (suiteTotals, error) {
 	// The stend page shows the run live (best effort: a stend that is down or old
 	// only gets a warning), under the id of the run in the history. A run that
 	// returns early, on an error, ends aborted.
 	rep := newReporter(base, t.root, rec, t.stderr)
 	files, total := fileRuns(suites)
-	rec.start(total)
+	rec.start(ctx, total)
 	rep.start(ctx, files, total)
 	finished := false
 	defer func() { rep.end(ctx, !finished) }()
@@ -221,9 +228,7 @@ type suiteTotals struct {
 // runSuites runs the suites it takes from queue on the stand st, each whole
 // and in order, until the queue is empty; rep reports them. The error is for
 // a run that stopped; a report that could not be saved is in the totals.
-func (c *suiteCommand) runSuites(ctx context.Context, t *target,
-	st testedStand, rep *reporter,
-	queue <-chan hurl.Suite) (ran suiteTotals, err error) {
+func (c *suiteCommand) runSuites(ctx context.Context, t *target, st testedStand, rep *reporter, queue <-chan hurl.Suite) (ran suiteTotals, err error) {
 	if c.Report {
 		// also after an error or a Ctrl-C: the report has the files that ran
 		defer func() { ran.reportErr = st.saveReport(ctx) }()
@@ -253,7 +258,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 				return err
 			}
 			if ctx.Err() != nil {
-				return fmt.Errorf("interrupted at %s", f)
+				return fmt.Errorf("%w at %s", errInterrupted, f)
 			}
 			rep.done(ctx, f, variant, outcome)
 			if outcome.OK {
@@ -283,16 +288,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 		for _, v := range variants {
 			_, _ = fmt.Fprintf(t.stderr, "[INFO] ── %s variant: %s ──\n",
 				s.Name, v.Label)
-			// the keys of env in suite.conf go to the application, not to hurl
-			var hurlExtra, appEnv []string
-			for _, kv := range v.Vars {
-				name, _, _ := strings.Cut(kv, "=")
-				if slices.Contains(s.AppEnv, name) {
-					appEnv = append(appEnv, kv)
-				} else {
-					hurlExtra = append(hurlExtra, kv)
-				}
-			}
+			appEnv, hurlExtra := splitVars(v.Vars, s.AppEnv)
 			if len(appEnv) > 0 {
 				if err := st.appEnv(ctx, appEnv); err != nil {
 					return ran, fmt.Errorf("app-env-set %v (%s): %w", appEnv, s.Name, err)
@@ -313,6 +309,21 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 	return ran, nil
 }
 
+// splitVars splits vars, the NAME=value of a matrix variant: those whose names
+// are in appKeys, the keys of env in suite.conf, go to the application, the
+// rest to hurl.
+func splitVars(vars, appKeys []string) (appEnv, hurlExtra []string) {
+	for _, kv := range vars {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(appKeys, name) {
+			appEnv = append(appEnv, kv)
+		} else {
+			hurlExtra = append(hurlExtra, kv)
+		}
+	}
+	return appEnv, hurlExtra
+}
+
 // printTotals prints the last line of a run that ran all its files to w;
 // failed files are its error, and so is a report that could not be saved.
 func printTotals(w io.Writer, ran suiteTotals) error {
@@ -320,27 +331,26 @@ func printTotals(w io.Writer, ran suiteTotals) error {
 		ran.failed, ran.passed+ran.failed)
 	switch {
 	case ran.reportErr != nil:
-		return &reportError{failed: filesFailed(ran.failed),
-			err: ran.reportErr}
+		return &reportError{failed: filesFailedError(ran.failed), err: ran.reportErr}
 	case ran.failed > 0:
-		return filesFailed(ran.failed)
+		return filesFailedError(ran.failed)
 	}
 	return nil
 }
 
-// filesFailed is the error of a run that ran all its files, this many of
+// filesFailedError is the error of a run that ran all its files, this many of
 // them failed.
-type filesFailed int
+type filesFailedError int
 
-func (n filesFailed) Error() string {
+func (n filesFailedError) Error() string {
 	return fmt.Sprintf("%d file(s) failed", int(n))
 }
 
 // reportError is the error of a run that ran all its files but could not
 // save its report. Failed files matter more: with some it reads as
-// filesFailed, and is one too.
+// filesFailedError, and is one too.
 type reportError struct {
-	failed filesFailed // 0: every file passed
+	failed filesFailedError // 0: every file passed
 	err    error
 }
 

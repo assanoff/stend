@@ -346,7 +346,7 @@ func TestTest_Name(t *testing.T) {
 func TestTest_Failed(t *testing.T) {
 	tc := newTestCase(t, standManifest, "01.bad.hurl", "", true)
 	out, _, err := tc.run(t, &testCommand{})
-	var failed filesFailed
+	var failed filesFailedError
 	if !errors.As(err, &failed) || failed != 1 {
 		t.Fatalf("err = %v, want 1 file failed", err)
 	}
@@ -382,7 +382,7 @@ func TestTest_Busy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rec.finish(nil, "", "")
+	defer rec.finish(t.Context(), nil, "", "")
 	_, _, err = tc.run(t, &testCommand{})
 	if !errors.Is(err, history.ErrConflict) {
 		t.Fatalf("err = %v, want a conflict", err)

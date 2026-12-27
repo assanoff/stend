@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -88,8 +89,10 @@ func (c *serverCommand) serve(ctx context.Context, cfg server.Config) error {
 		return err
 	}
 	addr := s.Addr().String()
-	st := &serverState{Addr: addr, PID: os.Getpid(), Args: c.args(addr),
-		Started: time.Now(), Log: c.Log}
+	st := &serverState{
+		Addr: addr, PID: os.Getpid(), Args: c.args(addr),
+		Started: time.Now(), Log: c.Log,
+	}
 	recording.Go(func() { recordServer(ctx, cfg.Home, st, log) })
 	return s.Run(ctx)
 }
@@ -97,8 +100,7 @@ func (c *serverCommand) serve(ctx context.Context, cfg server.Config) error {
 // args returns the command line of stend that starts this server again
 // at addr, with its flags but -d and --log.
 func (c *serverCommand) args(addr string) []string {
-	return []string{"server", "--addr", addr,
-		"--retention", c.Retention.String()}
+	return []string{"server", "--addr", addr, "--retention", c.Retention.String()}
 }
 
 // serverStopCommand is `stend server stop`.
@@ -112,11 +114,11 @@ func (c *serverStopCommand) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := stopServer(context.Background(), home)
+	st, ok, err := stopServer(context.Background(), home)
 	if err != nil {
 		return err
 	}
-	if st == nil {
+	if !ok {
 		fmt.Println("stend server: not running")
 		return nil
 	}
@@ -163,12 +165,16 @@ func (c *serverRestartCommand) Execute(args []string) error {
 	// The flags and address of the last server, so that the open pages
 	// keep working: of a server that runs, was stopped or died.
 	last, err := readState(home)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return errors.New("stend server: no server to restart: " +
 			"stend server -d starts one")
 	}
+	if err != nil {
+		return fmt.Errorf("stend server: read the last server: %w; "+
+			"stend server -d starts one", err)
+	}
 	ctx := context.Background()
-	if _, err := stopServer(ctx, home); err != nil {
+	if _, _, err := stopServer(ctx, home); err != nil {
 		return err
 	}
 	st, err := startDetached(ctx, home, withoutAgent(last.Args))

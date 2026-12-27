@@ -24,21 +24,21 @@ func TestProject(t *testing.T) {
 	})
 	add := func(dir string) (string, error) {
 		var out strings.Builder
-		cmd := &projectAddCmd{}
+		cmd := &projectAddCommand{}
 		cmd.Args.Dir = dir
 		err := cmd.run(ctx, b.s, &out)
 		return out.String(), err
 	}
 	list := func() string {
 		var out strings.Builder
-		if err := (&projectListCmd{}).run(ctx, b.s, &out); err != nil {
+		if err := (&projectListCommand{}).run(ctx, b.s, &out); err != nil {
 			t.Fatal(err)
 		}
 		return strings.ReplaceAll(out.String(), root, "ROOT")
 	}
 	rm := func(name string) (string, error) {
 		var out strings.Builder
-		cmd := &projectRmCmd{}
+		cmd := &projectRmCommand{}
 		cmd.Args.Name = name
 		err := cmd.run(ctx, b.s, &out)
 		return out.String(), err
@@ -124,7 +124,7 @@ func TestProject_Empty(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	var out strings.Builder
-	if err := (&projectListCmd{}).run(t.Context(), s, &out); err != nil {
+	if err := (&projectListCommand{}).run(t.Context(), s, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "no projects\n" {

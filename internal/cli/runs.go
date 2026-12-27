@@ -24,18 +24,18 @@ import (
 
 // runsCommand is `stend runs`.
 type runsCommand struct {
-	List runsListCmd `command:"list" description:"list the runs of the history, newest first: id, project and copy of the stand, status, passed and failed files, start and duration"`
-	Show runsShowCmd `command:"show" description:"show a run of the history: its inputs, its results by suite, failed first, and the paths of its report, coverage report and log"`
+	List runsListCommand `command:"list" description:"list the runs of the history, newest first: id, project and copy of the stand, status, passed and failed files, start and duration"`
+	Show runsShowCommand `command:"show" description:"show a run of the history: its inputs, its results by suite, failed first, and the paths of its report, coverage report and log"`
 }
 
-// runsListCmd is `stend runs list`.
-type runsListCmd struct {
+// runsListCommand is `stend runs list`.
+type runsListCommand struct {
 	Project string `long:"project" value-name:"NAME" description:"list only the runs of the project NAME"`
 	Limit   int    `long:"limit" value-name:"N" default:"20" description:"list the newest N runs"`
 	All     bool   `long:"all" description:"list every run, not only the newest --limit"`
 }
 
-func (c *runsListCmd) Execute(args []string) error {
+func (c *runsListCommand) Execute(args []string) error {
 	if err := noMore("runs list", args); err != nil {
 		return err
 	}
@@ -48,14 +48,14 @@ func (c *runsListCmd) Execute(args []string) error {
 	})
 }
 
-// runsShowCmd is `stend runs show`.
-type runsShowCmd struct {
+// runsShowCommand is `stend runs show`.
+type runsShowCommand struct {
 	Args struct {
 		ID string `positional-arg-name:"id" required:"yes" description:"the id of the run, or its start when no other run starts so"`
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *runsShowCmd) Execute(args []string) error {
+func (c *runsShowCommand) Execute(args []string) error {
 	if err := noMore("runs show", args); err != nil {
 		return err
 	}
@@ -95,8 +95,7 @@ const (
 
 // run prints the runs the command selects as a table, newest first; now,
 // in the location the times are shown in, is the end of the running runs.
-func (c *runsListCmd) run(ctx context.Context, s *history.Store,
-	w io.Writer, now time.Time) error {
+func (c *runsListCommand) run(ctx context.Context, s *history.Store, w io.Writer, now time.Time) error {
 	f := history.RunFilter{Project: c.Project, Limit: c.Limit}
 	if c.All {
 		f.Limit = 0
@@ -222,8 +221,7 @@ func cut(c string, n int) string {
 // run prints the run the command names: its inputs and state, its results
 // by suite and the paths of its files; now, in the location the times are
 // shown in, is the end of a running run.
-func (c *runsShowCmd) run(ctx context.Context, s *history.Store,
-	w io.Writer, now time.Time) error {
+func (c *runsShowCommand) run(ctx context.Context, s *history.Store, w io.Writer, now time.Time) error {
 	id, err := s.RunID(ctx, c.Args.ID)
 	if err != nil {
 		return err
@@ -277,8 +275,8 @@ func runFields(r history.Run, now time.Time) []row {
 	f = append(f, row{"revision", rev}, row{"stend", r.StendVersion},
 		row{"status", runStatusText(r)})
 	if !r.StartedAt.IsZero() {
-		f = append(f, row{"files", fmt.Sprintf("%d passed, %d failed of %d",
-			r.Passed, r.Failed, r.Total)})
+		files := fmt.Sprintf("%d passed, %d failed of %d", r.Passed, r.Failed, r.Total)
+		f = append(f, row{"files", files})
 	}
 	f = append(f, row{"created", longTime(r.CreatedAt, now)})
 	if !r.StartedAt.IsZero() {
@@ -288,8 +286,8 @@ func runFields(r history.Run, now time.Time) []row {
 		f = append(f, row{"finished", longTime(r.FinishedAt, now)})
 	}
 	if !r.StartedAt.IsZero() {
-		f = append(f, row{"duration",
-			history.FormatDuration(runTime(r, now))})
+		took := history.FormatDuration(runTime(r, now))
+		f = append(f, row{"duration", took})
 	}
 	if r.Error != "" {
 		f = append(f, row{"error", r.Error})
@@ -348,16 +346,20 @@ func printRunFiles(w io.Writer, r history.Run, dir string) error {
 	report := filepath.Join(dir, history.ReportDir, history.IndexFile)
 	coverage := filepath.Join(dir, history.CoverageDir, history.IndexFile)
 	log := filepath.Join(dir, history.LogFile)
-	kept := history.RunFiles{Report: hurl.FileExists(report),
-		Coverage: hurl.FileExists(coverage), Log: hurl.FileExists(log)}
+	kept := history.RunFiles{
+		Report:   hurl.FileExists(report),
+		Coverage: hurl.FileExists(coverage),
+		Log:      hurl.FileExists(log),
+	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, f := range []struct {
-		kept bool
 		row
+
+		kept bool
 	}{
-		{kept.Report, row{"report", report}},
-		{kept.Coverage, row{"coverage", coverage}},
-		{kept.Log, row{"log", log}},
+		{row{"report", report}, kept.Report},
+		{row{"coverage", coverage}, kept.Coverage},
+		{row{"log", log}, kept.Log},
 	} {
 		if f.kept {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)

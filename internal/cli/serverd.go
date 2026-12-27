@@ -95,9 +95,7 @@ func writeState(home string, st *serverState) error {
 		return err
 	}
 	_, err = tmp.Write(append(b, '\n'))
-	if errClose := tmp.Close(); err == nil {
-		err = errClose
-	}
+	err = errors.Join(err, tmp.Close())
 	if err == nil {
 		err = os.Rename(tmp.Name(), statePath(home))
 	}
@@ -141,8 +139,7 @@ func findServer(ctx context.Context, home string) (*serverState, bool) {
 // recordServer writes st into server.json of the home once the server of
 // this process answers at st.Addr: a server that never answered leaves the
 // last one there.
-func recordServer(ctx context.Context, home string, st *serverState,
-	log *slog.Logger) {
+func recordServer(ctx context.Context, home string, st *serverState, log *slog.Logger) {
 	deadline := time.Now().Add(startWait)
 	for !st.answers(ctx) {
 		if time.Now().After(deadline) {
@@ -165,9 +162,9 @@ func recordServer(ctx context.Context, home string, st *serverState,
 // the background, in a session of its own with its output in server.log
 // of the home, and returns its state once it answers. It runs with the
 // environment stend started with, before ./.env, in this directory: it
-// loads ./.env itself, as this process did.
-func startDetached(ctx context.Context, home string,
-	args []string) (*serverState, error) {
+// loads ./.env itself, as this process did. ctx bounds only the requests to
+// the server: its end does not cut the wait of startWait short.
+func startDetached(ctx context.Context, home string, args []string) (*serverState, error) {
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return nil, err
 	}
@@ -192,6 +189,8 @@ func startDetached(ctx context.Context, home string,
 		return nil, err
 	}
 	exited := make(chan struct{})
+	// It ends with the server, or with this process, which exits once the
+	// server answers. How the server exited is in its log.
 	go func() {
 		_ = cmd.Wait()
 		close(exited)
@@ -216,28 +215,31 @@ func startDetached(ctx context.Context, home string,
 
 // stopServer stops the server of server.json of the home: SIGTERM, then
 // SIGKILL when it has not ended in stopWait. It returns the state of the
-// server it stopped; nil when none runs.
-func stopServer(ctx context.Context, home string) (*serverState, error) {
-	st, ok := findServer(ctx, home)
+// server it stopped; ok is false when none runs. ctx bounds only the request
+// that looks for the server: its end does not cut the wait short.
+func stopServer(ctx context.Context, home string) (st *serverState, ok bool, err error) {
+	st, ok = findServer(ctx, home)
 	if !ok {
-		return nil, nil
+		return nil, false, nil
 	}
 	p, err := os.FindProcess(st.PID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := terminate(p); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return nil, fmt.Errorf("stop stend server, pid %d: %w", st.PID, err)
+		return nil, false, fmt.Errorf("stop stend server, pid %d: %w", st.PID, err)
 	}
 	deadline := time.Now().Add(stopWait)
 	for processAlive(st.PID) {
 		if time.Now().After(deadline) {
+			// terminate reached the process, so only one that has ended
+			// since is not killed
 			_ = p.Kill()
 			break
 		}
 		time.Sleep(pollEvery)
 	}
-	return st, nil
+	return st, true, nil
 }
 
 // tail returns the last n lines of the file at path, indented, or the error

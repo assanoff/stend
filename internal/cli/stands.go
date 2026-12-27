@@ -29,6 +29,7 @@ type stands struct {
 	// environment stend was started with, before ./.env, and stend's home
 	// directory, with config.yaml.
 	stand.Loader
+
 	// dir is the working directory, absolute.
 	dir    string
 	driver environ.Driver
@@ -105,8 +106,7 @@ func newStands() (*stands, error) {
 // hostBuild returns the build of a stand on this machine, whose output goes
 // to progress. GOARCH defaults to the architecture of the Docker server,
 // which docker version, run by run, names; nil run is compose.Exec.
-func hostBuild(progress io.Writer,
-	run compose.Runner) func(context.Context, *environ.Env) error {
+func hostBuild(progress io.Writer, run compose.Runner) func(context.Context, *environ.Env) error {
 	return func(ctx context.Context, env *environ.Env) error {
 		docker := &compose.Command{Environ: env.Environ, Runner: run}
 		b := environ.Builder{Arch: docker.ServerArch, Progress: progress}
@@ -144,8 +144,7 @@ func (s *stands) find(name string) (*environ.Env, error) {
 
 // live returns the stand name of the project of the working directory, which
 // has to be up, and its services.
-func (s *stands) live(ctx context.Context,
-	name string) (*environ.Env, []environ.Service, error) {
+func (s *stands) live(ctx context.Context, name string) (*environ.Env, []environ.Service, error) {
 	env, err := s.find(name)
 	if err != nil {
 		return nil, nil, err
@@ -157,7 +156,7 @@ func (s *stands) live(ctx context.Context,
 // exists tells whether the stand env is here: it has a state directory or
 // containers.
 func (s *stands) exists(ctx context.Context, env *environ.Env) (bool, error) {
-	if _, err := os.Stat(env.StateDir()); err == nil {
+	if _, err := os.Stat(env.StateDir()); err == nil { // it has a state directory
 		return true, nil
 	}
 	services, err := s.driver.Services(ctx, env)

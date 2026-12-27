@@ -31,20 +31,23 @@ func (o suiteOpts) suites(root string) ([]hurl.Suite, error) {
 
 // check returns an error when --only names something that is not there, or
 // a suite a seed that cannot be loaded, so that such a command ends before it
-// records a run or starts a stand. No suites at all is an error of the run.
+// records a run or starts a stand. Without --only, suites that cannot be found
+// are an error of the run.
 func (o suiteOpts) check(t *target) error {
 	suites, err := o.suites(t.root)
-	if err != nil && len(o.Only) > 0 {
+	switch {
+	case err == nil:
+		return t.checkSeeds(suites)
+	case len(o.Only) > 0:
 		return err
 	}
-	return t.checkSeeds(suites)
+	return nil // the run meets the error again, and is recorded with it
 }
 
 // selectSuites returns those of suites that only names, in the order of
 // suites: whole ones, and of a suite of which it names files only these, in
 // the order of the suite. A value that names none of them is an error.
-func selectSuites(root string, suites []hurl.Suite,
-	only []string) ([]hurl.Suite, error) {
+func selectSuites(root string, suites []hurl.Suite, only []string) ([]hurl.Suite, error) {
 	chosen := map[string]bool{} // files
 	for _, value := range only {
 		files := namedFiles(root, suites, value)
@@ -74,8 +77,7 @@ func namedFiles(root string, suites []hurl.Suite, value string) []string {
 	if value == "" {
 		return nil
 	}
-	paths := []string{filepath.Join(root, "tests", value),
-		filepath.Join(root, value)}
+	paths := []string{filepath.Join(root, "tests", value), filepath.Join(root, value)}
 	if abs, err := filepath.Abs(value); err == nil {
 		paths = append(paths, abs)
 	}

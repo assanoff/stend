@@ -9,28 +9,29 @@ import (
 // mocksCommand is `stend mocks`: manages the mocks of the running stend (the
 // mock server admin API under /api/mockserver).
 type mocksCommand struct {
-	List  mocksListCmd  `command:"list"  description:"print the mocks of the current session as JSON"`
-	Load  mocksLoadCmd  `command:"load"  description:"add the mocks of a YAML or JSON file"`
-	Reset mocksResetCmd `command:"reset" description:"reset the sessions: without --force the locked mocks stay"`
+	List  mocksListCommand  `command:"list"  description:"print the mocks of the current session as JSON"`
+	Load  mocksLoadCommand  `command:"load"  description:"add the mocks of a YAML or JSON file"`
+	Reset mocksResetCommand `command:"reset" description:"reset the sessions: without --force the locked mocks stay"`
 }
 
-type mocksListCmd struct {
+type mocksListCommand struct {
 	sidecarOpts
 }
 
-func (c *mocksListCmd) Execute(_ []string) error {
+func (c *mocksListCommand) Execute(_ []string) error {
 	return c.send("GET", "/api/mockserver/api/mocks", "", nil)
 }
 
-type mocksLoadCmd struct {
+type mocksLoadCommand struct {
 	sidecarOpts
+
 	Reset bool `long:"reset" description:"reset the mocks before loading"`
 	Args  struct {
 		File string `positional-arg-name:"file" required:"yes" description:"the YAML or JSON file with mocks"`
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *mocksLoadCmd) Execute(_ []string) error {
+func (c *mocksLoadCommand) Execute(_ []string) error {
 	data, err := os.ReadFile(c.Args.File)
 	if err != nil {
 		return err
@@ -47,12 +48,13 @@ func (c *mocksLoadCmd) Execute(_ []string) error {
 	return c.send("POST", path, ct, data)
 }
 
-type mocksResetCmd struct {
+type mocksResetCommand struct {
 	sidecarOpts
+
 	Force bool `long:"force" description:"also drop the locked mocks"`
 }
 
-func (c *mocksResetCmd) Execute(_ []string) error {
+func (c *mocksResetCommand) Execute(_ []string) error {
 	path := "/api/mockserver/reset"
 	if c.Force {
 		path += "?force=true"

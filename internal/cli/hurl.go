@@ -51,8 +51,7 @@ func (makeStand) saveReport(context.Context) error {
 // reset resets the DB before or between suites by spec: "", none and the
 // truncates go to the querier of the stend at base; remigrate, and an
 // unknown spec after a warning on w, run remigrate.
-func reset(ctx context.Context, base, spec string, w io.Writer,
-	remigrate func() error) error {
+func reset(ctx context.Context, base, spec string, w io.Writer, remigrate func() error) error {
 	handled, err := hurl.ResetViaQuerier(ctx, base, spec)
 	if err != nil || handled {
 		return err

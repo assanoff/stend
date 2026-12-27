@@ -198,7 +198,7 @@ func (b *runsBed) fill() map[string]string {
 
 // list runs runs list with c on the history of b at now, in UTC, and
 // returns its output.
-func (b *runsBed) list(c runsListCmd, now time.Time) string {
+func (b *runsBed) list(c runsListCommand, now time.Time) string {
 	b.t.Helper()
 	var out bytes.Buffer
 	if err := c.run(b.t.Context(), b.s, &out, now); err != nil {
@@ -211,7 +211,7 @@ func (b *runsBed) list(c runsListCmd, now time.Time) string {
 func (b *runsBed) show(id string, now time.Time) (string, error) {
 	b.t.Helper()
 	var out bytes.Buffer
-	c := runsShowCmd{}
+	c := runsShowCommand{}
 	c.Args.ID = id
 	err := c.run(b.t.Context(), b.s, &out, now)
 	return out.String(), err
@@ -260,7 +260,7 @@ func TestRunsList(t *testing.T) {
 	ids := b.fill()
 	now := b.now.Add(time.Minute)
 
-	out := b.list(runsListCmd{Limit: 20}, now)
+	out := b.list(runsListCommand{Limit: 20}, now)
 
 	want := `ID                PROJECT       STATUS   PASS  FAIL  STARTED       TIME
 <canceled>        orders-api/b  canceled
@@ -282,16 +282,16 @@ func TestRunsList_Filters(t *testing.T) {
 	now := b.now.Add(time.Minute)
 	for _, tt := range []struct {
 		name string
-		cmd  runsListCmd
+		cmd  runsListCommand
 		want []string
 	}{
-		{"project", runsListCmd{Project: "users", Limit: 20},
+		{"project", runsListCommand{Project: "users", Limit: 20},
 			[]string{"passed"}},
-		{"limit", runsListCmd{Limit: 2},
+		{"limit", runsListCommand{Limit: 2},
 			[]string{"canceled", "running"}},
-		{"limit of a project", runsListCmd{Project: "orders-api", Limit: 3},
+		{"limit of a project", runsListCommand{Project: "orders-api", Limit: 3},
 			[]string{"canceled", "running", "aborted"}},
-		{"all", runsListCmd{Limit: 1, All: true},
+		{"all", runsListCommand{Limit: 1, All: true},
 			[]string{"canceled", "running", "aborted", "passed",
 				"failed"}},
 	} {
@@ -315,11 +315,11 @@ func TestRunsList_Filters(t *testing.T) {
 // so.
 func TestRunsList_Empty(t *testing.T) {
 	b := newRunsBed(t)
-	if out := b.list(runsListCmd{Limit: 20}, b.now); out != "no runs\n" {
+	if out := b.list(runsListCommand{Limit: 20}, b.now); out != "no runs\n" {
 		t.Errorf("runs list of an empty history: %q", out)
 	}
 	b.fill()
-	out := b.list(runsListCmd{Project: "nope", Limit: 20}, b.now)
+	out := b.list(runsListCommand{Project: "nope", Limit: 20}, b.now)
 	if out != "no runs of the project nope\n" {
 		t.Errorf("runs list --project nope: %q", out)
 	}
@@ -338,7 +338,7 @@ func TestRunsList_Width(t *testing.T) {
 	b.move(time.Hour + 2*time.Minute + 3*time.Second)
 	b.finish(id, history.Interrupted, "")
 
-	out := b.list(runsListCmd{Limit: 20}, b.now)
+	out := b.list(runsListCommand{Limit: 20}, b.now)
 
 	want := `ID                PROJECT           STATUS       PASS  FAIL  STARTED       TIME
 <run>             customer-notifi…  interrupted  0     0     Dec 19 10:00  1h02m

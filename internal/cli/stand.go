@@ -86,8 +86,7 @@ type target struct {
 // the project's manifest, or, without one or with STEND_MANIFEST=0, the
 // working directory, tested as before. newStands gives the stands of a
 // project with a manifest.
-func findTarget(name string,
-	newStands func() (*stands, error)) (*target, error) {
+func findTarget(name string, newStands func() (*stands, error)) (*target, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return nil, err
@@ -97,8 +96,9 @@ func findTarget(name string,
 		return nil, err
 	}
 	if !ok {
-		return &target{root: dir, report: "report", stdout: os.Stdout,
-			stderr: os.Stderr}, nil
+		return &target{
+			root: dir, report: "report", stdout: os.Stdout, stderr: os.Stderr,
+		}, nil
 	}
 	if err := environ.CheckName(name); err != nil {
 		return nil, err
@@ -116,17 +116,21 @@ func findTarget(name string,
 
 // target returns the target that the stand name of the project m is, as
 // stend up started it.
-func (s *stands) target(m *manifest.Manifest, vars *manifest.Env,
-	name string) (*target, error) {
-	t := &target{root: m.Path(m.Dir), stdout: s.stdout, stderr: s.stderr,
-		s: s, env: s.Env(m, vars, name)}
-	t.report = t.env.ReportDir()
-	// only the coverage report needs the sources
-	var err error
-	if t.srcErr, err = s.Started(t.env); err != nil {
+func (s *stands) target(m *manifest.Manifest, vars *manifest.Env, name string) (*target, error) {
+	env := s.Env(m, vars, name)
+	srcErr, err := s.Started(env)
+	if err != nil {
 		return nil, err
 	}
-	return t, nil
+	return &target{
+		root:   m.Path(m.Dir),
+		report: env.ReportDir(),
+		stdout: s.stdout,
+		stderr: s.stderr,
+		s:      s,
+		env:    env,
+		srcErr: srcErr, // only the coverage report needs the sources
+	}, nil
 }
 
 // findPaths finds the project of a directory; a variable for the tests.
@@ -198,8 +202,9 @@ func (t *target) checkResets(suites []hurl.Suite) error {
 	}
 	var names []string
 	for _, s := range suites {
-		if !hurl.QuerierResets(s.Before) ||
-			len(s.Files) > 1 && !hurl.QuerierResets(s.Between) {
+		before := !hurl.QuerierResets(s.Before)
+		between := len(s.Files) > 1 && !hurl.QuerierResets(s.Between)
+		if before || between {
 			names = append(names, s.Name)
 		}
 	}
@@ -214,7 +219,8 @@ func (t *target) checkResets(suites []hurl.Suite) error {
 
 // openStand returns the stand of the manifest, which t has to have, checked
 // that it is up: its sidecar and application run, and the sidecar's API has
-// an address on this machine.
+// an address on this machine. A caller that runs hurl on the stand has to
+// close it after the runs; without hurl there is nothing to close.
 func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 	env, m := t.env, t.env.Manifest
 	services, err := stand.LiveServices(ctx, t.s.driver, env)
@@ -368,9 +374,9 @@ func (s *manifestStand) saveReport(ctx context.Context) error {
 	}
 }
 
-// close removes what the runs left in the sidecar.
-func (s *manifestStand) close() {
-	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+// close removes what the runs left in the sidecar, also when ctx has ended.
+func (s *manifestStand) close(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
 	defer cancel()
 	if err := s.hurl.Close(ctx); err != nil {
 		_, _ = fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
@@ -395,8 +401,7 @@ func (t *target) cover(ctx context.Context, stands ...*manifestStand) bool {
 // the report into the coverage report directory of t. It tells whether it
 // built the report. One application that did not write its counters costs the
 // report: it would show what its suites ran as not covered.
-func (t *target) buildCoverage(ctx context.Context,
-	stands []*manifestStand) (bool, error) {
+func (t *target) buildCoverage(ctx context.Context, stands []*manifestStand) (bool, error) {
 	var with, without []*manifestStand
 	for _, s := range stands {
 		ok, err := s.counts()

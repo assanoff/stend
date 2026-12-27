@@ -149,7 +149,7 @@ func TestParallel(t *testing.T) {
 		files)
 	together(tc.d, 3)
 	out, errOut, err := tc.run(t, parallelTest(3))
-	var failed filesFailed
+	var failed filesFailedError
 	if !errors.As(err, &failed) || failed != 1 {
 		t.Fatalf("err = %v, want 1 file failed", err)
 	}
@@ -775,7 +775,7 @@ func TestParallel_Report(t *testing.T) {
 	c := parallelTest(3)
 	c.Report = true
 	out, errOut, err := tc.run(t, c)
-	var failed filesFailed
+	var failed filesFailedError
 	if !errors.As(err, &failed) || failed != 1 {
 		t.Fatalf("err = %v, want 1 file failed\n%s", err, errOut)
 	}

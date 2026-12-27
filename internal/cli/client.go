@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,8 +38,7 @@ func baseURL(url string) string {
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // request is doRequest to the stend of the command: Ctrl-C or SIGTERM ends it.
-func (c sidecarOpts) request(method, path, contentType string,
-	body []byte) ([]byte, error) {
+func (c sidecarOpts) request(method, path, contentType string, body []byte) ([]byte, error) {
 	ctx, stop := signalContext()
 	defer stop()
 	base, err := c.find(ctx, newStands)
@@ -49,8 +49,7 @@ func (c sidecarOpts) request(method, path, contentType string,
 }
 
 // send is request with the answer printed to stdout.
-func (c sidecarOpts) send(method, path, contentType string,
-	body []byte) error {
+func (c sidecarOpts) send(method, path, contentType string, body []byte) error {
 	out, err := c.request(method, path, contentType, body)
 	if err != nil {
 		return err
@@ -58,13 +57,21 @@ func (c sidecarOpts) send(method, path, contentType string,
 	return printBytes(out)
 }
 
+// sendJSON is send of v as the JSON body of a POST.
+func (c sidecarOpts) sendJSON(path string, v any) error {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return c.send("POST", path, "application/json", body)
+}
+
 // find returns the base URL of the stend of the command: --url or STEND_URL;
 // without them, in a project with a manifest, the sidecar of its stand, which
 // has to be up: what listens on the default port is not of the project;
 // without a manifest, or with STEND_MANIFEST=0, the default. newStands gives
 // the stands of a project with a manifest.
-func (c sidecarOpts) find(ctx context.Context,
-	newStands func() (*stands, error)) (string, error) {
+func (c sidecarOpts) find(ctx context.Context, newStands func() (*stands, error)) (string, error) {
 	base := baseURL(c.URL)
 	if strings.TrimSpace(c.URL) != "" {
 		if c.Name != "" {
@@ -103,8 +110,7 @@ func (c sidecarOpts) find(ctx context.Context,
 // doRequest sends method to base+path with body, nil for none, and returns
 // the body of the answer. An answer other than 2xx is an error with its body;
 // the error of a stend that does not answer has a hint.
-func doRequest(ctx context.Context, method, base, path, contentType string,
-	body []byte) ([]byte, error) {
+func doRequest(ctx context.Context, method, base, path, contentType string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, base+path,
 		bytes.NewReader(body))
 	if err != nil {
@@ -119,8 +125,8 @@ func doRequest(ctx context.Context, method, base, path, contentType string,
 			return nil, fmt.Errorf("request to stend (%s%s): %w", base, path,
 				err)
 		}
-		return nil, fmt.Errorf("request to stend (%s%s): %w — is the stack "+
-			"up?", base, path, err)
+		return nil, fmt.Errorf("request to stend (%s%s), which may not be up: %w",
+			base, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out, _ := io.ReadAll(resp.Body)

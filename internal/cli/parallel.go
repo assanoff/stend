@@ -36,8 +36,8 @@ func (c *testCommand) copies(m *manifest.Manifest) (int, error) {
 		n = *c.Parallel
 	}
 	if n < 1 || n > manifest.MaxParallel {
-		return 0, fmt.Errorf("--parallel %d: want a number of copies from 1 "+
-			"to %d", n, manifest.MaxParallel)
+		return 0, fmt.Errorf("--parallel %d: want a number of copies from 1 to %d",
+			n, manifest.MaxParallel)
 	}
 	return n, nil
 }
@@ -64,8 +64,8 @@ type standCopy struct {
 	// the name of the copy in front of every line.
 	t *target
 	// tried tells that stend began to start the copy, up that it is up.
-	tried, up bool
-	out, err  *lineWriter // of t
+	tried, up      bool
+	stdout, stderr *lineWriter // of t
 	// ms is the stand once its suites could start.
 	ms *manifestStand
 	// ran are the totals of the suites the copy ran.
@@ -74,8 +74,7 @@ type standCopy struct {
 
 // parallel runs suites on n copies of the stand: that of t and n-1 beside it.
 // The run is recorded once, on the stand of t.
-func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
-	suites []hurl.Suite, n int) error {
+func (c *testCommand) parallel(ctx context.Context, s *stands, t *target, suites []hurl.Suite, n int) error {
 	var mu sync.Mutex
 	copies := make([]*standCopy, n)
 	for i := range copies {
@@ -107,10 +106,10 @@ func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
 		}
 	}
 	for _, sc := range copies {
-		sc.out.flush()
-		sc.err.flush()
+		sc.stdout.flush()
+		sc.stderr.flush()
 	}
-	rec.finish(err, report, coverReport)
+	rec.finish(ctx, err, report, coverReport)
 	shown := 0
 	for _, sc := range copies {
 		if sc.up || sc.tried {
@@ -133,8 +132,7 @@ func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
 
 // newStandCopy returns the copy i, from 1, of a parallel run on the stand of
 // t, which is the copy 1 itself. mu guards the output of s.
-func newStandCopy(s *stands, t *target, i int,
-	mu *sync.Mutex) (*standCopy, error) {
+func newStandCopy(s *stands, t *target, i int, mu *sync.Mutex) (*standCopy, error) {
 	env := t.env
 	if i > 1 {
 		beside, err := s.target(env.Manifest, env.Vars,
@@ -149,15 +147,21 @@ func newStandCopy(s *stands, t *target, i int,
 		}
 	}
 	prefix := "[" + cmp.Or(env.Name, environ.DefaultName) + "] "
-	out := &lineWriter{mu: mu, w: s.stdout, prefix: prefix}
-	errOut := &lineWriter{mu: mu, w: s.stderr, prefix: prefix}
+	stdout := &lineWriter{mu: mu, w: s.stdout, prefix: prefix}
+	stderr := &lineWriter{mu: mu, w: s.stderr, prefix: prefix}
 	own := *s
-	own.stdout, own.stderr, own.driver = out, errOut, s.driverTo(errOut)
+	own.stdout, own.stderr, own.driver = stdout, stderr, s.driverTo(stderr)
 	return &standCopy{
-		t: &target{root: t.root, report: env.ReportDir(), stdout: out,
-			stderr: errOut, s: &own, env: env},
-		out: out,
-		err: errOut,
+		t: &target{
+			root:   t.root,
+			report: env.ReportDir(),
+			stdout: stdout,
+			stderr: stderr,
+			s:      &own,
+			env:    env,
+		},
+		stdout: stdout,
+		stderr: stderr,
 	}, nil
 }
 
@@ -165,9 +169,7 @@ func newStandCopy(s *stands, t *target, i int,
 // error that is not a failed file stops all of them. report is the directory
 // of the report of the run, "" without one: with --report it holds the files
 // that ran, also after an error.
-func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
-	copies []*standCopy, suites []hurl.Suite,
-	rec *recorder) (report string, err error) {
+func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target, copies []*standCopy, suites []hurl.Suite, rec *recorder) (report string, err error) {
 	if err := t.checkResets(suites); err != nil {
 		return "", err
 	}
@@ -189,7 +191,7 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 		}
 	}
 	_, total := fileRuns(suites)
-	rec.start(total)
+	rec.start(ctx, total)
 	queue := suiteQueue(longestFirst(ctx, s.stderr, t.root, suites, rec))
 	suite := &suiteCommand{suiteOpts: c.suiteOpts}
 	err = eachCopy(ctx, copies, func(ctx context.Context,
@@ -198,7 +200,7 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 		if err != nil {
 			return err
 		}
-		defer ms.close()
+		defer ms.close(ctx)
 		sc.ms = ms
 		_, _ = fmt.Fprintf(sc.t.stderr, "[INFO] Stand: %s, stend at %s\n",
 			sc.t.env.ID(), ms.base)
@@ -252,8 +254,7 @@ func sumTotals(copies []*standCopy) suiteTotals {
 // report in dir, in the order of suites as they were found, not in that in
 // which the copies ran them: two runs compare file by file. It tells whether
 // it did: without a file that ran, dir stays as it is.
-func mergeReports(dir string, copies []*standCopy,
-	suites []hurl.Suite) (bool, error) {
+func mergeReports(dir string, copies []*standCopy, suites []hurl.Suite) (bool, error) {
 	var parts []hurl.ReportPart
 	for _, sc := range copies {
 		if hurl.HasReport(sc.t.report) {
@@ -277,8 +278,7 @@ func mergeReports(dir string, copies []*standCopy,
 // be long, so it goes before those with one. Otherwise suites keep their
 // order; all of them do without a history, and when it cannot be read,
 // which is a warning on stderr.
-func longestFirst(ctx context.Context, stderr io.Writer, root string,
-	suites []hurl.Suite, rec *recorder) []hurl.Suite {
+func longestFirst(ctx context.Context, stderr io.Writer, root string, suites []hurl.Suite, rec *recorder) []hurl.Suite {
 	files, err := rec.fileTimes(ctx)
 	if err != nil {
 		if ctx.Err() == nil { // after a Ctrl-C the run stops: no warning
@@ -317,8 +317,7 @@ func longestFirst(ctx context.Context, stderr io.Writer, root string,
 // (--no-build) builds them, alone, and the others then start together. All
 // of them get the sources and the coverage of the first copy, and ports of
 // their own.
-func (c *testCommand) bringUpCopies(ctx context.Context, s *stands,
-	copies []*standCopy) error {
+func (c *testCommand) bringUpCopies(ctx context.Context, s *stands, copies []*standCopy) error {
 	first := copies[0]
 	env, built, err := c.bringUp(ctx, s, first.t.env)
 	if err != nil {
@@ -328,8 +327,9 @@ func (c *testCommand) bringUpCopies(ctx context.Context, s *stands,
 
 	start := func(ctx context.Context, s *stands, sc *standCopy) error {
 		sc.tried = true
-		up := &upCommand{Name: sc.t.env.Name, Source: env.Source,
-			NoCover: !env.Cover, built: built}
+		up := &upCommand{
+			Name: sc.t.env.Name, Source: env.Source, NoCover: !env.Cover, built: built,
+		}
 		started, err := up.start(ctx, s)
 		if err != nil {
 			return fmt.Errorf("start %s: %w", sc.t.env.ID(), err)
@@ -363,8 +363,7 @@ func (c *testCommand) bringUpCopies(ctx context.Context, s *stands,
 
 // eachCopy runs fn for every copy at the same time and waits for all of
 // them. The first error ends the context of the others and is returned.
-func eachCopy(ctx context.Context, copies []*standCopy,
-	fn func(context.Context, *standCopy) error) error {
+func eachCopy(ctx context.Context, copies []*standCopy, fn func(context.Context, *standCopy) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
