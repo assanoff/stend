@@ -11,16 +11,16 @@ import (
 // received while it was the current session.
 type Session struct {
 	Summary `yaml:",inline"`
+
 	History []*Record `json:"history" yaml:"history"`
 	Mocks   []*Stub   `json:"mocks" yaml:"mocks"`
 }
 
-// Summary identifies a session without its content. The YAML keys are
-// the lowercased field names.
+// Summary identifies a session without its content.
 type Summary struct {
-	ID   string    `json:"id"`
-	Name string    `json:"name"`
-	Date time.Time `json:"date"`
+	ID   string    `json:"id" yaml:"id"`
+	Name string    `json:"name" yaml:"name"`
+	Date time.Time `json:"date" yaml:"date"`
 }
 
 // clone copies the session with its own stub and history lists. Stubs are
@@ -52,10 +52,11 @@ func (f Filter) Apply(records []*Record) []*Record {
 	}
 	out := []*Record{}
 	for _, r := range records {
-		if path != nil && !path.MatchString(r.Request.Path) ||
-			f.Method != "" && !strings.EqualFold(r.Request.Method, f.Method) ||
-			f.Status > 0 && r.Response.Status != f.Status ||
-			f.OnlyFailed && r.Response.Status < 400 {
+		pathOK := path == nil || path.MatchString(r.Request.Path)
+		methodOK := f.Method == "" || strings.EqualFold(r.Request.Method, f.Method)
+		statusOK := f.Status <= 0 || r.Response.Status == f.Status
+		failedOK := !f.OnlyFailed || r.Response.Status >= 400
+		if !pathOK || !methodOK || !statusOK || !failedOK {
 			continue
 		}
 		out = append(out, r)
@@ -108,13 +109,17 @@ func verify(s *Session) Report {
 		}
 	}
 
-	mocks := StubsReport{Verified: len(failed) == 0, AllUsed: len(unused) == 0,
-		Message: "All mocks match expectations", Failures: failed, Unused: unused}
+	mocks := StubsReport{
+		Verified: len(failed) == 0,
+		AllUsed:  len(unused) == 0,
+		Message:  "All mocks match expectations",
+		Failures: failed,
+		Unused:   unused,
+	}
 	if !mocks.Verified || !mocks.AllUsed {
 		mocks.Message = "Some mocks don't match expectations"
 	}
-	history := RecordsReport{Verified: len(broken) == 0,
-		Message: "History is clean", Failures: broken}
+	history := RecordsReport{Verified: len(broken) == 0, Message: "History is clean", Failures: broken}
 	if !history.Verified {
 		history.Message = "There are errors in the history"
 	}

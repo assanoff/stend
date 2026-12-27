@@ -58,7 +58,8 @@ func Capture(r *http.Request) *Incoming {
 	var raw []byte
 	if r.Body != nil {
 		var err error
-		if raw, err = io.ReadAll(r.Body); err != nil {
+		raw, err = io.ReadAll(r.Body)
+		if err != nil { // the part that was read is matched and recorded
 			slog.Warn("Request body cut short", "error", err)
 		}
 	}

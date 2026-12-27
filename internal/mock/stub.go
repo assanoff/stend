@@ -109,19 +109,16 @@ func (s *Stub) Kind() string {
 	return "static"
 }
 
-// invalidStub reports a stub Prepare rejects. The messages are sentences
+// stubError reports a stub Prepare rejects. The messages are sentences
 // returned as is by the admin API.
-type invalidStub string
+type stubError string
 
-func (e invalidStub) Error() string { return string(e) }
+func (e stubError) Error() string { return string(e) }
 
 const (
-	errNoAnswer invalidStub = "The route must define at least a response, " +
-		"a dynamic response or a proxy"
-	errManyAnswers invalidStub = "The route must define either a response, " +
-		"a dynamic response or a proxy, not multiple of them"
-	errNegativeTime invalidStub = "The times field in mock context must be " +
-		"greater than or equal to 0"
+	errNoAnswer     stubError = "The route must define at least a response, a dynamic response or a proxy"
+	errManyAnswers  stubError = "The route must define either a response, a dynamic response or a proxy, not multiple of them"
+	errNegativeTime stubError = "The times field in mock context must be greater than or equal to 0"
 )
 
 // Prepare checks a stub before it is stored and fills the defaults: a blank
@@ -130,13 +127,14 @@ func (s *Stub) Prepare() error {
 	if s.Reply == nil && s.Script == nil && s.Forward == nil {
 		return errNoAnswer
 	}
+	// Only all three at once are refused: of two answers Kind picks one.
 	if s.Reply != nil && s.Script != nil && s.Forward != nil {
 		return errManyAnswers
 	}
 	s.Expect.Path = orAnything(s.Expect.Path)
 	s.Expect.Method = orAnything(s.Expect.Method)
 	if s.Script != nil && !s.Script.Engine.Known() {
-		return invalidStub(fmt.Sprintf(
+		return stubError(fmt.Sprintf(
 			"The dynamic response engine must be one of the following: %v", Engines()))
 	}
 	if s.Quota != nil && s.Quota.Times < 0 {

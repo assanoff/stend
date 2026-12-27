@@ -72,7 +72,7 @@ func stubList(ct string, body []byte) []*mock.Stub {
 func singleStub(ct string, body []byte) (*mock.Stub, error) {
 	obj, err := codec.ParseObject(body)
 	if err != nil || len(obj) == 0 || hasShortField(obj) {
-		return shortStub(body, ct)
+		return shortStub(ct, body)
 	}
 	var st mock.Stub
 	if err := decodeAs(ct, bytes.NewReader(body), &st); err != nil {
@@ -204,19 +204,19 @@ func (f editorForm) headers(prefix string) mock.Headers {
 // delay reads "<prefix>.delay.min" and "<prefix>.delay.max". A blank max is
 // the min: a fixed delay, which the file format does not read without a max.
 func (f editorForm) delay(prefix string) (mock.Delay, error) {
-	var d mock.Delay
-	var err error
-	if d.Min, err = parseDuration(f.field(prefix + ".delay.min")); err != nil {
-		return d, fmt.Errorf("invalid %s.delay.min: %w", prefix, err)
+	lo, err := parseDuration(f.field(prefix + ".delay.min"))
+	if err != nil {
+		return mock.Delay{}, fmt.Errorf("invalid %s.delay.min: %w", prefix, err)
 	}
-	if d.Max, err = parseDuration(f.field(prefix + ".delay.max")); err != nil {
-		return d, fmt.Errorf("invalid %s.delay.max: %w", prefix, err)
+	hi, err := parseDuration(f.field(prefix + ".delay.max"))
+	if err != nil {
+		return mock.Delay{}, fmt.Errorf("invalid %s.delay.max: %w", prefix, err)
 	}
-	d.Max = cmp.Or(d.Max, d.Min)
-	if d.Max < d.Min {
-		return d, fmt.Errorf("%s.delay.max must be >= min", prefix)
+	hi = cmp.Or(hi, lo)
+	if hi < lo {
+		return mock.Delay{}, fmt.Errorf("%s.delay.max must be >= min", prefix)
 	}
-	return d, nil
+	return mock.Delay{Min: lo, Max: hi}, nil
 }
 
 func parseDuration(s string) (time.Duration, error) {
@@ -337,16 +337,16 @@ func hasShortField(obj map[string]any) bool {
 // shortStub decodes the short form: JSON (nested objects flatten to
 // dotted keys) when the content type mentions json or is empty, otherwise
 // form-encoded.
-func shortStub(body []byte, contentType string) (*mock.Stub, error) {
+func shortStub(ct string, body []byte) (*mock.Stub, error) {
 	s := short{}
 	switch {
-	case contentType == "" || strings.Contains(strings.ToLower(contentType), "json"):
+	case ct == "" || strings.Contains(strings.ToLower(ct), "json"):
 		doc, err := codec.ParseAny(body)
 		if err != nil {
 			return nil, err
 		}
 		s.flatten("", doc)
-	case strings.Contains(contentType, "application/x-www-form-urlencoded"):
+	case strings.Contains(ct, "application/x-www-form-urlencoded"):
 		values, err := url.ParseQuery(string(body))
 		if err != nil {
 			return nil, err

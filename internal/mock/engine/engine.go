@@ -70,8 +70,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // answer writes the response for a claimed (or missing) stub.
-func (h *handler) answer(ctx context.Context, w http.ResponseWriter,
-	req *mock.Incoming, claim mock.Claim) sent {
+func (h *handler) answer(ctx context.Context, w http.ResponseWriter, req *mock.Incoming, claim mock.Claim) sent {
 	reply, hit, failed := h.reply(req, claim)
 	if failed != nil {
 		return refuse(w, hit, failed)
@@ -96,16 +95,19 @@ func (h *handler) answer(ctx context.Context, w http.ResponseWriter,
 
 // reply returns the answer of the claimed stub, or the failure when there is no
 // stub or it has no answer; the stub then keeps its quota.
-func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (mock.Reply,
-	mock.Hit, *failure) {
+func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (mock.Reply, mock.Hit, *failure) {
 	st := claim.Stub
 	if st == nil {
 		msg := msgNoMatch
 		if len(claim.Exceeded) > 0 {
 			msg = msgExceeded
 		}
-		return mock.Reply{}, mock.Hit{}, &failure{status: StatusNoMatch,
-			Message: msg, Nearest: claim.Exceeded, Request: req}
+		return mock.Reply{}, mock.Hit{}, &failure{
+			status:  StatusNoMatch,
+			Message: msg,
+			Nearest: claim.Exceeded,
+			Request: req,
+		}
 	}
 
 	hit := mock.Hit{MockID: st.Meta.ID, MockType: st.Kind()}
@@ -121,8 +123,7 @@ func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (mock.Reply,
 	}
 	if err != nil {
 		h.store.Release(claim.SessionID, st.Meta.ID)
-		return mock.Reply{}, hit, &failure{status: status,
-			Message: fmt.Sprintf("%s: %v", msg, err), Request: req}
+		return mock.Reply{}, hit, &failure{status: status, Message: msg + ": " + err.Error(), Request: req}
 	}
 	return *reply, hit, nil
 }

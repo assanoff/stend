@@ -65,7 +65,8 @@ func readYAML(path string, v any) error {
 
 // Archive writes the snapshots it receives as a mock.Sink. Writing happens
 // on a background goroutine; snapshots arriving while it is busy are
-// merged, so only the latest state of each file is written.
+// merged, so only the latest state of each file is written. Its methods are
+// safe for concurrent use.
 type Archive struct {
 	dir  string
 	wake chan struct{}
@@ -80,7 +81,8 @@ type Archive struct {
 type batch struct {
 	replace bool           // empty the directory first
 	files   map[string]any // the new content of session files, by path in the directory
-	index   []mock.Summary // nil: unchanged
+	reindex bool           // write index
+	index   []mock.Summary
 }
 
 func (b *batch) setStubs(id string, stubs []*mock.Stub) {
@@ -94,7 +96,8 @@ func (b *batch) setHistory(id string, records []*mock.Record) {
 	b.files[filepath.Join(id, historyFile)] = records
 }
 
-// New starts an archive writing to dir.
+// New starts an archive writing to dir. Call Close to write the pending
+// snapshots and stop its goroutine.
 func New(dir string) *Archive {
 	a := &Archive{
 		dir:     dir,
@@ -156,15 +159,14 @@ func (a *Archive) Session(index []mock.Summary, s *mock.Session) {
 	a.update(func(b *batch) {
 		b.setStubs(s.ID, s.Mocks)
 		b.setHistory(s.ID, s.History)
-		b.index = index
+		b.index, b.reindex = index, true
 	})
 }
 
 // All implements mock.Sink. It supersedes everything still pending.
 func (a *Archive) All(sessions []*mock.Session) {
 	a.update(func(b *batch) {
-		*b = batch{replace: true, files: map[string]any{},
-			index: make([]mock.Summary, 0, len(sessions))}
+		*b = batch{replace: true, files: map[string]any{}, reindex: true}
 		for _, s := range sessions {
 			b.setStubs(s.ID, s.Mocks)
 			b.setHistory(s.ID, s.History)
@@ -186,7 +188,7 @@ func (a *Archive) flush() {
 
 func (a *Archive) write(b batch) error {
 	if b.replace {
-		if err := a.clear(); err != nil {
+		if err := a.emptyDir(); err != nil {
 			return err
 		}
 	}
@@ -194,14 +196,14 @@ func (a *Archive) write(b batch) error {
 	for name, content := range b.files {
 		errs = append(errs, a.writeFile(name, content))
 	}
-	if b.index != nil { // last: it names sessions whose files are there
+	if b.reindex { // last: it names sessions whose files are there
 		errs = append(errs, a.writeFile(indexFile, b.index))
 	}
 	return errors.Join(errs...)
 }
 
-// clear empties the archive directory, creating it if needed.
-func (a *Archive) clear() error {
+// emptyDir empties the archive directory, creating it if needed.
+func (a *Archive) emptyDir() error {
 	if err := os.MkdirAll(a.dir, 0o755); err != nil {
 		return err
 	}

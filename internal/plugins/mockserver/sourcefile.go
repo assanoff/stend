@@ -100,12 +100,15 @@ func parseSource(text string) (*yaml.Node, []*mock.Stub, error) {
 	var doc yaml.Node
 	dec := yaml.NewDecoder(strings.NewReader(text))
 	err := dec.Decode(&doc)
-	if errors.Is(err, io.EOF) {
+	switch {
+	case errors.Is(err, io.EOF):
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Tag: "!!null"}}}
-	} else if err != nil {
+	case err != nil:
 		return nil, nil, err
-	} else if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return nil, nil, errors.New("only the first of its YAML documents is loaded")
+	default:
+		if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+			return nil, nil, errors.New("only the first of its YAML documents is loaded")
+		}
 	}
 	list := doc.Content[0]
 	if list.Tag == "!!null" {
@@ -132,13 +135,13 @@ func parseSource(text string) (*yaml.Node, []*mock.Stub, error) {
 // Editing the answer keeps the identity, so the entry is updated in place
 // with its comments; editing the request makes it a new entry.
 func requestOf(st *mock.Stub) string {
-	data, _ := codec.Marshal(st.Expect)
+	data, _ := codec.Marshal(st.Expect) // text only, which always has a JSON form
 	return string(data)
 }
 
 // formOf returns the file form of a stub as text, the same for equal stubs.
 func formOf(st *mock.Stub) string {
-	data, _ := codec.Marshal(fileForm(st))
+	data, _ := codec.Marshal(fileForm(st)) // text and numbers: as in requestOf
 	return string(data)
 }
 
@@ -251,9 +254,14 @@ func editText(text string, list *yaml.Node, entries, added []*yaml.Node) (string
 		written, err := entryLines(added, list.Column)
 		return text + strings.Join(written, ""), err
 	}
+	// The entries are edited from the last one up, so that the lines above the
+	// edited one keep their numbers. lines[first:end] is what is replaced.
 	lines := strings.SplitAfter(strings.TrimSuffix(text, "\n")+"\n", "\n")
 	next := len(lines) // the line with the dash of the entry below
 	for i, entry := range slices.Backward(list.Content) {
+		// Entries of a list in brackets share a line, and so are not above next.
+		// The text is of no use then, and holds refuses it, but the indexes have
+		// to stay within lines.
 		first := max(min(entry.Line, next)-1, 0)
 		for first > 0 && !strings.HasPrefix(strings.TrimSpace(lines[first]), "-") {
 			first--
@@ -265,7 +273,7 @@ func editText(text string, list *yaml.Node, entries, added []*yaml.Node) (string
 		next = first
 		var write []*yaml.Node
 		switch entries[i] {
-		case entry:
+		case entry: // replaces nothing; the added nodes go below the last entry
 			first = end
 		case nil: // with the comment above it and the blank lines above that
 			for first > 0 && strings.HasPrefix(strings.TrimSpace(lines[first-1]), "#") {

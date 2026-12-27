@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	htmltemplate "html/template"
+	"html/template"
 	"io"
 	"maps"
 	"net/http"
@@ -39,7 +39,7 @@ func writeHTML(w http.ResponseWriter, status int, html string) error {
 
 // alert renders a status line; text is escaped.
 func alert(class, text string) string {
-	return `<div class="alert ` + class + `">` + htmltemplate.HTMLEscapeString(text) + `</div>`
+	return `<div class="alert ` + class + `">` + template.HTMLEscapeString(text) + `</div>`
 }
 
 // alertError answers with an error line. htmx 4 swaps 4xx and 5xx answers
@@ -50,10 +50,11 @@ func alertError(w http.ResponseWriter, status int, text string) error {
 
 // sessionOrEmpty returns the session, or an empty one when it is unknown.
 func (u *ui) sessionOrEmpty(id string) *mock.Session {
-	if s, err := u.store.Session(id); err == nil {
-		return s
+	s, err := u.store.Session(id)
+	if err != nil {
+		return &mock.Session{ID: id, History: []*mock.Record{}, Mocks: []*mock.Stub{}}
 	}
-	return &mock.Session{ID: id, History: []*mock.Record{}, Mocks: []*mock.Stub{}}
+	return s
 }
 
 func (u *ui) index(w http.ResponseWriter, r *http.Request) error {
@@ -142,7 +143,7 @@ func (u *ui) mocksList(w http.ResponseWriter, r *http.Request) error {
 }
 
 // mockEditor renders the editor for the stub given by "id", or an empty
-// one.
+// one when there is no "id" or no such stub.
 func (u *ui) mockEditor(w http.ResponseWriter, r *http.Request) error {
 	var st *mock.Stub
 	if id := r.URL.Query().Get("id"); id != "" {
@@ -246,7 +247,8 @@ func (u *ui) mocksSource(w http.ResponseWriter, r *http.Request) error {
 
 // saveSource writes the raw YAML from the tab to the source file and
 // reloads the current session from it. Text that does not parse leaves
-// the file untouched.
+// the file untouched and is answered with 409. A failure to write the file is
+// answered with 200, as in reloadSource.
 func (u *ui) saveSource(w http.ResponseWriter, r *http.Request) error {
 	if u.sourceFile == "" {
 		return alertError(w, http.StatusOK,
@@ -254,10 +256,11 @@ func (u *ui) saveSource(w http.ResponseWriter, r *http.Request) error {
 	}
 	text := []byte(r.FormValue("raw"))
 	if len(text) == 0 {
-		var err error
-		if text, err = io.ReadAll(r.Body); err != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
 			return alertError(w, http.StatusOK, "Failed to read the payload")
 		}
+		text = body
 	}
 	stubs, err := decodeSource(text)
 	if err != nil {
@@ -271,7 +274,9 @@ func (u *ui) saveSource(w http.ResponseWriter, r *http.Request) error {
 
 // reloadSource replaces the stubs of the current session with the source
 // file, dropping runtime edits in favour of the git version. A file that does
-// not parse leaves the session as it is.
+// not parse leaves the session as it is and is answered with 409. Without a
+// file to read the answer is 200 with the reason: a suite may call the route on
+// a stand that has no source file.
 func (u *ui) reloadSource(w http.ResponseWriter, _ *http.Request) error {
 	if u.sourceFile == "" {
 		return alertError(w, http.StatusOK, "File-first is not configured")

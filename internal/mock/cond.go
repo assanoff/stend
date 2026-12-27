@@ -211,25 +211,25 @@ func (c Cond) MarshalYAML() (any, error) {
 type OneOrMany[T any] []T
 
 // UnmarshalJSONFrom accepts an array or a single element (null included).
-func (l *OneOrMany[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+func (o *OneOrMany[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if dec.PeekKind() == '[' {
 		var items []T
 		if err := json.UnmarshalDecode(dec, &items); err != nil {
 			return err
 		}
-		*l = items
+		*o = items
 		return nil
 	}
 	var one T
 	if err := json.UnmarshalDecode(dec, &one); err != nil {
 		return err
 	}
-	*l = OneOrMany[T]{one}
+	*o = OneOrMany[T]{one}
 	return nil
 }
 
 // UnmarshalYAML accepts a sequence or a single element.
-func (l *OneOrMany[T]) UnmarshalYAML(n *yaml.Node) error {
+func (o *OneOrMany[T]) UnmarshalYAML(n *yaml.Node) error {
 	target := n
 	if target.Kind == yaml.AliasNode && target.Alias != nil {
 		target = target.Alias
@@ -239,14 +239,14 @@ func (l *OneOrMany[T]) UnmarshalYAML(n *yaml.Node) error {
 		if err := n.Decode(&items); err != nil {
 			return err
 		}
-		*l = items
+		*o = items
 		return nil
 	}
 	var one T
 	if err := n.Decode(&one); err != nil {
 		return err
 	}
-	*l = OneOrMany[T]{one}
+	*o = OneOrMany[T]{one}
 	return nil
 }
 

@@ -2,12 +2,14 @@ package mockserver
 
 import "github.com/assanoff/stend/internal/ui/apidocs"
 
+var _ apidocs.Documented = (*Plugin)(nil)
+
 // APIDoc returns the mockserver docs metadata for the /api/docs page. It covers
 // a curated subset, the JSON namespace /api/mockserver/api/* (for programmatic
 // clients); UI pages and htmx fragments are not documented. The mock engine
 // listens on a separate port (:8080 in the container) and matches incoming
-// requests against mock rules; the X-Session header isolates mock sets and
-// history per session (see the "Sessions" section).
+// requests against the mocks of the current session; a route takes the session
+// of its answer from the query parameter "session", by default the current one.
 func (p *Plugin) APIDoc() apidocs.Group {
 	return apidocs.Group{
 		Module: "mockserver",

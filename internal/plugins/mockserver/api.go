@@ -137,8 +137,7 @@ func (a *admin) updateMock(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *admin) deleteMock(w http.ResponseWriter, r *http.Request) error {
-	err := a.store.Delete(sessionOf(a.store, r), r.PathValue("id"))
-	if err != nil {
+	if err := a.store.Delete(sessionOf(a.store, r), r.PathValue("id")); err != nil {
 		return fail(stubStatus(err), err.Error())
 	}
 	notifyChanged(w, r)

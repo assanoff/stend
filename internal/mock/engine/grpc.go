@@ -15,11 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/genproto/googleapis/rpc/code"
+	codepb "google.golang.org/genproto/googleapis/rpc/code"
 	statuspb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	_ "google.golang.org/grpc/encoding/gzip" // clients may compress
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -30,6 +29,10 @@ import (
 	"github.com/assanoff/stend/internal/grpctypes"
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/mock/codec"
+
+	// The mock port has to read calls that a client compressed with gzip: grpc
+	// refuses them unless the program registers the compressor by this import.
+	_ "google.golang.org/grpc/encoding/gzip"
 )
 
 // StatusCallFailed is the engine status of a gRPC call without an answer: its
@@ -55,8 +58,8 @@ func New(store *mock.Store, find grpctypes.Finder) http.Handler {
 	calls := grpc.NewServer(grpc.UnknownServiceHandler(c.serve))
 	return guard(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
-			if r.ProtoMajor == 2 && strings.HasPrefix(
-				r.Header.Get("Content-Type"), "application/grpc") {
+			contentType := r.Header.Get("Content-Type")
+			if r.ProtoMajor == 2 && strings.HasPrefix(contentType, "application/grpc") {
 				calls.ServeHTTP(w, r)
 				return
 			}
@@ -132,22 +135,24 @@ func (c *caller) serve(_ any, stream grpc.ServerStream) (err error) {
 	if err := c.engine.store.Append(session, record); err != nil {
 		slog.Error("History record lost", "session", session, "error", err)
 	}
-	slog.Info("Handled call", "method", path, "code",
-		out.status.Code().String(), "latency", time.Since(start).String())
+	slog.Info("Handled call",
+		"method", path,
+		"code", out.status.Code().String(),
+		"latency", time.Since(start).String(),
+	)
 	return out.status.Err()
 }
 
-// receive reads the request message of the method in path, as JSON.
-func (c *caller) receive(path string, stream grpc.ServerStream) (call, []byte,
-	error) {
+// receive reads the request message of the method in path, as JSON. With an
+// error the message is empty: the history shows the call without it.
+func (c *caller) receive(path string, stream grpc.ServerStream) (call, []byte, error) {
 	service, name, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	method, files, err := grpctypes.FindMethod(c.find, service, name)
 	if err != nil {
 		return call{}, nil, err
 	}
 	if method.IsStreamingClient() || method.IsStreamingServer() {
-		return call{}, nil,
-			errors.New("a streaming method: mocks answer unary calls")
+		return call{}, nil, errors.New("a streaming method: mocks answer unary calls")
 	}
 	in := dynamicpb.NewMessage(method.Input())
 	if err := stream.RecvMsg(in); err != nil {
@@ -164,9 +169,13 @@ func (c *caller) receive(path string, stream grpc.ServerStream) (call, []byte,
 func incoming(ctx context.Context, path string, body []byte) *mock.Incoming {
 	const host = ":authority"
 	md, _ := metadata.FromIncomingContext(ctx) // a copy
-	r := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: path},
-		Host: strings.Join(md[host], ""), Header: http.Header{},
-		Body: io.NopCloser(bytes.NewReader(body))}
+	r := &http.Request{
+		Method: http.MethodPost,
+		URL:    &url.URL{Path: path},
+		Host:   strings.Join(md[host], ""),
+		Header: http.Header{},
+		Body:   io.NopCloser(bytes.NewReader(body)),
+	}
 	if p, ok := peer.FromContext(ctx); ok {
 		r.RemoteAddr = p.Addr.String()
 	}
@@ -182,14 +191,13 @@ func incoming(ctx context.Context, path string, body []byte) *mock.Incoming {
 	return mock.Capture(r)
 }
 
-// answer returns the answer to the call in by the stub that matches req.
-func (c *caller) answer(in call, req *mock.Incoming) (session string,
-	hit mock.Hit, out outcome, err error) {
+// answer returns the answer to the call in by the stub that matches req. The
+// session and the hit are valid with an error too, for the caller to release.
+func (c *caller) answer(in call, req *mock.Incoming) (session string, hit mock.Hit, out outcome, err error) {
 	claim := c.engine.store.Claim(req)
 	if st := claim.Stub; st != nil && st.Kind() == "proxy" {
 		hit = mock.Hit{MockID: st.Meta.ID, MockType: st.Kind()}
-		return claim.SessionID, hit, outcome{},
-			errors.New("a proxy mock: calls are not passed on")
+		return claim.SessionID, hit, outcome{}, errors.New("a proxy mock: calls are not passed on")
 	}
 	reply, hit, failed := c.engine.reply(req, claim)
 	if failed != nil {
@@ -212,15 +220,15 @@ func refuseCall(f *failure) outcome {
 	}
 	return outcome{
 		status: status.New(reason, "stend: "+f.Request.Path+": "+f.Message),
-		shown:  mock.Outgoing{Status: f.status, Body: mock.ParseBody(body)}}
+		shown:  mock.Outgoing{Status: f.status, Body: mock.ParseBody(body)},
+	}
 }
 
 // outcome returns the answer that reply describes. Its body is the message, or
 // the list of the details when its headers hold the status of an error.
 func (c call) outcome(reply mock.Reply) (outcome, error) {
 	if s := reply.Status; s != 0 && s != http.StatusOK {
-		return outcome{}, fmt.Errorf("the mock has the HTTP status %d: a call "+
-			"ends with the header grpc-status", s)
+		return outcome{}, fmt.Errorf("the mock has the HTTP status %d: a call ends with the header grpc-status", s)
 	}
 	header := http.Header{}
 	for name, list := range reply.Headers {
@@ -228,16 +236,18 @@ func (c call) outcome(reply mock.Reply) (outcome, error) {
 			header.Add(name, item)
 		}
 	}
-	out := outcome{delay: reply.Delay.Pick(), shown: mock.Outgoing{
-		Status: http.StatusOK, Headers: header,
-		Body: mock.ParseBody([]byte(reply.Body))}}
-	var err error
-	if out.metadata, err = responseMetadata(header); err != nil {
+	md, err := responseMetadata(header)
+	if err != nil {
 		return outcome{}, err
 	}
 	reason, err := statusCode(cmp.Or(header.Get(statusHeader), "OK"))
 	if err != nil {
 		return outcome{}, err
+	}
+	out := outcome{
+		metadata: md,
+		delay:    reply.Delay.Pick(),
+		shown:    mock.Outgoing{Status: http.StatusOK, Headers: header, Body: mock.ParseBody([]byte(reply.Body))},
 	}
 	if reason == int32(codes.OK) {
 		out.message = dynamicpb.NewMessage(c.method.Output())
@@ -252,8 +262,7 @@ func (c call) outcome(reply mock.Reply) (outcome, error) {
 	if strings.TrimSpace(reply.Body) != "" {
 		err := c.types.Unmarshal([]byte(`{"details":`+reply.Body+`}`), st)
 		if err != nil {
-			return outcome{}, fmt.Errorf("the body of the mock is not a list "+
-				"of the details of an error: %w", err)
+			return outcome{}, fmt.Errorf("the body of the mock is not a list of the details of an error: %w", err)
 		}
 	}
 	st.Code = reason
@@ -268,12 +277,10 @@ func responseMetadata(header http.Header) (metadata.MD, error) {
 	md := metadata.MD{}
 	for name, values := range header {
 		switch {
-		case name == "Content-Type", name == statusHeader,
-			name == messageHeader:
+		case name == "Content-Type", name == statusHeader, name == messageHeader:
 			continue
 		case strings.HasPrefix(name, "Grpc-"):
-			return nil, fmt.Errorf("header %s: want grpc-status or "+
-				"grpc-message", name)
+			return nil, fmt.Errorf("header %s: want grpc-status or grpc-message", name)
 		}
 		for _, v := range values {
 			if strings.HasSuffix(name, "-Bin") {
@@ -291,11 +298,10 @@ func responseMetadata(header http.Header) (metadata.MD, error) {
 
 // statusCode returns the code of name, which may also be its number.
 func statusCode(name string) (int32, error) {
-	for n, s := range code.Code_name {
+	for n, s := range codepb.Code_name {
 		if name == s || name == strconv.Itoa(int(n)) {
 			return n, nil
 		}
 	}
-	return 0, fmt.Errorf("grpc-status %s: want a name such as NOT_FOUND, or "+
-		"its number", name)
+	return 0, fmt.Errorf("grpc-status %s: want a name such as NOT_FOUND, or its number", name)
 }

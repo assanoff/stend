@@ -45,20 +45,24 @@ func Flow(s *Session, opts FlowOptions) []FlowStep {
 		call := r.Request.Method + " " + r.Request.Path + queryText(r.Request.QueryParams)
 		status := strconv.Itoa(r.Response.Status)
 		steps = append(steps,
-			FlowStep{"request", call, caller, flowServer, r.Request.Date},
-			FlowStep{"response", status, flowServer, caller, r.Response.Date})
+			FlowStep{Type: "request", Message: call, From: caller, To: flowServer, Date: r.Request.Date},
+			FlowStep{Type: "response", Message: status, From: flowServer, To: caller, Date: r.Response.Date},
+		)
+		// What happens in between is a nanosecond off, to sort between the two.
+		relayed, returned := r.Request.Date.Add(time.Nanosecond), r.Response.Date.Add(-time.Nanosecond)
 		if r.Hit.MockID == "" {
 			continue
 		}
 		st := byID[r.Hit.MockID]
 		if st == nil || st.Forward == nil {
-			steps = append(steps, FlowStep{"processing", "use response mock",
-				flowServer, flowServer, r.Response.Date.Add(-time.Nanosecond)})
+			steps = append(steps,
+				FlowStep{Type: "processing", Message: "use response mock", From: flowServer, To: flowServer, Date: returned},
+			)
 			continue
 		}
 		if target == flowServer {
 			host := st.Forward.Host
-			if u, err := url.Parse(host); err == nil {
+			if u, err := url.Parse(host); err == nil { // else it is shown as written
 				host = u.Host
 			}
 			if upstreams[host] == "" {
@@ -67,9 +71,9 @@ func Flow(s *Session, opts FlowOptions) []FlowStep {
 			target = upstreams[host]
 		}
 		steps = append(steps,
-			FlowStep{"request", call, flowServer, target, r.Request.Date.Add(time.Nanosecond)},
-			FlowStep{"response", status, target, flowServer,
-				r.Response.Date.Add(-time.Nanosecond)})
+			FlowStep{Type: "request", Message: call, From: flowServer, To: target, Date: relayed},
+			FlowStep{Type: "response", Message: status, From: target, To: flowServer, Date: returned},
+		)
 	}
 	slices.SortStableFunc(steps, func(a, b FlowStep) int {
 		return a.Date.Compare(b.Date)

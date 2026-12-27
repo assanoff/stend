@@ -45,11 +45,11 @@ func renderYAML(src string, req *mock.Incoming) (*mock.Reply, error) {
 	if err != nil {
 		return nil, err
 	}
-	var r mock.Reply
-	if err := yaml.Unmarshal(out, &r); err != nil {
+	r := &mock.Reply{}
+	if err := yaml.Unmarshal(out, r); err != nil {
 		slog.Warn("Template output is not a complete YAML reply", "error", err)
 	}
-	return &r, nil
+	return r, nil
 }
 
 // renderJSON reads the rendered template as a JSON object. A body that is
@@ -123,21 +123,25 @@ func readDelay(v any, d *mock.Delay) {
 			*d = mock.Delay{Min: time.Duration(n), Max: time.Duration(n)}
 		}
 	case map[string]any:
-		var bounds [2]int64
+		var next mock.Delay
 		for _, name := range slices.Sorted(maps.Keys(v)) {
-			i := slices.IndexFunc([]string{"min", "max"}, func(s string) bool {
-				return strings.EqualFold(s, name)
-			})
-			if i < 0 || v[name] == nil {
+			var bound *time.Duration
+			switch {
+			case strings.EqualFold(name, "min"):
+				bound = &next.Min
+			case strings.EqualFold(name, "max"):
+				bound = &next.Max
+			}
+			if bound == nil || v[name] == nil {
 				continue
 			}
 			n, ok := wholeNumber(v[name])
 			if !ok {
 				return
 			}
-			bounds[i] = n
+			*bound = time.Duration(n)
 		}
-		*d = mock.Delay{Min: time.Duration(bounds[0]), Max: time.Duration(bounds[1])}
+		*d = next
 	}
 }
 

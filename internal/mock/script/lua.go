@@ -3,6 +3,7 @@ package script
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"regexp"
@@ -11,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yuin/gopher-lua"
-	"layeh.com/gopher-luar"
+	lua "github.com/yuin/gopher-lua"
+	luar "layeh.com/gopher-luar"
 
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/mock/codec"
@@ -33,41 +34,39 @@ var luaLibs = []struct {
 
 // renderLua runs a Lua script with the request in the global "request"
 // (the JSON form of the captured request) and maps the returned table to a
-// reply: status, headers, body (a table body is sent as JSON) and delay
-// (only its min and max take effect).
+// reply: status, headers, body (a table body is sent as JSON, or empty when
+// it has none) and delay (only its min and max take effect).
 func renderLua(src string, req *mock.Incoming) (*mock.Reply, error) {
-	L := lua.NewState(lua.Options{SkipOpenLibs: true})
-	defer L.Close()
+	state := lua.NewState(lua.Options{SkipOpenLibs: true})
+	defer state.Close()
 	for _, lib := range luaLibs {
-		L.Push(L.NewFunction(lib.open))
-		L.Push(lua.LString(lib.name))
-		if err := L.PCall(1, 0, nil); err != nil {
+		state.Push(state.NewFunction(lib.open))
+		state.Push(lua.LString(lib.name))
+		if err := state.PCall(1, 0, nil); err != nil {
 			return nil, failed("failed to load Lua libraries", err)
 		}
 	}
 	for _, name := range []string{"coroutine", "debug", "io", "open", "os"} {
-		L.SetGlobal(name, lua.LNil)
+		state.SetGlobal(name, lua.LNil)
 	}
 
 	plain, err := plainRequest(req)
 	if err != nil {
 		return nil, failed("failed to convert request as map[string]any", err)
 	}
-	L.SetGlobal("request", luar.New(L, plain))
-	if err := L.DoString(src); err != nil {
+	state.SetGlobal("request", luar.New(state, plain))
+	if err := state.DoString(src); err != nil {
 		return nil, failed("failed to execute Lua script", err)
 	}
-	result, ok := L.Get(-1).(*lua.LTable)
+	result, ok := state.Get(-1).(*lua.LTable)
 	if !ok {
 		return nil, errors.New("invalid result from Lua script: a table is expected")
 	}
 
 	if body, ok := result.RawGetString("body").(*lua.LTable); ok {
-		text := ""
-		if v, err := luaJSONValue(body, map[*lua.LTable]bool{}); err == nil {
-			if data, err := codec.Marshal(v); err == nil {
-				text = string(data)
-			}
+		text, err := luaBodyJSON(body)
+		if err != nil {
+			slog.Warn("Body table of a Lua script is sent empty", "error", err)
 		}
 		result.RawSetString("body", lua.LString(text))
 	}
@@ -100,6 +99,16 @@ var (
 	errLuaSparse = errors.New("cannot encode sparse array")
 	errLuaKeys   = errors.New("cannot encode mixed or invalid key types")
 )
+
+// luaBodyJSON returns the JSON text of a table.
+func luaBodyJSON(t *lua.LTable) (string, error) {
+	v, err := luaJSONValue(t, map[*lua.LTable]bool{})
+	if err != nil {
+		return "", err
+	}
+	data, err := codec.Marshal(v)
+	return string(data), err
+}
 
 // luaJSONValue converts a Lua value to plain Go values for JSON. A table is
 // an array when its first key is 1 (keys must then run 1, 2, 3, ...), an

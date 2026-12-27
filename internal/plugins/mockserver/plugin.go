@@ -112,8 +112,7 @@ func (p *Plugin) Initialize(config core.PluginConfig) error {
 	p.archive = archive.New(dir)
 	p.store = mock.NewStore(sessions, retention, p.archive)
 	p.admin = &admin{store: p.store}
-	p.ui = &ui{store: p.store, status: p.loadStatus, sourceFile: p.sourceFile,
-		sync: p.syncSourceFile}
+	p.ui = &ui{store: p.store, status: p.loadStatus, sourceFile: p.sourceFile, sync: p.syncSourceFile}
 	p.loaded = p.loadInitialMocks()
 
 	// Descriptor sets of the gRPC upstreams lie beside the mocks file.
@@ -211,64 +210,64 @@ func (p *Plugin) loadInitialMocks() loadStatus {
 //     state) and break the next run;
 //   - GET mocks and GET history are pages in the UI namespace and JSON
 //     only in the JSON namespace.
-func (p *Plugin) Install(register func(pattern string, h http.Handler)) {
+func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	const base = "/api/mockserver"
 	const api = base + "/api"
 	a, u := p.admin, p.ui
 
 	// Pages and htmx fragments.
-	register("GET "+base, serve(u.index))
-	register("GET "+base+"/history", serve(u.historyPage))
-	register("GET "+base+"/mocks", serve(u.mocksPage))
-	register("GET "+base+"/visualize", serve(u.visualizePage))
-	register("GET "+base+"/fragments/history-list", serve(u.historyList))
-	register("GET "+base+"/fragments/history-detail", serve(u.historyDetail))
-	register("GET "+base+"/fragments/mocks-list", serve(u.mocksList))
-	register("GET "+base+"/fragments/mock-editor", serve(u.mockEditor))
-	register("GET "+base+"/fragments/sessions-list", serve(u.sessionsList))
-	register("GET "+base+"/fragments/session-summary", serve(u.sessionSummary))
-	register("GET "+base+"/fragments/session-verify", serve(u.verifySummary))
-	register("POST "+base+"/fragments/session-verify", serve(u.verifySummary))
-	register("GET "+base+"/fragments/import-modal", serve(u.importModal))
-	register("POST "+base+"/fragments/import", serve(u.importSessions))
-	register("GET "+base+"/fragments/visualization", serve(u.visualization))
-	register("GET "+base+"/fragments/initial-status", serve(u.initialStatus))
-	register("GET "+base+"/fragments/mocks-source", serve(u.mocksSource))
-	register("POST "+base+"/mocks/source", serve(p.loading(u.saveSource)))
-	register("POST "+base+"/mocks/reload", serve(p.loading(u.reloadSource)))
+	handle("GET "+base, serve(u.index))
+	handle("GET "+base+"/history", serve(u.historyPage))
+	handle("GET "+base+"/mocks", serve(u.mocksPage))
+	handle("GET "+base+"/visualize", serve(u.visualizePage))
+	handle("GET "+base+"/fragments/history-list", serve(u.historyList))
+	handle("GET "+base+"/fragments/history-detail", serve(u.historyDetail))
+	handle("GET "+base+"/fragments/mocks-list", serve(u.mocksList))
+	handle("GET "+base+"/fragments/mock-editor", serve(u.mockEditor))
+	handle("GET "+base+"/fragments/sessions-list", serve(u.sessionsList))
+	handle("GET "+base+"/fragments/session-summary", serve(u.sessionSummary))
+	handle("GET "+base+"/fragments/session-verify", serve(u.verifySummary))
+	handle("POST "+base+"/fragments/session-verify", serve(u.verifySummary))
+	handle("GET "+base+"/fragments/import-modal", serve(u.importModal))
+	handle("POST "+base+"/fragments/import", serve(u.importSessions))
+	handle("GET "+base+"/fragments/visualization", serve(u.visualization))
+	handle("GET "+base+"/fragments/initial-status", serve(u.initialStatus))
+	handle("GET "+base+"/fragments/mocks-source", serve(u.mocksSource))
+	handle("POST "+base+"/mocks/source", serve(p.loading(u.saveSource)))
+	handle("POST "+base+"/mocks/reload", serve(p.loading(u.reloadSource)))
 	// The mock editor and the card lock buttons (HTML in, HTML out; the
 	// changes are synced to the source file, see ui_mocks.go).
-	register("POST "+base+"/fragments/mock", serve(p.checked(u.createMock)))
-	register("PUT "+base+"/fragments/mock/{id}", serve(p.checked(u.updateMock)))
-	register("POST "+base+"/fragments/mock/{id}/lock", serve(u.lockMock(true)))
-	register("POST "+base+"/fragments/mock/{id}/unlock", serve(u.lockMock(false)))
+	handle("POST "+base+"/fragments/mock", serve(p.checked(u.createMock)))
+	handle("PUT "+base+"/fragments/mock/{id}", serve(p.checked(u.updateMock)))
+	handle("POST "+base+"/fragments/mock/{id}/lock", serve(u.lockMock(true)))
+	handle("POST "+base+"/fragments/mock/{id}/unlock", serve(u.lockMock(false)))
 
 	// Stub changes: synced to the source file in the UI namespace only.
-	register("POST "+base+"/mocks", serve(p.checked(p.synced(dropIDs(a.addMocks)))))
-	register("POST "+base+"/mocks/lock", serve(p.synced(a.setLocked(true))))
-	register("POST "+base+"/mocks/unlock", serve(p.synced(a.setLocked(false))))
-	register("PUT "+base+"/mocks/{id}", serve(p.checked(p.synced(a.updateMock))))
-	register("DELETE "+base+"/mocks/{id}", serve(p.checked(p.synced(a.deleteMock))))
-	register("GET "+api+"/mocks", serve(a.listMocks))
-	register("POST "+api+"/mocks", serve(p.ephemeralAdd(a.addMocks)))
-	register("POST "+api+"/mocks/lock", serve(a.setLocked(true)))
-	register("POST "+api+"/mocks/unlock", serve(a.setLocked(false)))
-	register("PUT "+api+"/mocks/{id}", serve(a.updateMock))
-	register("DELETE "+api+"/mocks/{id}", serve(a.deleteMock))
-	register("GET "+api+"/history", serve(a.history))
+	handle("POST "+base+"/mocks", serve(p.checked(p.synced(dropIDs(a.addMocks)))))
+	handle("POST "+base+"/mocks/lock", serve(p.synced(a.setLocked(true))))
+	handle("POST "+base+"/mocks/unlock", serve(p.synced(a.setLocked(false))))
+	handle("PUT "+base+"/mocks/{id}", serve(p.checked(p.synced(a.updateMock))))
+	handle("DELETE "+base+"/mocks/{id}", serve(p.checked(p.synced(a.deleteMock))))
+	handle("GET "+api+"/mocks", serve(a.listMocks))
+	handle("POST "+api+"/mocks", serve(p.ephemeralAdd(a.addMocks)))
+	handle("POST "+api+"/mocks/lock", serve(a.setLocked(true)))
+	handle("POST "+api+"/mocks/unlock", serve(a.setLocked(false)))
+	handle("PUT "+api+"/mocks/{id}", serve(a.updateMock))
+	handle("DELETE "+api+"/mocks/{id}", serve(a.deleteMock))
+	handle("GET "+api+"/history", serve(a.history))
 
 	// Routes shared by both namespaces.
 	for _, ns := range []string{base, api} {
-		register("GET "+ns+"/history/summary", serve(a.historyFlow))
-		register("GET "+ns+"/history/export", serve(a.exportHistory))
-		register("GET "+ns+"/sessions", serve(a.sessions))
-		register("POST "+ns+"/sessions", serve(a.newSession))
-		register("PUT "+ns+"/sessions", serve(a.renameSession))
-		register("POST "+ns+"/sessions/verify", serve(a.verify))
-		register("GET "+ns+"/sessions/summary", serve(a.summaries))
-		register("POST "+ns+"/sessions/import", serve(a.importSessions))
-		register("GET "+ns+"/sessions/export", serve(a.exportSessions))
-		register("POST "+ns+"/reset", serve(a.reset))
+		handle("GET "+ns+"/history/summary", serve(a.historyFlow))
+		handle("GET "+ns+"/history/export", serve(a.exportHistory))
+		handle("GET "+ns+"/sessions", serve(a.sessions))
+		handle("POST "+ns+"/sessions", serve(a.newSession))
+		handle("PUT "+ns+"/sessions", serve(a.renameSession))
+		handle("POST "+ns+"/sessions/verify", serve(a.verify))
+		handle("GET "+ns+"/sessions/summary", serve(a.summaries))
+		handle("POST "+ns+"/sessions/import", serve(a.importSessions))
+		handle("GET "+ns+"/sessions/export", serve(a.exportSessions))
+		handle("POST "+ns+"/reset", serve(a.reset))
 	}
 }
 
@@ -286,17 +285,18 @@ func dropIDs(fn adding) endpoint {
 func (p *Plugin) ephemeralAdd(fn adding) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		ids, err := fn(w, r)
-		if err == nil {
-			p.ephemeralMu.Lock()
-			if p.ephemeral == nil {
-				p.ephemeral = map[string]bool{}
-			}
-			for _, id := range ids {
-				p.ephemeral[id] = true
-			}
-			p.ephemeralMu.Unlock()
+		if err != nil {
+			return err
 		}
-		return err
+		p.ephemeralMu.Lock()
+		defer p.ephemeralMu.Unlock()
+		if p.ephemeral == nil {
+			p.ephemeral = map[string]bool{}
+		}
+		for _, id := range ids {
+			p.ephemeral[id] = true
+		}
+		return nil
 	}
 }
 
@@ -305,16 +305,16 @@ func (p *Plugin) ephemeralAdd(fn adding) endpoint {
 // replace those of the file.
 func (p *Plugin) synced(fn endpoint) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		err := fn(w, r)
-		if err == nil {
-			if queryBool(r, "reset") {
-				p.fileMu.Lock()
-				p.fileOf = p.store.CurrentID()
-				p.fileMu.Unlock()
-			}
-			p.syncSourceFile()
+		if err := fn(w, r); err != nil {
+			return err
 		}
-		return err
+		if queryBool(r, "reset") {
+			p.fileMu.Lock()
+			p.fileOf = p.store.CurrentID()
+			p.fileMu.Unlock()
+		}
+		p.syncSourceFile()
+		return nil
 	}
 }
 
@@ -328,7 +328,8 @@ func (p *Plugin) checked(fn endpoint) endpoint {
 			return fail(http.StatusBadRequest, "read the payload: "+err.Error())
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		next, _ := readStubs(r) // what is wrong with them is for fn to say
+		// The errors are dropped: fn reads the same body and answers with them.
+		next, _ := readStubs(r)
 		for _, st := range next {
 			_ = st.Prepare()
 		}
@@ -350,7 +351,9 @@ func (p *Plugin) checked(fn endpoint) endpoint {
 }
 
 // writable is notLoaded for a request that adds next, before it is done. A
-// session that it opens gets only the locked mocks of the current one.
+// session that it opens gets only the locked mocks of the current one. When a
+// session that is not fileOf has all the mocks of the file, writable makes it
+// fileOf, with its mocks as inFile.
 func (p *Plugin) writable(r *http.Request, next []*mock.Stub) error {
 	q := r.URL.Query()
 	opens := r.PathValue("id") == "" && q.Get("session")+q.Get("newSession") != ""
@@ -414,9 +417,8 @@ func (p *Plugin) notLoaded(stubs []*mock.Stub, loaded bool) error {
 		err = fmt.Errorf("line %d: a mock that is not in the session",
 			doc.Content[0].Content[i].Line)
 	}
-	return fmt.Errorf("a write to %s would erase what is not loaded from it: "+
-		"%w; load the file, corrected if it has an error: Reload from file in "+
-		"the UI, or stend mocks load --reset with this file",
+	return fmt.Errorf(
+		"a write to %s would erase what is not loaded from it: %w; load the file, corrected if it has an error: Reload from file in the UI, or stend mocks load --reset with this file",
 		filepath.Base(p.sourceFile), err)
 }
 

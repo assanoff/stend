@@ -46,6 +46,8 @@ func (discard) All([]*Session)              {}
 // created on demand when there is none.
 //
 // Stubs of a session are kept newest first, which is the matching order.
+//
+// A Store is safe for concurrent use.
 type Store struct {
 	mu        sync.Mutex
 	sessions  []*Session
@@ -55,14 +57,13 @@ type Store struct {
 
 // NewStore returns a store holding sessions (which may be empty). A
 // positive retention caps the history of a session: each new record then
-// pushes out the oldest one. A nil sink discards changes. Null entries of
-// the restored lists are dropped.
+// pushes out the oldest one. A nil sink discards changes. The store takes
+// ownership of sessions, and drops the null entries of the lists in place.
 func NewStore(sessions []*Session, retention int, sink Sink) *Store {
 	if sink == nil {
 		sink = discard{}
 	}
-	return &Store{sessions: dropNullEntries(sessions),
-		retention: retention, sink: sink}
+	return &Store{sessions: dropNullEntries(sessions), retention: retention, sink: sink}
 }
 
 // dropNullEntries removes the null sessions, records and stubs that a
@@ -143,6 +144,23 @@ func (s *Store) find(id string) (*Session, error) {
 	return nil, ErrNoSession
 }
 
+// findStub returns the session with the given ID and the position in it of
+// the stub with the given ID. The caller holds the lock.
+func (s *Store) findStub(sessionID, id string) (*Session, int, error) {
+	sess, err := s.find(sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	i := slices.IndexFunc(sess.Mocks, func(st *Stub) bool {
+		return st.id() == id
+	})
+	if i < 0 {
+		return nil, 0, ErrNoStub
+	}
+	return sess, i, nil
+}
+
+// summaries returns the identity of every session. The caller holds the lock.
 func (s *Store) summaries() []Summary {
 	out := make([]Summary, 0, len(s.sessions))
 	for _, sess := range s.sessions {
@@ -160,6 +178,7 @@ func (s *Store) clones() []*Session {
 	return out
 }
 
+// saveStubs reports the stubs of sess to the sink. The caller holds the lock.
 func (s *Store) saveStubs(sess *Session) {
 	s.sink.Stubs(sess.ID, copyStubs(sess.Mocks))
 }
@@ -268,17 +287,14 @@ func (s *Store) Stubs(sessionID string) ([]*Stub, error) {
 	return copyStubs(sess.Mocks), nil
 }
 
-// Stub returns a copy of one stub of a session.
+// Stub returns a copy of one stub of a session. The error is ErrNoSession or
+// ErrNoStub when there is no such session or stub.
 func (s *Store) Stub(sessionID, id string) (*Stub, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sess, err := s.find(sessionID)
+	sess, i, err := s.findStub(sessionID, id)
 	if err != nil {
 		return nil, err
-	}
-	i := indexOf(sess.Mocks, id)
-	if i < 0 {
-		return nil, ErrNoStub
 	}
 	return sess.Mocks[i].copyState(), nil
 }
@@ -304,17 +320,14 @@ func (s *Store) SetLocked(ids []string, locked bool) []*Stub {
 
 // Update replaces the definition of a stub. The stub keeps its state, and its
 // quota when next has none; the lock flag is taken from next when it carries a
-// state.
+// state. The error is ErrNoSession or ErrNoStub when there is no such session
+// or stub, otherwise that of Prepare.
 func (s *Store) Update(sessionID, id string, next *Stub) (*Stub, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sess, err := s.find(sessionID)
+	sess, i, err := s.findStub(sessionID, id)
 	if err != nil {
 		return nil, err
-	}
-	i := indexOf(sess.Mocks, id)
-	if i < 0 {
-		return nil, ErrNoStub
 	}
 	cur := sess.Mocks[i]
 	ensureMeta(cur)
@@ -333,24 +346,14 @@ func (s *Store) Update(sessionID, id string, next *Stub) (*Stub, error) {
 	return next.copyState(), nil
 }
 
-// indexOf returns the position of the stub with the given ID, or -1.
-func indexOf(stubs []*Stub, id string) int {
-	return slices.IndexFunc(stubs, func(st *Stub) bool {
-		return st.id() == id
-	})
-}
-
-// Delete removes a stub from a session.
+// Delete removes a stub from a session. The error is ErrNoSession or ErrNoStub
+// when there is no such session or stub.
 func (s *Store) Delete(sessionID, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sess, err := s.find(sessionID)
+	sess, i, err := s.findStub(sessionID, id)
 	if err != nil {
 		return err
-	}
-	i := indexOf(sess.Mocks, id)
-	if i < 0 {
-		return ErrNoStub
 	}
 	sess.Mocks = slices.Delete(sess.Mocks, i, i+1)
 	s.saveStubs(sess)
@@ -365,12 +368,12 @@ func (s *Store) Verify(sessionID string) (Report, error) {
 	if len(s.sessions) == 0 {
 		return Report{}, ErrNoSession
 	}
-	sess := s.sessions[len(s.sessions)-1]
-	if strings.TrimSpace(sessionID) != "" {
-		var err error
-		if sess, err = s.find(sessionID); err != nil {
-			return Report{}, err
-		}
+	if strings.TrimSpace(sessionID) == "" {
+		return verify(s.current()), nil
+	}
+	sess, err := s.find(sessionID)
+	if err != nil {
+		return Report{}, err
 	}
 	return verify(sess), nil
 }
@@ -422,7 +425,8 @@ func (s *Store) Rename(id, name string) (*Session, error) {
 	return sess.clone(), nil
 }
 
-// Import replaces all sessions. Null entries are dropped.
+// Import replaces all sessions. The store takes ownership of sessions, and drops
+// the null entries of the lists in place.
 func (s *Store) Import(sessions []*Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -512,7 +516,7 @@ func (s *Store) Release(sessionID, stubID string) {
 	defer s.mu.Unlock()
 	sess, err := s.find(sessionID)
 	if err != nil {
-		return
+		return // the session was dropped meanwhile, and its hits with it
 	}
 	for _, st := range sess.Mocks {
 		if st.Meta != nil && st.Meta.ID == stubID && st.Meta.Hits > 0 {

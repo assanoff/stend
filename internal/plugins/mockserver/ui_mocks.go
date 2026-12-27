@@ -72,8 +72,9 @@ func (u *ui) updateMock(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return alertError(w, stubStatus(err), err.Error())
 	}
-	if body := old.Expect.Body; st.Expect.Body == nil && body != nil &&
-		(body.Whole == nil || *body.Whole == mock.Equal("")) {
+	body := old.Expect.Body
+	hidden := body != nil && (body.Whole == nil || *body.Whole == mock.Equal(""))
+	if st.Expect.Body == nil && hidden {
 		st.Expect.Body = body
 	}
 	if _, err := u.store.Update(session, id, st); err != nil {
