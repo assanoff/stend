@@ -47,7 +47,7 @@ func (s *Server) runFiles(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
 	http.StripPrefix("/runs/"+id,
@@ -63,7 +63,7 @@ func (s *Server) keptFiles(id string) history.RunFiles {
 	if err != nil {
 		return history.RunFiles{}
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	has := func(name string) bool {
 		fi, err := root.Stat(name)
 		return err == nil && fi.Mode().IsRegular()

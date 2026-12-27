@@ -2,6 +2,7 @@ package hurl
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 )
 
@@ -52,10 +53,8 @@ func ExpandMatrix(matrix []MatrixVar) (variants []Variant, dropped int) {
 				if base.Label != "" {
 					label = base.Label + ", " + kv
 				}
-				vs := make([]string, len(base.Vars), len(base.Vars)+1)
-				copy(vs, base.Vars)
-				vs = append(vs, kv)
-				next = append(next, Variant{Label: label, Vars: vs})
+				next = append(next, Variant{Label: label,
+					Vars: append(slices.Clone(base.Vars), kv)})
 			}
 		}
 		acc = next
@@ -72,12 +71,8 @@ func ExpandMatrix(matrix []MatrixVar) (variants []Variant, dropped int) {
 // variables (it can't restart the container), so it doesn't expand app-env keys
 // and shows a warning instead; such variants run only from the CLI.
 func FilterMatrix(matrix []MatrixVar, exclude []string) (hurlVars, appEnv []MatrixVar) {
-	ex := make(map[string]bool, len(exclude))
-	for _, k := range exclude {
-		ex[k] = true
-	}
 	for _, mv := range matrix {
-		if ex[mv.Name] {
+		if slices.Contains(exclude, mv.Name) {
 			appEnv = append(appEnv, mv)
 		} else {
 			hurlVars = append(hurlVars, mv)

@@ -37,12 +37,12 @@ func TestReportLast(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, ok := rep.Last("/p/tests/01.s/a.hurl")
+	got, ok := rep.last("/p/tests/01.s/a.hurl")
 
 	if !ok || !got.Success || got.TimeMS != 7 {
 		t.Errorf("Last(a.hurl) = %+v, %v: want the second run (passed, 7ms)", got, ok)
 	}
-	if _, ok := rep.Last("/p/tests/01.s/c.hurl"); ok {
+	if _, ok := rep.last("/p/tests/01.s/c.hurl"); ok {
 		t.Error("Last(c.hurl): a file the report does not have is found")
 	}
 }

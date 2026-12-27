@@ -130,16 +130,6 @@ type batch struct {
 	envs []history.Env
 }
 
-// hasRun tells whether b holds the run id.
-func (b batch) hasRun(id string) bool {
-	for _, r := range b.runs {
-		if r.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // hub polls the history while a stream listens and hands every batch to
 // every stream. A stream that falls behind is cut off, so a slow page
 // holds up neither the poller nor the other pages. The poller starts with
@@ -147,6 +137,7 @@ func (b batch) hasRun(id string) bool {
 // before the graceful stop of its HTTP server, which would otherwise wait
 // on every open page.
 type hub struct {
+	ctx   context.Context // of the pollers, which outlive a stream; never ends
 	store *history.Store
 	log   *slog.Logger
 	// interrupt marks the runs whose process went away interrupted.
@@ -166,13 +157,22 @@ type hub struct {
 }
 
 // newHub returns a hub of the history store that logs to log, and marks
-// the runs whose process went away interrupted with interrupt.
-func newHub(store *history.Store, log *slog.Logger,
+// the runs whose process went away interrupted with interrupt. It works on
+// after ctx ends, until close.
+func newHub(ctx context.Context, store *history.Store, log *slog.Logger,
 	interrupt func(context.Context) error) *hub {
-	return &hub{store: store, log: log, interrupt: interrupt,
-		read: store.Changed, every: pollEvery, sweepEvery: sweepEvery,
-		ping: streamPing, buffer: streamBuffer,
-		subs: map[chan batch]struct{}{}}
+	return &hub{
+		ctx:        context.WithoutCancel(ctx),
+		store:      store,
+		log:        log,
+		interrupt:  interrupt,
+		read:       store.Changed,
+		every:      pollEvery,
+		sweepEvery: sweepEvery,
+		ping:       streamPing,
+		buffer:     streamBuffer,
+		subs:       map[chan batch]struct{}{},
+	}
 }
 
 // subscribe adds a stream: it returns the batches for it and the cancel of
@@ -191,10 +191,9 @@ func (h *hub) subscribe(ctx context.Context) (<-chan batch, func(), error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		pctx, cancel := context.WithCancel(context.Background())
+		pctx, cancel := context.WithCancel(h.ctx)
 		h.stop = cancel
-		h.polls.Add(1)
-		go h.poll(pctx, cur)
+		h.polls.Go(func() { h.poll(pctx, cur) })
 	}
 	ch := make(chan batch, h.buffer)
 	h.subs[ch] = struct{}{}
@@ -240,7 +239,6 @@ func (h *hub) close() {
 // process went away interrupted. An error is logged once until the next
 // read that goes well, and the poll goes on.
 func (h *hub) poll(ctx context.Context, cur history.Cursor) {
-	defer h.polls.Done()
 	tick := time.NewTicker(h.every)
 	defer tick.Stop()
 	var (
@@ -336,8 +334,8 @@ func (p *repeats) fresh(ch history.Changes) batch {
 }
 
 // message is one message of a stream: the markup of a part of the run
-// page (sse.Part), or, without a part, out-of-band swaps of their own
-// (sse.Message).
+// page, the inner HTML of the element marked data-sse-<part> (sse.Part), or,
+// without a part, out-of-band swaps of their own (sse.Message).
 type message struct {
 	part   string
 	markup string
@@ -399,7 +397,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			writeMessages(w, rc, msgs)
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
+			_, _ = fmt.Fprint(w, ": ping\n\n")
 			_ = rc.Flush()
 		case <-ctx.Done():
 			return
@@ -461,7 +459,8 @@ func (st *runStream) start(ctx context.Context) ([]message, error) {
 // update returns the parts of the run that changed when b writes it.
 func (st *runStream) update(ctx context.Context,
 	b batch) ([]message, error) {
-	if !b.hasRun(st.id) {
+	written := func(r history.Run) bool { return r.ID == st.id }
+	if !slices.ContainsFunc(b.runs, written) {
 		return nil, nil
 	}
 	run, err := st.s.store.Run(ctx, st.id)
@@ -476,12 +475,12 @@ func (st *runStream) update(ctx context.Context,
 func (st *runStream) parts(run history.Run) []message {
 	st.run = run
 	var msgs []message
-	for _, p := range runParts(run, st.s.keptFiles(run.ID)) {
-		if old, ok := st.shown[p.name]; ok && old == p.markup {
+	for _, m := range runParts(run, st.s.keptFiles(run.ID)) {
+		if old, ok := st.shown[m.part]; ok && old == m.markup {
 			continue
 		}
-		st.shown[p.name] = p.markup
-		msgs = append(msgs, message{part: p.name, markup: p.markup})
+		st.shown[m.part] = m.markup
+		msgs = append(msgs, m)
 	}
 	return msgs
 }
@@ -525,17 +524,27 @@ func (st *runsStream) update(ctx context.Context,
 			return st.start(ctx)
 		}
 	}
+	return changedRows(st.rows, st.ids, func(id string) string {
+		return runRow(st.runs[id], true)
+	}), nil
+}
+
+// changedRows returns a message of the rows of ids, as row renders them, that
+// differ from those the page shows, and keeps them in shown; no message when
+// none does.
+func changedRows(shown map[string]string, ids []string,
+	row func(id string) string) []message {
 	var out strings.Builder
-	for _, id := range st.ids {
-		if row := runRow(st.runs[id], true); row != st.rows[id] {
-			st.rows[id] = row
-			out.WriteString(row)
+	for _, id := range ids {
+		if markup := row(id); markup != shown[id] {
+			shown[id] = markup
+			out.WriteString(markup)
 		}
 	}
 	if out.Len() == 0 {
-		return nil, nil
+		return nil
 	}
-	return []message{{markup: out.String()}}, nil
+	return []message{{markup: out.String()}}
 }
 
 // matches tells whether the run r is one of the filter of the list.
@@ -571,29 +580,52 @@ func (st *envsStream) start(ctx context.Context) ([]message, error) {
 	return []message{{markup: envsBody(views, true)}}, nil
 }
 
-// update returns the rows that differ from those the page shows. The
-// states of the stands are looked up again, which is what costs: of the
-// environments that b writes and of those whose latest run b changes into
-// another run or another status, and, every stateEvery, of all, since
-// stend up and stend down in a terminal change them without a write. An
-// environment new to the list gives the whole list again.
+// update returns the rows that differ from those the page shows, once the
+// environments that b or the time may have changed (changed) are looked up
+// again. An environment new to the list gives the whole list again.
 func (st *envsStream) update(ctx context.Context,
 	b batch) ([]message, error) {
-	lookup := map[string]bool{}
 	for _, e := range b.envs {
-		v, ok := st.views[e.ID]
-		if !ok {
+		if _, ok := st.views[e.ID]; !ok {
 			return st.start(ctx)
 		}
-		if !reflect.DeepEqual(v.env, e) {
-			v.env = e
-			st.views[e.ID] = v
-			lookup[e.ID] = true
+	}
+	lookup, err := st.changed(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	views, err := st.s.envViews(ctx, lookup)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range views {
+		st.views[v.env.ID] = v
+	}
+	if len(views) == len(st.views) {
+		st.looked = time.Now()
+	}
+	ids := slices.Sorted(maps.Keys(st.views))
+	return changedRows(st.rows, ids, func(id string) string {
+		return envRow(st.views[id], true)
+	}), nil
+}
+
+// changed returns the environments whose stands are looked up again, by id,
+// which is what costs: those that b writes and those whose latest run b
+// changes into another run or another status, and, every stateEvery, all,
+// since stend up and stend down in a terminal change them without a write.
+// The latest run of the others is kept as b writes it.
+func (st *envsStream) changed(ctx context.Context,
+	b batch) ([]history.Env, error) {
+	envs := map[string]history.Env{}
+	for _, e := range b.envs {
+		if st.views[e.ID].env != e {
+			envs[e.ID] = e
 		}
 	}
 	for _, r := range b.runs {
 		v, ok := st.views[r.Stand]
-		if !ok || lookup[r.Stand] {
+		if _, found := envs[r.Stand]; !ok || found {
 			continue
 		}
 		last, err := st.s.lastRun(ctx, r.Stand)
@@ -601,44 +633,24 @@ func (st *envsStream) update(ctx context.Context,
 			return nil, err
 		}
 		if last.ID != v.last.ID || last.Status != v.last.Status {
-			lookup[r.Stand] = true
+			envs[r.Stand] = v.env
 			continue
 		}
 		v.last = last
 		st.views[r.Stand] = v
 	}
 	if time.Since(st.looked) >= st.s.stateEvery {
-		for id := range st.views {
-			lookup[id] = true
+		for id, v := range st.views {
+			if _, ok := envs[id]; !ok {
+				envs[id] = v.env
+			}
 		}
 	}
-	if len(lookup) > 0 {
-		var envs []history.Env
-		for _, id := range slices.Sorted(maps.Keys(lookup)) {
-			envs = append(envs, st.views[id].env)
-		}
-		views, err := st.s.envViews(ctx, envs)
-		if err != nil {
-			return nil, err
-		}
-		for _, v := range views {
-			st.views[v.env.ID] = v
-		}
-		if len(lookup) == len(st.views) {
-			st.looked = time.Now()
-		}
+	var sorted []history.Env
+	for _, id := range slices.Sorted(maps.Keys(envs)) {
+		sorted = append(sorted, envs[id])
 	}
-	var out strings.Builder
-	for _, id := range slices.Sorted(maps.Keys(st.views)) {
-		if row := envRow(st.views[id], true); row != st.rows[id] {
-			st.rows[id] = row
-			out.WriteString(row)
-		}
-	}
-	if out.Len() == 0 {
-		return nil, nil
-	}
-	return []message{{markup: out.String()}}, nil
+	return sorted, nil
 }
 
 // envView is an environment as its row shows it: its row in the history,

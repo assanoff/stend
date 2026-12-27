@@ -1,8 +1,8 @@
 package hurl
 
 import (
-	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -32,12 +32,11 @@ type ParsedFile struct {
 }
 
 var (
-	// a request boundary is a method + a URL starting with http(s)://, {{ or /.
-	// Requiring the URL prefix makes parsing robust against junk lines and broken
-	// JSON bodies (method-like lines inside a body start with a quote or bracket,
-	// not a URL).
-	methodRE     = regexp.MustCompile(`^\s*(GET|QUERY|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(https?://|\{\{|/)`)
-	methodURLRE  = regexp.MustCompile(`^\s*(GET|QUERY|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)`)
+	// a request boundary is a method + a URL starting with http(s)://, {{ or /,
+	// the two groups. Requiring the URL prefix makes parsing robust against junk
+	// lines and broken JSON bodies (method-like lines inside a body start with a
+	// quote or bracket, not a URL).
+	methodRE     = regexp.MustCompile(`^\s*(GET|QUERY|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?://|\{\{|/)\S*)`)
 	httpStatusRE = regexp.MustCompile(`^\s*HTTP\s+(\d{3})\b`)
 )
 
@@ -102,12 +101,11 @@ func ParseSteps(content string) ParsedFile {
 			end = commentStarts[i+1] - 1
 		}
 		block := lines[m : end+1]
-		method, url := methodURL(lines[m])
+		request := methodRE.FindStringSubmatch(lines[m])
+		method, url := request[1], request[2]
 		title, desc := titleDesc(lines[start:m])
 		if title == "" {
-			if title = strings.TrimSpace(method + " " + url); title == "" {
-				title = fmt.Sprintf("Request %d", i)
-			}
+			title = method + " " + url
 		}
 		pf.Steps = append(pf.Steps, Step{
 			Index:       i,
@@ -140,33 +138,14 @@ func extractHeader(lines []string) string {
 		}
 		out = append(out, body)
 	}
-	// trim leading/trailing empty lines
-	for len(out) > 0 && out[0] == "" {
-		out = out[1:]
-	}
-	for len(out) > 0 && out[len(out)-1] == "" {
-		out = out[:len(out)-1]
-	}
-	return strings.Join(out, "\n")
-}
-
-// methodURL extracts the method and URL from a request line.
-func methodURL(line string) (string, string) {
-	m := methodURLRE.FindStringSubmatch(line)
-	if m == nil {
-		return "", ""
-	}
-	return m[1], m[2]
+	return strings.Trim(strings.Join(out, "\n"), "\n") // no empty lines around
 }
 
 // findStatus returns the step's expected HTTP status (the `HTTP <code>` line), or 0.
 func findStatus(block []string) int {
 	for _, l := range block {
 		if m := httpStatusRE.FindStringSubmatch(l); m != nil {
-			n := 0
-			for _, c := range m[1] {
-				n = n*10 + int(c-'0')
-			}
+			n, _ := strconv.Atoi(m[1]) // three digits
 			return n
 		}
 	}
@@ -202,49 +181,24 @@ func countAsserts(block []string) int {
 // decorative lines are dropped and an empty comment (#) is a separator; the
 // title runs up to the first separator, the description is the rest.
 func titleDesc(commentLines []string) (title, desc string) {
-	type item struct {
-		text  string
-		blank bool
-	}
-	var items []item
-	for _, l := range commentLines {
-		body, ok := commentBody(l)
-		if !ok {
-			continue
-		}
-		if body == "" {
-			items = append(items, item{blank: true})
-			continue
-		}
-		if isDecorative(body) {
-			continue
-		}
-		items = append(items, item{text: body})
-	}
-	// trim leading/trailing separators
-	for len(items) > 0 && items[0].blank {
-		items = items[1:]
-	}
-	for len(items) > 0 && items[len(items)-1].blank {
-		items = items[:len(items)-1]
-	}
 	var titleParts, descParts []string
 	inDesc := false
-	for _, it := range items {
-		if it.blank {
-			inDesc = true
-			descParts = append(descParts, "")
+	for _, l := range commentLines {
+		body, ok := commentBody(l)
+		if !ok || isDecorative(body) {
 			continue
 		}
-		if inDesc {
-			descParts = append(descParts, it.text)
-		} else {
-			titleParts = append(titleParts, it.text)
+		switch {
+		case inDesc:
+			descParts = append(descParts, body)
+		case body != "":
+			titleParts = append(titleParts, body)
+		case len(titleParts) > 0: // the separator, not one above the title
+			inDesc = true
 		}
 	}
-	title = strings.Join(titleParts, " ")
-	desc = strings.TrimSpace(strings.Join(descParts, "\n"))
-	return title, desc
+	return strings.Join(titleParts, " "),
+		strings.TrimSpace(strings.Join(descParts, "\n"))
 }
 
 // commentBody returns the content of a # line (without leading spaces, the `#`

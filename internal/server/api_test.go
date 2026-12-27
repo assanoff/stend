@@ -77,7 +77,7 @@ func writeFile(t *testing.T, path, body string) {
 func call(s *Server, method, path, body string) answer {
 	req := httptest.NewRequest(method, "http://localhost:7070"+path,
 		strings.NewReader(body))
-	return serve(s.Handler(), req)
+	return serve(s.handler, req)
 }
 
 // decodeAs returns the JSON body of a, which must be an answer of status.
@@ -117,7 +117,7 @@ func rewriteRun(t *testing.T, s *Server, id, set string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	n, err := dbx.NamedExecRowsAffected(t.Context(), db,
 		"UPDATE runs SET "+set+" WHERE id = :id", map[string]any{"id": id})
 	if err != nil || n != 1 {
@@ -353,7 +353,7 @@ func TestAPI_Runs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	stale, err := st.CreateRun(ctx, history.NewRun{ProjectID: legacy.ID,
 		Dir: "/src/legacy", PID: 4242})
 	if err != nil {

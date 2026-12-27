@@ -174,7 +174,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	for i, p := range ps {
 		out[i] = toProject(p)
 	}
-	respond(w, r, http.StatusOK, struct {
+	respond(w, r, struct {
 		Projects []projectJSON `json:"projects"`
 	}{out})
 }
@@ -200,7 +200,7 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	respond(w, r, http.StatusOK, toProject(p))
+	respond(w, r, toProject(p))
 }
 
 // projectOfDir returns the project of the directory dir, an absolute
@@ -248,7 +248,7 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
 	for i, run := range runs {
 		out[i] = toRun(run, false)
 	}
-	respond(w, r, http.StatusOK, struct {
+	respond(w, r, struct {
 		Runs []runJSON `json:"runs"`
 	}{out})
 }
@@ -297,7 +297,7 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	respond(w, r, http.StatusOK, toRun(run, true))
+	respond(w, r, toRun(run, true))
 }
 
 // interruptStale marks the runs whose process went away interrupted before
@@ -332,7 +332,7 @@ func (s *Server) listEnvs(w http.ResponseWriter, r *http.Request) {
 		wg.Go(func() { out[i] = s.toEnv(r.Context(), e) })
 	}
 	wg.Wait()
-	respond(w, r, http.StatusOK, struct {
+	respond(w, r, struct {
 		Envs []envJSON `json:"envs"`
 	}{out})
 }
@@ -435,7 +435,7 @@ func badRequest(w http.ResponseWriter, r *http.Request, msg string) {
 	writeError(w, r, http.StatusBadRequest, msg)
 }
 
-// respond answers r with status and v as JSON.
-func respond(w http.ResponseWriter, r *http.Request, status int, v any) {
-	_ = rest.Respond(r.Context(), w, rest.JSONStatus(v, status))
+// respond answers r with v as JSON.
+func respond(w http.ResponseWriter, r *http.Request, v any) {
+	_ = rest.Respond(r.Context(), w, rest.JSON(v))
 }

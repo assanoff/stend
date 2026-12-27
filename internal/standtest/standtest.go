@@ -51,8 +51,8 @@ type Build struct {
 	// Dir is the working directory of the commands, an empty one: no
 	// compose file or .env is read there.
 	Dir string
-	// Fixture is the directory of the fixture.
-	Fixture string
+	// fixture is the directory of the fixture.
+	fixture string
 }
 
 var (
@@ -106,7 +106,7 @@ func setup() error {
 		return err
 	}
 	b := Build{Dir: filepath.Join(tmpDir, "empty"),
-		Bin: filepath.Join(tmpDir, "stend"), Fixture: filepath.Join(root,
+		Bin: filepath.Join(tmpDir, "stend"), fixture: filepath.Join(root,
 			filepath.FromSlash(fixture))}
 	if err := os.Mkdir(b.Dir, 0o755); err != nil {
 		return err
@@ -207,7 +207,7 @@ func NewProject(t *testing.T) *Project {
 func CopyFixture(t *testing.T, dir string) {
 	t.Helper()
 	b := Setup(t)
-	if err := os.CopyFS(dir, os.DirFS(b.Fixture)); err != nil {
+	if err := os.CopyFS(dir, os.DirFS(b.fixture)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -313,6 +313,7 @@ func (p *Project) Up(t *testing.T, name string, args ...string) Result {
 // test left it in: by its name, without compose files, as stend prune
 // does.
 func Remove(t *testing.T, id string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
 	out, err := Docker(ctx, "compose", "--project-name", id, "down",

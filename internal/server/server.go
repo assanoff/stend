@@ -16,6 +16,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,14 +72,16 @@ type Config struct {
 // Server is stend server. New makes it listen, Run serves until a signal
 // or the end of its context.
 type Server struct {
-	cfg     Config
-	log     *slog.Logger
-	store   *history.Store
-	driver  environ.Driver
-	stands  stand.Loader // the stands of the projects, as stend up started them
-	hub     *hub         // the live events of the pages
-	proxy   *proxy       // the UIs of the stands
-	ln      net.Listener
+	cfg    Config
+	log    *slog.Logger
+	store  *history.Store
+	driver environ.Driver
+	stands stand.Loader // the stands of the projects, as stend up started them
+	hub    *hub         // the live events of the pages
+	proxy  *proxy       // the UIs of the stands
+	ln     net.Listener
+	// handler is what the server serves: the routes, the proxy and the
+	// refusals by the Host of a request.
 	handler http.Handler
 	// lookups bounds the lookups of the states of the stands at once: each
 	// runs docker compose.
@@ -99,17 +102,15 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	log := cfg.Logger
-	if log == nil {
-		log = slog.Default()
-	}
+	log := cmp.Or(cfg.Logger, slog.Default())
 	ln, err := listen(cfg.Addr)
 	if err != nil {
 		return nil, err
 	}
 	store, err := history.Open(ctx, cfg.Home)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("history: %w", err), ln.Close())
+		return nil, errors.Join(fmt.Errorf("open the history: %w", err),
+			ln.Close())
 	}
 	driver := cfg.Driver
 	if driver == nil {
@@ -126,8 +127,8 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		lookups:    make(chan struct{}, maxLookups),
 		stateEvery: stateEvery,
 	}
-	s.hub = newHub(store, log, s.sweep)
-	s.proxy = newProxy(s)
+	s.hub = newHub(ctx, store, log, s.sweep)
+	s.proxy = newProxy(ctx, s)
 	n, err := store.InterruptStale(ctx)
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
@@ -191,12 +192,6 @@ func listen(addr string) (net.Listener, error) {
 // Addr returns the address the server listens on.
 func (s *Server) Addr() net.Addr {
 	return s.ln.Addr()
-}
-
-// Handler returns what the server serves: the routes, the proxy and the
-// refusals by the Host of a request.
-func (s *Server) Handler() http.Handler {
-	return s.handler
 }
 
 // Run serves until a signal (SIGINT, SIGTERM) or the end of ctx, along
@@ -285,9 +280,9 @@ func (s *Server) routes() http.Handler {
 
 // health answers which process the server is.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	_ = rest.Respond(r.Context(), w, rest.JSON(struct {
+	respond(w, r, struct {
 		PID int `json:"pid"`
-	}{os.Getpid()}))
+	}{os.Getpid()})
 }
 
 // noCache makes the browser revalidate the embedded assets, which have no
@@ -306,10 +301,7 @@ func noCache(h http.Handler) http.Handler {
 // The routes refuse the changes a page of another origin asks for, the
 // proxy anything such a page asks for but to open a stand in a tab.
 func dispatch(routes, proxy http.Handler) http.Handler {
-	routes = sameOrigin(routes, "a page of another origin cannot change "+
-		"the history of stend server")
-	proxy = ownOrigin(proxy, "a page of another origin cannot use the UI "+
-		"of a stand, only open it in a tab")
+	routes, proxy = sameOrigin(routes), ownOrigin(proxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch h := hostname(r.Host); {
 		case isServerHost(h):
@@ -339,30 +331,31 @@ func isServerHost(h string) bool {
 
 // sameOrigin returns h, which refuses a request that changes something
 // (any method but GET, HEAD and OPTIONS) when a page of another origin
-// makes it, as its Sec-Fetch-Site or Origin header shows, with 403 and
-// msg. A request of the same origin, one a person types and one without
-// those headers, as curl and hurl send, pass.
-func sameOrigin(h http.Handler, msg string) http.Handler {
+// makes it, as its Sec-Fetch-Site or Origin header shows, with 403. A
+// request of the same origin, one a person types and one without those
+// headers, as curl and hurl send, pass.
+func sameOrigin(h http.Handler) http.Handler {
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
-			writeError(w, r, http.StatusForbidden, msg)
+			writeError(w, r, http.StatusForbidden, "a page of another "+
+				"origin cannot change the history of stend server")
 		}))
 	return cop.Handler(h)
 }
 
-// ownOrigin returns h, which refuses with 403 and msg any request, whatever
-// its method, that a page of another origin makes, but a top-level
-// navigation. A sidecar acts on some reads too, as GET /api/hurl/events
-// runs the suites of the project against the stand, and its UI sits at an
-// address any page can guess, so the check of sameOrigin is not enough. A
-// request of the sidecar's own pages, an address a person types, a link
-// opened in a tab and a request without a browser's headers, as curl, hurl
-// and stend send, pass.
-func ownOrigin(h http.Handler, msg string) http.Handler {
+// ownOrigin returns h, which refuses with 403 any request, whatever its
+// method, that a page of another origin makes, but a top-level navigation. A
+// sidecar acts on some reads too, as GET /api/hurl/events runs the suites of
+// the project against the stand, and its UI sits at an address any page can
+// guess, so the check of sameOrigin is not enough. A request of the
+// sidecar's own pages, an address a person types, a link opened in a tab and
+// a request without a browser's headers, as curl, hurl and stend send, pass.
+func ownOrigin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if foreign(r) {
-			writeError(w, r, http.StatusForbidden, msg)
+			writeError(w, r, http.StatusForbidden, "a page of another "+
+				"origin cannot use the UI of a stand, only open it in a tab")
 			return
 		}
 		h.ServeHTTP(w, r)

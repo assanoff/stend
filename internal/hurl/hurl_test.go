@@ -528,6 +528,27 @@ func TestRun_Local(t *testing.T) {
 	}
 }
 
+// TestRun_LocalLines: a callback gets the lines of stdout and stderr one at a
+// time, so it needs no lock of its own (go test -race tells).
+func TestRun_LocalLines(t *testing.T) {
+	bin := t.TempDir()
+	writeFile(t, filepath.Join(bin, "hurl"), "#!/bin/sh\n"+
+		"for i in 1 2 3 4 5 6 7 8 9; do echo out; echo err >&2; done\n")
+	if err := os.Chmod(filepath.Join(bin, "hurl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var lines []string
+	ok, err := Run(t.Context(), "a.hurl", Options{},
+		func(l string) { lines = append(lines, l) })
+	if !ok || err != nil {
+		t.Fatalf("Run = %v, %v; want true, nil", ok, err)
+	}
+	if len(lines) != 18 {
+		t.Errorf("got %d lines %q, want 18", len(lines), lines)
+	}
+}
+
 // TestColored: NO_COLOR keeps the output of a remote hurl plain.
 func TestColored(t *testing.T) {
 	terminal(t, true)

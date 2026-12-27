@@ -35,13 +35,13 @@ type Case struct {
 	Proof   string   `json:"proof"`
 }
 
-// SuiteCaseFile is the file of the case of a suite, in its directory: the
+// suiteCaseFile is the file of the case of a suite, in its directory: the
 // same four fields one level up. The suite is a feature and its tests are its
 // scenarios: Context says what the feature is for and what its tests share,
 // Steps are its scenarios (about one per test, in their order), Proof says
 // what shows the feature works. A test cannot be named suite.hurl: its case
 // would be this file.
-const SuiteCaseFile = "suite.json"
+const suiteCaseFile = "suite.json"
 
 // CasePath is the path of the test case of the .hurl file hurlFile.
 func CasePath(hurlFile string) string {
@@ -50,7 +50,7 @@ func CasePath(hurlFile string) string {
 
 // SuiteCasePath is the path of the case of the suite in the directory dir.
 func SuiteCasePath(dir string) string {
-	return filepath.Join(dir, SuiteCaseFile)
+	return filepath.Join(dir, suiteCaseFile)
 }
 
 // ReadCaseFile reads the case file path, of a test or a suite; ok is false when

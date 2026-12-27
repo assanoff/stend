@@ -2,13 +2,13 @@ package history
 
 import "strings"
 
-// TestID returns the id of a test across runs, which renaming the order of
+// testID returns the id of a test across runs, which renaming the order of
 // suites and files does not change: the path of its file under tests/,
 // without the extension and the NN. prefixes that order the suites and the
 // files, then its matrix variant, if any, in brackets, its pairs joined by
 // commas. tests/01.orders/02.create.hurl in the variant
 // "locale=de, region=eu" is orders/create[locale=de,region=eu].
-func TestID(file, variant string) string {
+func testID(file, variant string) string {
 	path := strings.TrimSuffix(strings.TrimPrefix(file, "tests/"), ".hurl")
 	parts := strings.Split(path, "/")
 	for i, p := range parts {

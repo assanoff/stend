@@ -73,7 +73,7 @@ func TestOpen_NewHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 
 	for _, name := range []string{"runs", "stend.db"} {
 		if _, err := os.Stat(filepath.Join(home, name)); err != nil {
@@ -128,7 +128,7 @@ func TestOpen_Reopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	ps, err := s.Projects(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +320,7 @@ func writeAsChild(child string) error {
 	if err != nil {
 		return err
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	for i := range writesPerChild {
 		name := fmt.Sprintf("p%s-%d", child, i)
 		dir := "/src/" + name
@@ -401,7 +401,7 @@ func TestOpen_ManyProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	ps, err := s.Projects(ctx)
 	if err != nil {
 		t.Fatal(err)

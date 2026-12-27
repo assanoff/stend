@@ -136,7 +136,7 @@ func TestProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.ID != orders.ID || !p.RemovedAt.IsZero() {
+	if p.ID != orders.ID {
 		t.Errorf("project back after a run: %+v, was %+v", p, orders)
 	}
 	ps, err = s.Projects(ctx)

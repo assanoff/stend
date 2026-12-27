@@ -1,8 +1,10 @@
 package scenario
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -27,8 +29,10 @@ func Compile(s *Scenario, resolve RefResolver) (Compiled, error) {
 	if s.Name != "" {
 		fmt.Fprintf(&b, "# scenario: %s\n", s.Name)
 	}
-	for _, ln := range splitNonEmpty(s.Description) {
-		fmt.Fprintf(&b, "# %s\n", ln)
+	for ln := range strings.SplitSeq(s.Description, "\n") {
+		if strings.TrimSpace(ln) != "" {
+			fmt.Fprintf(&b, "# %s\n", ln)
+		}
 	}
 	for i, step := range s.Steps {
 		body, err := stepBody(step, resolve)
@@ -59,38 +63,14 @@ func stepBody(step Step, resolve RefResolver) (string, error) {
 
 // stepLabel is a human-readable step label (for the separator comment).
 func stepLabel(step Step) string {
-	switch {
-	case step.Name != "":
-		return step.Name
-	case step.Ref != "":
-		return step.Ref
-	default:
-		return "inline"
-	}
+	return cmp.Or(step.Name, step.Ref, "inline")
 }
 
+// compileVars returns the content of vars.env with vars, sorted by name.
 func compileVars(vars map[string]string) string {
-	if len(vars) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(vars))
-	for k := range vars {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var b strings.Builder
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		fmt.Fprintf(&b, "%s=%s\n", k, vars[k])
 	}
 	return b.String()
-}
-
-func splitNonEmpty(s string) []string {
-	var out []string
-	for ln := range strings.SplitSeq(s, "\n") {
-		if strings.TrimSpace(ln) != "" {
-			out = append(out, ln)
-		}
-	}
-	return out
 }

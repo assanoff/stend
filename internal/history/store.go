@@ -18,35 +18,30 @@ type Project struct {
 	// Manifest is true when Dir has .stend/stend.yaml.
 	Manifest bool
 	AddedAt  time.Time
-	// RemovedAt is when `stend project rm` hid the project; zero when it
-	// did not.
-	RemovedAt time.Time
 }
 
 // projectRow is a row of projects.
 type projectRow struct {
-	ID        int64  `db:"id"`
-	Name      string `db:"name"`
-	Dir       string `db:"dir"`
-	Manifest  bool   `db:"manifest"`
-	AddedAt   int64  `db:"added_at"`
-	RemovedAt *int64 `db:"removed_at"`
+	ID       int64  `db:"id"`
+	Name     string `db:"name"`
+	Dir      string `db:"dir"`
+	Manifest bool   `db:"manifest"`
+	AddedAt  int64  `db:"added_at"`
 }
 
 // project returns the Project of r.
 func (r projectRow) project() Project {
 	return Project{
-		ID:        r.ID,
-		Name:      r.Name,
-		Dir:       r.Dir,
-		Manifest:  r.Manifest,
-		AddedAt:   fromMillis(r.AddedAt),
-		RemovedAt: fromNullMillis(r.RemovedAt),
+		ID:       r.ID,
+		Name:     r.Name,
+		Dir:      r.Dir,
+		Manifest: r.Manifest,
+		AddedAt:  fromMillis(r.AddedAt),
 	}
 }
 
 // projectColumns are the columns of a projectRow.
-const projectColumns = `id, name, dir, manifest, added_at, removed_at`
+const projectColumns = `id, name, dir, manifest, added_at`
 
 // EnsureProject records the project name with its directory and whether it
 // has a manifest: it adds a new project, or updates the directory of a

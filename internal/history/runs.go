@@ -93,7 +93,7 @@ type Result struct {
 	// tests/<suite>/<file>.hurl.
 	File string
 	// TestID is the id of the test across runs; set by AddResult (see
-	// TestID).
+	// testID).
 	TestID    string
 	Variant   string // the matrix variant: locale=de, region=eu
 	OK        bool
@@ -321,7 +321,7 @@ func (s *Store) AddResult(ctx context.Context, id string,
 		pass, fail = 1, 0
 	}
 	arg := map[string]any{
-		"id": id, "file": res.File, "test_id": TestID(res.File, res.Variant),
+		"id": id, "file": res.File, "test_id": testID(res.File, res.Variant),
 		"variant": res.Variant, "ok": pass, "time_ms": res.TimeMS,
 		"asserts_ok": res.AssertsOK, "asserts": res.Asserts,
 		"pass": pass, "fail": fail,

@@ -19,23 +19,6 @@ import (
 	"github.com/assanoff/stend/internal/ui/shell"
 )
 
-// The ids of the bodies of the lists, which a stream swaps whole.
-const (
-	runsBodyID = "runs-rows"
-	envsBodyID = "envs-rows"
-)
-
-// runRowID is the id of the row of the run id in the runs list.
-func runRowID(id string) string {
-	return "run-" + id
-}
-
-// envRowID is the id of the row of the environment id in the environments
-// list.
-func envRowID(id string) string {
-	return "env-" + id
-}
-
 // oobAttr is the attribute that makes an element an out-of-band swap,
 // which replaces the element of its id, if oob.
 func oobAttr(oob bool) string {
@@ -56,7 +39,7 @@ func esc(s string) string {
 // that says there is none; an out-of-band swap if oob.
 func runsBody(runs []history.Run, oob bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, `<tbody id="%s"%s>`+"\n", runsBodyID, oobAttr(oob))
+	fmt.Fprintf(&b, `<tbody id="runs-rows"%s>`+"\n", oobAttr(oob))
 	for _, r := range runs {
 		b.WriteString(runRow(r, false))
 	}
@@ -78,8 +61,8 @@ func runRow(r history.Run, oob bool) string {
 		project += "/" + r.Name
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, `<tr id="%s" class="run-row is-%s"%s>`,
-		esc(runRowID(r.ID)), esc(string(r.Status)), oobAttr(oob))
+	fmt.Fprintf(&b, `<tr id="run-%s" class="run-row is-%s"%s>`,
+		esc(r.ID), esc(string(r.Status)), oobAttr(oob))
 	fmt.Fprintf(&b, `<td class="run-id"><a href="%s">%s</a></td>`,
 		esc(ui.RunPath(r.ID)), esc(r.ID))
 	fmt.Fprintf(&b, `<td class="run-project" title="%s">%s</td>`,
@@ -112,17 +95,11 @@ func statusTag(r history.Run) string {
 		statusClasses[r.Status], esc(string(r.Status)))
 }
 
-// runPart is a part of the run page that its live events fill: the inner
-// HTML of the element marked data-sse-<name>.
-type runPart struct {
-	name, markup string
-}
-
 // runParts returns the parts of the page of the run r, of which the history
 // keeps files, in the order the page shows them and its stream sends them:
 // the status, the inputs, the files and the results of the run.
-func runParts(r history.Run, files history.RunFiles) []runPart {
-	return []runPart{
+func runParts(r history.Run, files history.RunFiles) []message {
+	return []message{
 		{partStatus, runStatus(r)},
 		{partInputs, runInputs(r)},
 		{partFiles, runFileLinks(r, files)},
@@ -350,7 +327,7 @@ func variantOf(res history.Result) string {
 // or a row that says there is none; an out-of-band swap if oob.
 func envsBody(views []envView, oob bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, `<tbody id="%s"%s>`+"\n", envsBodyID, oobAttr(oob))
+	fmt.Fprintf(&b, `<tbody id="envs-rows"%s>`+"\n", oobAttr(oob))
 	for _, v := range views {
 		b.WriteString(envRow(v, false))
 	}
@@ -379,8 +356,8 @@ func envRow(v envView, oob bool) string {
 	e := v.env
 	id := esc(e.ID)
 	var b strings.Builder
-	fmt.Fprintf(&b, `<tr id="%s" class="env-row is-%s"%s>`,
-		esc(envRowID(e.ID)), esc(v.state), oobAttr(oob))
+	fmt.Fprintf(&b, `<tr id="env-%s" class="env-row is-%s"%s>`,
+		id, esc(v.state), oobAttr(oob))
 	open := "Open its UI through stend server"
 	if host, ok := standHost(e.ID); ok {
 		open += " at " + host
@@ -410,13 +387,7 @@ func timeHTML(t time.Time) string {
 		return ""
 	}
 	return fmt.Sprintf(`<time datetime="%s">%s</time>`,
-		t.UTC().Format(time.RFC3339), clock(t))
-}
-
-// clock is t as a page writes it: Dec 19 10:23, in the local time of the
-// server.
-func clock(t time.Time) string {
-	return t.Local().Format(history.ShortTime)
+		t.UTC().Format(time.RFC3339), t.Local().Format(history.ShortTime))
 }
 
 // took is how long the run r took once it ended, for a person: 45s,

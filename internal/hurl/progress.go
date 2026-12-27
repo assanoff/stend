@@ -2,6 +2,7 @@ package hurl
 
 import (
 	"crypto/rand"
+	"slices"
 	"time"
 )
 
@@ -45,10 +46,10 @@ type Outcome struct {
 // NewRunID returns a new id of a run: 80 random bits.
 func NewRunID() string { return rand.Text()[:16] }
 
-// Outcome is how the file went in this run of it: the asserts of the last
+// outcome is how the file went in this run of it: the asserts of the last
 // attempt of every entry, the requests of every attempt.
-func (f FileResult) Outcome() Outcome {
-	total := f.AssertCount()
+func (f FileResult) outcome() Outcome {
+	total := f.assertCount()
 	return Outcome{
 		OK:           f.Success,
 		TimeMS:       f.TimeMS,
@@ -59,12 +60,12 @@ func (f FileResult) Outcome() Outcome {
 	}
 }
 
-// Last returns the latest run of the file in the report: hurl appends every run
+// last returns the latest run of the file in the report: hurl appends every run
 // to one report, and a matrix runs a file once per variant.
-func (r Report) Last(filename string) (FileResult, bool) {
-	for i := len(r) - 1; i >= 0; i-- {
-		if r[i].Filename == filename {
-			return r[i], true
+func (r Report) last(filename string) (FileResult, bool) {
+	for _, v := range slices.Backward(r) {
+		if v.Filename == filename {
+			return v, true
 		}
 	}
 	return FileResult{}, false
@@ -76,8 +77,8 @@ func (r Report) Last(filename string) (FileResult, bool) {
 func RunOutcome(file string, opts Options, ok bool, elapsed time.Duration) Outcome {
 	if opts.Mode == ModeReport {
 		if rep, err := ParseReport(reportDir(opts)); err == nil {
-			if f, found := rep.Last(file); found {
-				return f.Outcome()
+			if f, found := rep.last(file); found {
+				return f.outcome()
 			}
 		}
 	}

@@ -164,7 +164,7 @@ func TestServer_Routes(t *testing.T) {
 			if tt.site != "" {
 				req.Header.Set("Sec-Fetch-Site", tt.site)
 			}
-			a := serve(s.Handler(), req)
+			a := serve(s.handler, req)
 			if a.status != tt.status || !strings.Contains(a.body, tt.body) {
 				t.Errorf("%s %s: %d %s, want %d with %s", tt.method, tt.url,
 					a.status, a.body, tt.status, tt.body)
@@ -173,7 +173,7 @@ func TestServer_Routes(t *testing.T) {
 	}
 	req := httptest.NewRequest("GET", "http://localhost/assets/htmx.min.js",
 		nil)
-	if a := serve(s.Handler(), req); a.header.Get("Cache-Control") !=
+	if a := serve(s.handler, req); a.header.Get("Cache-Control") !=
 		"no-cache" {
 		t.Errorf("assets: Cache-Control %q, want no-cache",
 			a.header.Get("Cache-Control"))
@@ -258,7 +258,7 @@ func TestNew_PortInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	home := filepath.Join(t.TempDir(), "home")
 	_, err = New(t.Context(), Config{Addr: ln.Addr().String(), Home: home})
 	if err == nil {

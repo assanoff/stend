@@ -21,8 +21,8 @@ func TestTestID(t *testing.T) {
 		{"tests/orders/01.02.create.hurl", "", "orders/02.create"},
 		{"tests/orders-01/1x.hurl", "", "orders-01/1x"},
 	} {
-		if got := TestID(tt.file, tt.variant); got != tt.want {
-			t.Errorf("TestID(%q, %q) = %q, want %q", tt.file, tt.variant,
+		if got := testID(tt.file, tt.variant); got != tt.want {
+			t.Errorf("testID(%q, %q) = %q, want %q", tt.file, tt.variant,
 				got, tt.want)
 		}
 	}

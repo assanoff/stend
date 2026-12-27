@@ -47,8 +47,8 @@ func TestParseReport_AndSummarize(t *testing.T) {
 	}
 
 	// per-file helpers
-	if got := rep[0].AssertCount(); got != 2 {
-		t.Errorf("AssertCount[0]: %d", got)
+	if got := rep[0].assertCount(); got != 2 {
+		t.Errorf("assertCount[0]: %d", got)
 	}
 	if fa := rep[1].FailedAsserts(); len(fa) != 1 || fa[0].Message == "" {
 		t.Errorf("FailedAsserts[1]: %+v", fa)
@@ -83,14 +83,14 @@ func TestReportRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := rep[0].AssertCount(); got != 3 {
-		t.Errorf("AssertCount = %d, want 3 (the last attempt of entry 1 and entry 2)", got)
+	if got := rep[0].assertCount(); got != 3 {
+		t.Errorf("assertCount = %d, want 3 (the last attempt of entry 1 and entry 2)", got)
 	}
 	if fa := rep[0].FailedAsserts(); len(fa) != 0 {
 		t.Errorf("FailedAsserts = %+v, want none: the retries passed", fa)
 	}
 	want := Outcome{OK: true, TimeMS: 900, AssertsOK: 3, AssertsTotal: 3, Requests: 4, Counted: true}
-	if got := rep[0].Outcome(); got != want {
+	if got := rep[0].outcome(); got != want {
 		t.Errorf("Outcome = %+v, want %+v", got, want)
 	}
 	if s := rep.Summarize(); s.Entries != 2 || s.Asserts != 3 || s.AssertsFailed != 0 {

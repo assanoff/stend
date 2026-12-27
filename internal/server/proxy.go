@@ -95,7 +95,7 @@ type proxy struct {
 	log       *slog.Logger
 	now       func() time.Time
 	transport *http.Transport
-	ctx       context.Context // ends when the server stops
+	ctx       context.Context // ends when close is called
 	stop      context.CancelFunc
 
 	mu      sync.Mutex
@@ -113,11 +113,12 @@ type target struct {
 	err   error
 }
 
-// newProxy returns the proxy of the stands of srv.
-func newProxy(srv *Server) *proxy {
+// newProxy returns the proxy of the stands of srv. It works on after ctx
+// ends, until close.
+func newProxy(ctx context.Context, srv *Server) *proxy {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // the sidecars are on this machine
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	return &proxy{
 		srv:       srv,
 		log:       srv.log,
@@ -242,8 +243,8 @@ func (p *proxy) reverseProxy(id string, t *target) (*httputil.ReverseProxy,
 	error) {
 	u, err := url.Parse(t.url)
 	if err != nil {
-		return nil, fmt.Errorf("the URL of the sidecar of the stand %s: %w",
-			id, err)
+		return nil, fmt.Errorf("read the URL of the sidecar of the stand "+
+			"%s: %w", id, err)
 	}
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -329,9 +330,9 @@ func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string,
 	}
 	d := standPageData{State: stateOf(err), Message: err.Error()}
 	status := http.StatusBadGateway
-	var na noAnswer
+	_, silent := errors.AsType[noAnswer](err)
 	switch {
-	case errors.As(err, &na):
+	case silent:
 		d.Title = id + " does not answer"
 	case d.State == stateDown:
 		status = http.StatusServiceUnavailable
@@ -431,19 +432,13 @@ the UI of the stand once it answers.</p>
 func (s *Server) openEnv(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	host, ok := standHost(id)
-	if !ok {
+	_, err := s.store.Env(r.Context(), id)
+	if !ok || errors.Is(err, history.ErrNotFound) {
 		http.Error(w, "no stand "+id+" in the history", http.StatusNotFound)
 		return
 	}
-	if _, err := s.store.Env(r.Context(), id); err != nil {
-		if errors.Is(err, history.ErrNotFound) {
-			http.Error(w, "no stand "+id+" in the history",
-				http.StatusNotFound)
-			return
-		}
-		s.log.ErrorContext(r.Context(), "Failed to read the stand of a "+
-			"request", "path", r.URL.Path, "error", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err != nil {
+		s.failPage(w, r, err)
 		return
 	}
 	if _, port, err := net.SplitHostPort(r.Host); err == nil {

@@ -2,10 +2,9 @@ package hurl
 
 // DB reset via the querier, shared by the CLI (`stend suite`) and the runs of
 // the UI. truncate strategies call /api/querier of the running stend directly (the
-// same endpoint as `stend db truncate`), without going through make and curl.
-// remigrate needs external orchestration (stack migrations) and is NOT done
-// here; the caller decides: the CLI runs it, the UI does not start such a run
-// (see QuerierResets).
+// same endpoint as `stend db truncate`). remigrate runs commands of the project
+// and is NOT done here; the caller decides: the CLI runs it, the UI does not
+// start such a run (see QuerierResets).
 
 import (
 	"bytes"
@@ -18,7 +17,21 @@ import (
 	"time"
 )
 
-var resetHTTPClient = &http.Client{Timeout: 30 * time.Second}
+const (
+	// resetTimeout bounds a truncate through the querier.
+	resetTimeout = 30 * time.Second
+	// maxQuerierAnswer bounds what is read of the answer of the querier, which
+	// an error quotes.
+	maxQuerierAnswer = 1 << 20
+)
+
+// The prefixes of the reset strategies the querier does.
+const (
+	truncatePrefix        = "truncate:"
+	truncateRestartPrefix = "truncate-restart:"
+)
+
+var resetHTTPClient = &http.Client{Timeout: resetTimeout}
 
 // ResetViaQuerier applies a truncate DB reset strategy by POSTing to stend's
 // /api/querier at the base URL base. Returns (handled, err):
@@ -26,33 +39,30 @@ var resetHTTPClient = &http.Client{Timeout: 30 * time.Second}
 //	""/"none"               → (true, nil)  — no reset needed
 //	"truncate:t1,t2"        → (true, err)  — TRUNCATE t1,t2 CASCADE
 //	"truncate-restart:t1,…" → (true, err)  — + RESTART IDENTITY (resets sequences)
-//	"remigrate" / other     → (false, nil) — needs external orchestration (make/docker)
+//	"remigrate" / other     → (false, nil) — the caller runs commands of the project
 //
 // handled=false means "the querier can't do this reset"; the caller decides
 // what to do.
 func ResetViaQuerier(ctx context.Context, base, spec string) (bool, error) {
-	switch {
-	case spec == "" || spec == "none":
-		return true, nil
-	case strings.HasPrefix(spec, "truncate-restart:"):
-		return true, truncateQuerier(ctx, base, strings.TrimPrefix(spec, "truncate-restart:"), true)
-	case strings.HasPrefix(spec, "truncate:"):
-		return true, truncateQuerier(ctx, base, strings.TrimPrefix(spec, "truncate:"), false)
-	default:
-		return false, nil
+	if tables, ok := strings.CutPrefix(spec, truncateRestartPrefix); ok {
+		return true, truncateQuerier(ctx, base, tables, true)
 	}
+	if tables, ok := strings.CutPrefix(spec, truncatePrefix); ok {
+		return true, truncateQuerier(ctx, base, tables, false)
+	}
+	return QuerierResets(spec), nil
 }
 
 // QuerierResets tells whether ResetViaQuerier does the reset spec.
 func QuerierResets(spec string) bool {
 	return spec == "" || spec == "none" ||
-		strings.HasPrefix(spec, "truncate:") ||
-		strings.HasPrefix(spec, "truncate-restart:")
+		strings.HasPrefix(spec, truncatePrefix) ||
+		strings.HasPrefix(spec, truncateRestartPrefix)
 }
 
 // truncateQuerier sends POST /api/querier {operation:truncate, tables, restart_identity}.
 func truncateQuerier(ctx context.Context, base, csv string, restart bool) error {
-	tables := splitTrim(csv, ",")
+	tables := splitTrim(csv)
 	if len(tables) == 0 {
 		return fmt.Errorf("truncate: no tables given (%q)", csv)
 	}
@@ -71,8 +81,8 @@ func truncateQuerier(ctx context.Context, base, csv string, restart bool) error 
 	if err != nil {
 		return fmt.Errorf("truncate %v via %s: %w — is the stack up?", tables, url, err)
 	}
-	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
+	defer func() { _ = resp.Body.Close() }()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, maxQuerierAnswer))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("truncate %v: querier %d: %s", tables, resp.StatusCode, strings.TrimSpace(string(out)))
 	}

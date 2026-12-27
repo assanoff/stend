@@ -64,7 +64,7 @@ func postForm(s *Server, path string, values url.Values) answer {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("HX-Request", "true")
-	return serve(s.Handler(), req)
+	return serve(s.handler, req)
 }
 
 // pagesBed is a server whose history holds the projects of the pages:
@@ -268,7 +268,7 @@ func TestAddProjectPage(t *testing.T) {
 		strings.NewReader("dir=/tmp"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	if a := serve(s.Handler(), req); a.status != 403 {
+	if a := serve(s.handler, req); a.status != 403 {
 		t.Errorf("a post of another site: %d %s, want 403", a.status, a.body)
 	}
 }

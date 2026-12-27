@@ -1,13 +1,14 @@
 // Package hurl is stend's single runner engine: the collection model, suite
 // discovery, running the `hurl` binary with a per-line callback (which drives
-// the SSE progress in the UI) and report parsing. Used by the CLI
-// (`stend suite`/`run`) and the UI hurl module. DB reset (remigrate/truncate)
-// is NOT part of it: that is stack orchestration (make) and lives in the
-// calling layer.
+// the SSE progress in the UI), the truncate resets through the querier and
+// report parsing. The CLI (`stend suite`, `stend test` and `stend run`) and the
+// UI hurl module use it. The remigrate reset is not part of it: it runs
+// commands of the project, and lives in the calling layer.
 package hurl
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,17 +18,22 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/term"
 )
 
+// maxLine bounds a line of the output of hurl that a callback of Run takes.
+const maxLine = 1 << 20
+
 // Mode is the hurl output mode.
 type Mode int
 
+// The output modes of hurl.
 const (
 	ModeTest    Mode = iota // --test
 	ModeVerbose             // --test --verbose
@@ -119,17 +125,17 @@ func SortedHurlFiles(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(matches)
+	slices.Sort(matches)
 	return matches, nil
 }
 
 // Run runs `hurl --test --jobs 1 <file>` (+verbose/report, +vars.env if
 // present). onLine != nil → stdout/stderr are streamed line by line to the
-// callback (for SSE); onLine == nil → they inherit os.Stdout/os.Stderr
-// (colored CLI output). Returns (passed, err): err is set only when hurl can't
-// be started (no hurl binary); failing tests → (false, nil). With opts.Remote
-// hurl runs there (see runRemote), and its output goes to opts.Stdout and
-// opts.Stderr: a callback is an error.
+// callback (for SSE), one call at a time; onLine == nil → they inherit
+// os.Stdout/os.Stderr (colored CLI output). Returns (passed, err): err is set
+// only when hurl can't be started (no hurl binary); failing tests →
+// (false, nil). With opts.Remote hurl runs there (see runRemote), and its
+// output goes to opts.Stdout and opts.Stderr: a callback is an error.
 func Run(ctx context.Context, file string, opts Options, onLine func(string)) (bool, error) {
 	if opts.Remote != nil {
 		if onLine != nil {
@@ -149,7 +155,8 @@ func Run(ctx context.Context, file string, opts Options, onLine func(string)) (b
 	}
 	junit, err := os.MkdirTemp("", "stend-junit-")
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("make a directory for the JUnit report: %w",
+			err)
 	}
 	defer func() { _ = os.RemoveAll(junit) }()
 	part := filepath.Join(junit, reportJUnit)
@@ -182,7 +189,7 @@ func RunFile(ctx context.Context, file string, opts Options) (Outcome, error) {
 	o := Outcome{TimeMS: int(time.Since(began).Milliseconds())}
 	var rep Report
 	if json.Unmarshal(report, &rep) == nil && len(rep) == 1 {
-		o = rep[0].Outcome()
+		o = rep[0].outcome()
 	}
 	o.OK = ok
 	return o, nil
@@ -210,28 +217,26 @@ func runLocal(ctx context.Context, args []string,
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}
-	done := make(chan struct{}, 2)
+	var mu sync.Mutex // onLine takes a line at a time, whichever pipe has it
 	scan := func(r io.Reader) {
 		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		sc.Buffer(nil, maxLine)
 		for sc.Scan() {
+			mu.Lock()
 			onLine(sc.Text())
+			mu.Unlock()
 		}
-		done <- struct{}{}
 	}
-	go scan(stdout)
-	go scan(stderr)
-	<-done
-	<-done
+	var wg sync.WaitGroup
+	wg.Go(func() { scan(stdout) })
+	wg.Go(func() { scan(stderr) })
+	wg.Wait()
 	return runResult(cmd.Wait())
 }
 
 // reportDir is the HTML/JSON report directory (ModeReport); empty → "report".
 func reportDir(opts Options) string {
-	if opts.ReportDir != "" {
-		return opts.ReportDir
-	}
-	return "report"
+	return cmp.Or(opts.ReportDir, "report")
 }
 
 // buildArgs builds the hurl command line from Options. It is a pure function
@@ -400,9 +405,10 @@ func Discover(root string) (*Collection, error) {
 // suite.conf says, whether or not Discover lists it.
 func LoadSuite(root, name string) Suite {
 	dir := filepath.Join(root, "tests", name)
-	files, _ := SortedHurlFiles(dir)
-	cf := parseConf(filepath.Join(dir, "suite.conf"))
-	return Suite{Name: name, Before: cf.Before, Between: cf.Between, Matrix: cf.Matrix, AppEnv: cf.AppEnv, Seed: cf.Seed, Files: files}
+	s := parseConf(filepath.Join(dir, "suite.conf"))
+	s.Name = name
+	s.Files, _ = SortedHurlFiles(dir)
+	return s
 }
 
 // discoverSuiteNames: tests/suite.list (in its order) or tests/*/ with *.hurl
@@ -426,9 +432,8 @@ func discoverSuiteNames(root string) ([]string, error) {
 		if len(files) == 0 || ignore[e.Name()] {
 			continue
 		}
-		names = append(names, e.Name())
+		names = append(names, e.Name()) // ReadDir sorts them
 	}
-	sort.Strings(names)
 	return names, nil
 }
 
@@ -437,7 +442,7 @@ func readListLines(path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var out []string
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -460,15 +465,6 @@ func loadSuiteignore(path string) map[string]bool {
 	return m
 }
 
-// suiteConf is a parsed suite.conf.
-type suiteConf struct {
-	Before  string
-	Between string
-	Matrix  []MatrixVar // [matrix] section
-	AppEnv  []string    // application env keys: `env = FLAG_X, …`
-	Seed    []string    // names of seeds: `seed = catalog, …`
-}
-
 // LoadMatrix reads the [matrix] section from <suiteDir>/suite.conf.
 // Empty dir, missing file or missing section → nil. Used by the CLI `stend run`.
 func LoadMatrix(suiteDir string) []MatrixVar {
@@ -478,23 +474,21 @@ func LoadMatrix(suiteDir string) []MatrixVar {
 	return parseConf(filepath.Join(suiteDir, "suite.conf")).Matrix
 }
 
-// parseConf parses suite.conf: before/between, `env =` and `seed =` (outside sections)
-// plus the [matrix] section (lines `name = v1, v2, …`, see matrixValues). The
-// defaults, also without the file, are before=remigrate and between=none.
-func parseConf(path string) suiteConf {
-	c := suiteConf{Before: "remigrate", Between: "none"}
+// parseConf returns what suite.conf says of a suite, without its name and its
+// files: before/between, `env =` and `seed =` (outside sections) plus the
+// [matrix] section (lines `name = v1, v2, …`, see matrixValues). The defaults,
+// also without the file, are before=remigrate and between=none.
+func parseConf(path string) Suite {
+	c := Suite{Before: "remigrate", Between: "none"}
 	f, err := os.Open(path)
 	if err != nil {
 		return c
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	section := ""
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := sc.Text()
-		if i := strings.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
-		}
+		line, _, _ := strings.Cut(sc.Text(), "#")
 		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 			section = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
 			continue
@@ -512,24 +506,16 @@ func parseConf(path string) suiteConf {
 			continue
 		}
 
-		if key == "env" { // comma-separated application env keys
-			c.AppEnv = splitTrim(val, ",")
-			continue
-		}
-		if key == "seed" {
-			c.Seed = splitTrim(val, ",")
-			continue
-		}
-
-		val = strings.Join(strings.Fields(val), "")
-		if val == "" {
-			continue
-		}
+		reset := strings.Join(strings.Fields(val), "")
 		switch key {
+		case "env":
+			c.AppEnv = splitTrim(val)
+		case "seed":
+			c.Seed = splitTrim(val)
 		case "before":
-			c.Before = val
+			c.Before = cmp.Or(reset, c.Before)
 		case "between":
-			c.Between = val
+			c.Between = cmp.Or(reset, c.Between)
 		}
 	}
 	return c
@@ -542,7 +528,7 @@ const emptyValue = `""`
 // commas separate. "" is the empty value; one that is left out, as after a
 // trailing comma, is none.
 func matrixValues(s string) []string {
-	values := splitTrim(s, ",")
+	values := splitTrim(s)
 	for i, v := range values {
 		if v == emptyValue {
 			values[i] = ""
@@ -551,10 +537,10 @@ func matrixValues(s string) []string {
 	return values
 }
 
-// splitTrim splits s by sep, trims spaces and drops empty parts.
-func splitTrim(s, sep string) []string {
+// splitTrim splits s at its commas, trims spaces and drops empty parts.
+func splitTrim(s string) []string {
 	var out []string
-	for p := range strings.SplitSeq(s, sep) {
+	for p := range strings.SplitSeq(s, ",") {
 		if v := strings.TrimSpace(p); v != "" {
 			out = append(out, v)
 		}

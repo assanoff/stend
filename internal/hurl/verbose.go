@@ -11,7 +11,7 @@ import (
 
 // Verbose splits the `hurl --very-verbose` output of one request into sections
 // for structured display (Response/Request/Details tabs). Parsing is lenient:
-// an unrecognized line just doesn't land in any section but stays in Raw.
+// an unrecognized line just doesn't land in any section.
 type Verbose struct {
 	Meta     string   // "91 bytes in 52 ms" (from "Response: (received …)")
 	RespHead []string // response lines "< …" (status + headers), prefix stripped
@@ -19,7 +19,6 @@ type Verbose struct {
 	ReqCurl  string   // curl command that reproduces the request
 	ReqHead  []string // request lines "> …", prefix stripped
 	ReqBody  string   // request body (pretty JSON if it is JSON)
-	Raw      string   // full raw output
 	HasResp  bool     // whether a response was recognized
 	HasReq   bool     // whether a request was recognized
 }
@@ -49,7 +48,7 @@ func LastEntry(raw string) (int, string) {
 
 // ParseVerbose parses raw hurl --very-verbose output into sections.
 func ParseVerbose(raw string) Verbose {
-	v := Verbose{Raw: raw}
+	var v Verbose
 	var reqBody, respBody []string
 	mode := "" // "", "reqbody", "respbody"
 
@@ -77,12 +76,7 @@ func ParseVerbose(raw string) Verbose {
 			mode = ""
 			continue
 		}
-		var content string
-		if ln == "*" {
-			content = ""
-		} else {
-			content = strings.TrimPrefix(ln, "* ")
-		}
+		content := strings.TrimPrefix(strings.TrimPrefix(ln, "*"), " ")
 		trimmed := strings.TrimSpace(content)
 
 		switch {

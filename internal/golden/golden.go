@@ -49,14 +49,14 @@ func Answers(t *testing.T, h http.Handler, cases []Case) {
 	t.Helper()
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
-			Check(t, c.Name, Serve(t, h, c))
+			Check(t, c.Name, serve(t, h, c))
 		})
 	}
 }
 
-// Serve serves the request of c with h and returns the answer as a golden file
+// serve serves the request of c with h and returns the answer as a golden file
 // holds it.
-func Serve(t *testing.T, h http.Handler, c Case) []byte {
+func serve(t *testing.T, h http.Handler, c Case) []byte {
 	t.Helper()
 	r := httptest.NewRequestWithContext(t.Context(), c.Method, c.Target,
 		strings.NewReader(c.Body))
@@ -65,7 +65,7 @@ func Serve(t *testing.T, h http.Handler, c Case) []byte {
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	return Format(w.Result().StatusCode, w.Result().Header, w.Body.Bytes())
+	return Format(w.Code, w.Result().Header, w.Body.Bytes())
 }
 
 // Format writes an answer as a golden file holds it.

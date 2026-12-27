@@ -144,7 +144,7 @@ func TestRunFS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	fsys := runFS{root.FS()}
 	if f, err := fsys.Open("a.txt"); err != nil {
 		t.Errorf("a.txt: %v", err)

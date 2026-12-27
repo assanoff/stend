@@ -184,7 +184,7 @@ func TestOpenRunDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if b, err := fs.ReadFile(root.FS(), "report/index.html"); err != nil ||
 		string(b) != "ok" {
 		t.Errorf("report/index.html: %q, %v", b, err)

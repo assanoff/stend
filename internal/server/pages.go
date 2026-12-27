@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/a-h/templ"
@@ -58,11 +59,11 @@ func (s *Server) addProjectPage(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	var v ui.ProjectsView
 	p, err := s.addProjectForm(r)
-	var bad badInput
+	bad, isBad := errors.AsType[badInput](err)
 	switch {
 	case err == nil:
 		v.Added = "Added the project " + p.Name + ": " + p.Dir
-	case errors.As(err, &bad):
+	case isBad:
 		status, v.Error = http.StatusBadRequest, bad.Error()
 		v.Dir = r.PostFormValue("dir")
 	default:
@@ -161,7 +162,7 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 	for _, p := range projects {
 		v.Projects = append(v.Projects, p.Name)
 	}
-	if v.Project != "" && !hasProject(projects, v.Project) {
+	if v.Project != "" && !slices.Contains(v.Projects, v.Project) {
 		v.Projects = append(v.Projects, v.Project)
 	}
 	f, err := runFilter(q)
@@ -182,16 +183,6 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 	v.RowsHTML = runsBody(runs, false)
 	v.Events = runsEvents(v.Project, v.Status, v.Limit)
 	s.render(w, r, http.StatusOK, ui.RunsPage(v))
-}
-
-// hasProject tells whether projects hold the project name.
-func hasProject(projects []history.Project, name string) bool {
-	for _, p := range projects {
-		if p.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // runsEvents returns the URL of the live events of the runs list of the

@@ -1,9 +1,10 @@
 package scenario
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -15,12 +16,12 @@ func Marshal(s *Scenario) ([]byte, error) {
 
 // Discover finds scenarios under <root>/scenarios (*.scenario.yaml files, sorted).
 func Discover(root string) ([]string, error) {
-	dir := filepath.Join(root, "scenarios")
-	matches, err := filepath.Glob(filepath.Join(dir, "*.scenario.yaml"))
+	matches, err := filepath.Glob(filepath.Join(root, "scenarios",
+		"*.scenario.yaml"))
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(matches)
+	slices.Sort(matches)
 	return matches, nil
 }
 
@@ -30,5 +31,9 @@ func Load(path string) (*Scenario, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Parse(data)
+	s, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse the scenario %s: %w", path, err)
+	}
+	return s, nil
 }

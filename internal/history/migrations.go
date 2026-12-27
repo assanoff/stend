@@ -93,7 +93,7 @@ func migrateSchema(ctx context.Context, db *dbx.DB,
 	// holds the lock sets it: processes that switch a new file to WAL at
 	// once fail with SQLITE_BUSY, which no busy timeout waits out.
 	if err := dbx.Exec(ctx, db, "PRAGMA journal_mode = WAL"); err != nil {
-		return fmt.Errorf("journal mode: %w", err)
+		return fmt.Errorf("switch %s to WAL: %w", path, err)
 	}
 	m, err := migrate.New(db.DB.DB, migrations(),
 		migrate.WithDialect(migrate.SQLite3))
@@ -110,7 +110,8 @@ func checkVersion(ctx context.Context, db *dbx.DB, path string,
 	want int64) (bool, error) {
 	have, err := schemaVersion(ctx, db)
 	if err != nil {
-		return false, fmt.Errorf("schema version: %w", err)
+		return false, fmt.Errorf("read the schema version of %s: %w", path,
+			err)
 	}
 	if have > want {
 		return false, fmt.Errorf("%s has schema version %d, newer than "+

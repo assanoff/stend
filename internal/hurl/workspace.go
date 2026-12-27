@@ -3,7 +3,7 @@ package hurl
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -45,7 +45,7 @@ func DiscoverWorkspace(root string) (*Workspace, error) {
 		return ws, nil
 	}
 
-	entries, err := os.ReadDir(abs)
+	entries, err := os.ReadDir(abs) // sorted by name
 	if err != nil {
 		return nil, err
 	}
@@ -58,27 +58,21 @@ func DiscoverWorkspace(root string) (*Workspace, error) {
 			ws.Services = append(ws.Services, Service{Name: e.Name(), Dir: dir, Collection: col})
 		}
 	}
-	sort.Slice(ws.Services, func(i, j int) bool { return ws.Services[i].Name < ws.Services[j].Name })
 	return ws, nil
 }
 
 // discoverIfBundle returns the Collection if <dir>/tests exists and contains
 // at least one suite with *.hurl files; otherwise nil.
 func discoverIfBundle(dir string) *Collection {
-	fi, err := os.Stat(filepath.Join(dir, "tests"))
-	if err != nil || !fi.IsDir() {
-		return nil
-	}
 	col, err := Discover(dir)
-	if err != nil || col == nil {
+	if err != nil {
 		return nil
 	}
-	for _, s := range col.Suites {
-		if len(s.Files) > 0 {
-			return col
-		}
+	hasFiles := func(s Suite) bool { return len(s.Files) > 0 }
+	if !slices.ContainsFunc(col.Suites, hasFiles) {
+		return nil
 	}
-	return nil
+	return col
 }
 
 // Service returns the service with the given name (nil if there is none).

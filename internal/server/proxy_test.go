@@ -124,7 +124,7 @@ func (b *proxyBed) up(id string, h http.Handler) *httptest.Server {
 
 // get sends GET url to the server and returns the answer.
 func (b *proxyBed) get(url string) answer {
-	return serve(b.s.Handler(), httptest.NewRequest("GET", url, nil))
+	return serve(b.s.handler, httptest.NewRequest("GET", url, nil))
 }
 
 // named answers the name of the sidecar.
@@ -199,7 +199,7 @@ func TestProxy_Request(t *testing.T) {
 				strings.NewReader(tt.body))
 			req.Header.Set("HX-Request", "true")
 			req.Header.Set("X-Forwarded-For", "10.9.9.9") // not passed on
-			a := serve(b.s.Handler(), req)
+			a := serve(b.s.handler, req)
 			got := decodeAs[echoed](t, a, http.StatusCreated)
 			if got != tt.want {
 				t.Errorf("the sidecar got %+v, want %+v", got, tt.want)
@@ -310,7 +310,7 @@ func TestProxy_CrossOrigin(t *testing.T) {
 			for k, v := range tt.header {
 				req.Header.Set(k, v)
 			}
-			a := serve(b.s.Handler(), req)
+			a := serve(b.s.handler, req)
 			mu.Lock()
 			reached := len(got) > 0
 			mu.Unlock()
@@ -339,7 +339,7 @@ func TestProxy_SSE(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			rc := http.NewResponseController(w)
 			for i := 1; ; i++ {
-				fmt.Fprintf(w, "data: event %d\n\n", i)
+				_, _ = fmt.Fprintf(w, "data: event %d\n\n", i)
 				if err := rc.Flush(); err != nil {
 					return
 				}
@@ -350,7 +350,7 @@ func TestProxy_SSE(t *testing.T) {
 				}
 			}
 		}))
-	front := httptest.NewServer(b.s.Handler())
+	front := httptest.NewServer(b.s.handler)
 	t.Cleanup(front.Close) // after the stream is closed
 
 	resp := openStream(t, front.URL+"/live", "orders.localhost:7070")
