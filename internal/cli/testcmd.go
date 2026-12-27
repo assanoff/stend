@@ -154,8 +154,8 @@ func (c *testCommand) bringUp(ctx context.Context, s *stands,
 		cmd.Source = cmp.Or(c.Source, env.Source)
 		cmd.FixedPorts = env.FixedPorts
 		cmd.NoCover = !env.Cover
-		fmt.Fprintf(s.stderr, "[INFO] %s is up: building it again, compose "+
-			"recreates what changed\n", env.ID())
+		_, _ = fmt.Fprintf(s.stderr, "[INFO] %s is up: building it again, "+
+			"compose recreates what changed\n", env.ID())
 	}
 	up, err = cmd.start(ctx, s)
 	return up, err == nil, err
@@ -168,11 +168,11 @@ func (c *testCommand) asItRuns(s *stands, env *environ.Env,
 	if !c.NoBuild || !running(env, services) {
 		return false
 	}
-	fmt.Fprintf(s.stderr, "[INFO] --no-build: testing %s as it runs, "+
+	_, _ = fmt.Fprintf(s.stderr, "[INFO] --no-build: testing %s as it runs, "+
 		"without building the sources again\n", env.ID())
 	if c.Source != "" {
-		fmt.Fprintf(s.stderr, "[WARN] --source %s: not used, --no-build "+
-			"leaves %s with the build it has\n", c.Source, env.ID())
+		_, _ = fmt.Fprintf(s.stderr, "[WARN] --source %s: not used, "+
+			"--no-build leaves %s with the build it has\n", c.Source, env.ID())
 	}
 	return true
 }
@@ -199,11 +199,11 @@ func (c *testCommand) where(ctx context.Context, s *stands,
 	defer cancel()
 	services, err := s.driver.Services(ctx, env)
 	if err != nil {
-		fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
+		_, _ = fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
 	} else {
 		printStand(s.stdout, env.ID()+" stays up", env.Manifest, services)
 	}
-	fmt.Fprintf(s.stdout, "Remove it with: %s\n", downHint(env))
+	_, _ = fmt.Fprintf(s.stdout, "Remove it with: %s\n", downHint(env))
 }
 
 // downHint returns the command that removes the stand env from the

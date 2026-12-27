@@ -22,9 +22,9 @@ import (
 
 // logsCommand is `stend logs`.
 type logsCommand struct {
-	Name   string `long:"name" value-name:"NAME" description:"the log of the copy of the stand named NAME"`
+	Name   string `long:"name" value-name:"NAME" description:"print the log of the copy of the stand named NAME"`
 	Follow bool   `short:"f" long:"follow" description:"keep printing new lines until Ctrl-C"`
-	Tail   int    `short:"n" long:"tail" value-name:"N" description:"only the last N lines of each container; 0 prints all of them"`
+	Tail   int    `short:"n" long:"tail" value-name:"N" description:"print only the last N lines of each container; 0 prints all of them"`
 	Args   struct {
 		Service string `positional-arg-name:"SERVICE" description:"the service; default: all of them"`
 	} `positional-args:"yes"`
@@ -41,7 +41,7 @@ type execCommand struct {
 
 // restartCommand is `stend restart`.
 type restartCommand struct {
-	Name string `long:"name" value-name:"NAME" description:"in the copy of the stand named NAME"`
+	Name string `long:"name" value-name:"NAME" description:"restart it in the copy of the stand named NAME"`
 	Args struct {
 		Service string `positional-arg-name:"SERVICE" description:"the service to restart; default: the application, app.service of the manifest"`
 	} `positional-args:"yes"`
@@ -49,7 +49,7 @@ type restartCommand struct {
 
 // openCommand is `stend open`.
 type openCommand struct {
-	Name string `long:"name" value-name:"NAME" description:"of the copy of the stand named NAME"`
+	Name string `long:"name" value-name:"NAME" description:"open that of the copy of the stand named NAME"`
 	Args struct {
 		What string `positional-arg-name:"app|report|coverage" description:"the application, the latest report or the coverage report; default: the UI of the sidecar"`
 	} `positional-args:"yes"`
@@ -97,11 +97,8 @@ func (c *logsCommand) run(ctx context.Context, s *stands) error {
 		return fmt.Errorf("--tail %d: want a number of lines, or 0 for all "+
 			"of them", c.Tail)
 	}
-	env, err := s.find(c.Name)
+	env, _, err := s.live(ctx, c.Name)
 	if err != nil {
-		return err
-	}
-	if _, err := stand.LiveServices(ctx, s.driver, env); err != nil {
 		return err
 	}
 	opts := environ.LogsOptions{Follow: c.Follow, Tail: c.Tail}
@@ -112,11 +109,7 @@ func (c *logsCommand) run(ctx context.Context, s *stands) error {
 // other than 0 ends stend with that code. It gets a terminal when stend
 // runs in one, as compose exec gives it.
 func (c *execCommand) run(ctx context.Context, s *stands) error {
-	env, err := s.find(c.Name)
-	if err != nil {
-		return err
-	}
-	services, err := stand.LiveServices(ctx, s.driver, env)
+	env, services, err := s.live(ctx, c.Name)
 	if err != nil {
 		return err
 	}
@@ -139,15 +132,11 @@ func (c *execCommand) run(ctx context.Context, s *stands) error {
 // run restarts the container of the service, waits until it is ready and
 // prints the addresses of the stand: a published port may have changed.
 func (c *restartCommand) run(ctx context.Context, s *stands) error {
-	env, err := s.find(c.Name)
+	env, services, err := s.live(ctx, c.Name)
 	if err != nil {
 		return err
 	}
 	service := cmp.Or(c.Args.Service, env.Manifest.App.Service)
-	services, err := stand.LiveServices(ctx, s.driver, env)
-	if err != nil {
-		return err
-	}
 	if _, err := stand.RunningService(env, services, service); err != nil {
 		return err
 	}
@@ -192,7 +181,7 @@ func (c *openCommand) run(ctx context.Context, s *stands) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(s.stdout, "Opening %s\n", url)
+	_, _ = fmt.Fprintf(s.stdout, "Opening %s\n", url)
 	return s.browse(url)
 }
 

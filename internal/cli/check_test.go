@@ -483,7 +483,7 @@ func TestCheck_NoManifest(t *testing.T) {
 		f := &fakeDocker{}
 		s, _, out := checkStands(t, files, f)
 		err := (&checkCommand{}).run(context.Background(), s)
-		if !errors.Is(err, manifest.ErrNotFound) ||
+		if err == nil || !errors.Is(err, manifest.ErrNotFound) ||
 			!strings.HasSuffix(err.Error(), "no .stend/stend.yaml here or "+
 				"above: stend init writes one, -C names the directory of a "+
 				"project") {

@@ -30,9 +30,9 @@ type runsCommand struct {
 
 // runsListCmd is `stend runs list`.
 type runsListCmd struct {
-	Project string `long:"project" value-name:"NAME" description:"only the runs of the project NAME"`
-	Limit   int    `long:"limit" value-name:"N" default:"20" description:"the newest N runs"`
-	All     bool   `long:"all" description:"every run, not only the newest --limit"`
+	Project string `long:"project" value-name:"NAME" description:"list only the runs of the project NAME"`
+	Limit   int    `long:"limit" value-name:"N" default:"20" description:"list the newest N runs"`
+	All     bool   `long:"all" description:"list every run, not only the newest --limit"`
 }
 
 func (c *runsListCmd) Execute(args []string) error {
@@ -107,10 +107,10 @@ func (c *runsListCmd) run(ctx context.Context, s *history.Store,
 	}
 	if len(runs) == 0 {
 		if c.Project != "" {
-			fmt.Fprintf(w, "no runs of the project %s\n", c.Project)
+			_, _ = fmt.Fprintf(w, "no runs of the project %s\n", c.Project)
 			return nil
 		}
-		fmt.Fprintln(w, "no runs")
+		_, _ = fmt.Fprintln(w, "no runs")
 		return nil
 	}
 	rows := [][]string{
@@ -201,7 +201,7 @@ func printTable(w io.Writer, rows [][]string) {
 			b.WriteString(c)
 			b.WriteString(strings.Repeat(" ", widths[i]-cellWidth(c)+2))
 		}
-		fmt.Fprintln(w, strings.TrimRight(b.String(), " "))
+		_, _ = fmt.Fprintln(w, strings.TrimRight(b.String(), " "))
 	}
 }
 
@@ -234,16 +234,16 @@ func (c *runsShowCmd) run(ctx context.Context, s *history.Store,
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, f := range runFields(r, now) {
-		fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w)
 	if err := printResults(w, r.Results); err != nil {
 		return err
 	}
-	fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w)
 	return printRunFiles(w, r, s.RunDir(r.ID))
 }
 
@@ -310,7 +310,7 @@ func runStatusText(r history.Run) string {
 // matrix carry their variants.
 func printResults(w io.Writer, results []history.Result) error {
 	if len(results) == 0 {
-		fmt.Fprintln(w, "no results")
+		_, _ = fmt.Fprintln(w, "no results")
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -322,7 +322,7 @@ func printResults(w io.Writer, results []history.Result) error {
 		matrix := slices.ContainsFunc(list, func(r history.Result) bool {
 			return r.Variant != ""
 		})
-		fmt.Fprintln(tw, suite.Name)
+		_, _ = fmt.Fprintln(tw, suite.Name)
 		for _, res := range list {
 			mark := "ok"
 			if !res.OK {
@@ -335,8 +335,8 @@ func printResults(w io.Writer, results []history.Result) error {
 			case matrix:
 				file += "\t"
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%d/%d asserts\t%d ms\n", mark, file,
-				res.AssertsOK, res.Asserts, res.TimeMS)
+			_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d/%d asserts\t%d ms\n",
+				mark, file, res.AssertsOK, res.Asserts, res.TimeMS)
 		}
 	}
 	return tw.Flush()
@@ -360,14 +360,14 @@ func printRunFiles(w io.Writer, r history.Run, dir string) error {
 		{kept.Log, row{"log", log}},
 	} {
 		if f.kept {
-			fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
+			_, _ = fmt.Fprintf(tw, "%s\t%s\n", f.name, f.value)
 		}
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 	if note := kept.Note(r); note != "" {
-		fmt.Fprintln(w, note)
+		_, _ = fmt.Fprintln(w, note)
 	}
 	return nil
 }

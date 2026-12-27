@@ -6,21 +6,20 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/manifest"
 )
 
-// suiteCommand is `stend suite`: the single suite orchestrator. Discovery and
-// runs use the internal/hurl engine. Understands the [matrix] section.
-// Aggregates the runs and returns a non-zero exit code on failures (without
-// masking). Run it from the project directory. Without .stend/stend.yaml (or
-// with STEND_MANIFEST=0) DB resets (before/between) and app restarts for
-// app-env go through make and hurl runs on this machine; with it the suites
-// run inside the stand of the manifest (see stand.go).
+// suiteCommand is `stend suite`: it runs the suites of the project with their
+// resets and matrices, and a failed file is an error once all of them ran.
+// Without .stend/stend.yaml, or with STEND_MANIFEST=0, make remigrates the
+// database and restarts the application, and hurl runs on this machine; with
+// it the suites run inside the stand of the manifest (see stand.go).
 type suiteCommand struct {
-	clientOpts
+	URL string `long:"url" env:"STEND_URL" value-name:"URL" description:"base URL of the stend API, without .stend/stend.yaml (default http://localhost:8081)"`
 	suiteOpts
 	// skipCover leaves out the coverage report after the run, and with it
 	// the restart of the application: stend test without --report.
@@ -32,12 +31,12 @@ type suiteCommand struct {
 
 // suiteOpts are the flags of stend suite that stend test takes too.
 type suiteOpts struct {
-	Verbose bool   `long:"verbose" short:"v" description:"verbose hurl output"`
-	Report  bool   `long:"report"  short:"r" description:"HTML, JSON and JUnit (junit.xml) reports in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
+	Verbose bool   `long:"verbose" short:"v" description:"print verbose hurl output"`
+	Report  bool   `long:"report"  short:"r" description:"write HTML, JSON and JUnit (junit.xml) reports in report/, with a link to it at the end; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
 	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
 
 	Only []string `long:"only" value-name:"SUITE" description:"run only this suite (02.orders) or .hurl file of a suite (02.orders/01.create.hurl), with the resets and the matrix of the suite (repeatable; they run in the order of the project); default: every suite"`
-	Vars []string `long:"vars" description:"path to --variables-file (repeatable — overlay stack, later wins; otherwise vars.env of each suite)"`
+	Vars []string `long:"vars" value-name:"FILE" description:"take the variables of FILE in place of vars.env of each suite (repeatable, the later wins)"`
 }
 
 // noSuites returns an error for the arguments args of the command cmd, which
@@ -114,31 +113,27 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 	if c.Report {
 		report = t.report
 	}
-	root := t.root
-	suites, err := c.suites(root)
+	suites, err := c.suites(t.root)
 	if err != nil {
 		return err
 	}
-	names := make([]string, len(suites))
-	for i, s := range suites {
-		names[i] = s.Name
-	}
-	fmt.Fprintf(t.stderr, "[INFO] Suites: %v\n", names)
+	_, _ = fmt.Fprintf(t.stderr, "[INFO] Suites: %v\n", suiteNames(suites))
 	if err := t.checkResets(suites); err != nil {
 		return err
 	}
 
 	// Without a manifest the stend is at --url; with one it is the sidecar.
-	base := c.base()
-	var st testedStand = makeStand{root: root, base: base, stdout: t.stdout,
-		stderr: t.stderr}
-	ms, err := t.openStand(ctx)
-	if err != nil {
-		return err
-	}
-	if ms != nil {
+	base := baseURL(c.URL)
+	var st testedStand = makeStand{root: t.root, base: base,
+		stdout: t.stdout, stderr: t.stderr}
+	var ms *manifestStand
+	if t.env != nil {
+		if ms, err = t.openStand(ctx); err != nil {
+			return err
+		}
 		defer ms.close()
-		fmt.Fprintf(t.stderr, "[INFO] Stand: %s, stend at %s\n", t.env.ID(), ms.base)
+		_, _ = fmt.Fprintf(t.stderr, "[INFO] Stand: %s, stend at %s\n",
+			t.env.ID(), ms.base)
 		st, base = ms, ms.base
 	}
 	ran, err := c.loop(ctx, t, st, base, suites, rec)
@@ -149,7 +144,7 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target,
 	case ms == nil || ctx.Err() != nil:
 	case c.skipCover:
 		if t.env.Cover {
-			fmt.Fprintln(t.stderr, "[INFO] coverage: skipped; "+
+			_, _ = fmt.Fprintln(t.stderr, "[INFO] coverage: skipped; "+
 				"--report builds it")
 		}
 	case t.cover(ctx, ms):
@@ -169,9 +164,9 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
 	rep := newReporter(base, t.root, rec, t.stderr)
 	files, total := fileRuns(suites)
 	rec.start(total)
-	rep.start(files, total)
+	rep.start(ctx, files, total)
 	finished := false
-	defer func() { rep.end(!finished) }()
+	defer func() { rep.end(ctx, !finished) }()
 
 	ran, err := c.runSuites(ctx, t, st, rep, suiteQueue(suites))
 	if err != nil {
@@ -182,6 +177,15 @@ func (c *suiteCommand) loop(ctx context.Context, t *target, st testedStand,
 		printReportLink(t.stdout, t.report)
 	}
 	return ran, printTotals(t.stdout, ran)
+}
+
+// suiteNames returns the names of suites.
+func suiteNames(suites []hurl.Suite) []string {
+	names := make([]string, len(suites))
+	for i, s := range suites {
+		names[i] = s.Name
+	}
+	return names
 }
 
 // fileRuns returns the files of suites and the number of their runs: files ×
@@ -224,13 +228,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 		// also after an error or a Ctrl-C: the report has the files that ran
 		defer func() { ran.reportErr = st.saveReport(ctx) }()
 	}
-	opts := hurl.Options{Mode: hurl.ModeTest, VarFiles: c.Vars}
-	if c.Verbose {
-		opts.Mode = hurl.ModeVerbose
-	}
-	if c.Report {
-		opts.Mode = hurl.ModeReport
-	}
+	opts := hurlOptions(c.Vars, c.Verbose, c.Report)
 
 	// runFiles runs the suite files with the before and between resets,
 	// injecting the variant's extra variables (extra) as --variable; variant
@@ -248,8 +246,8 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 					return fmt.Errorf("reset between=%q (%s): %w", s.Between, s.Name, err)
 				}
 			}
-			fmt.Fprintf(t.stderr, "[INFO] Running %s\n", f)
-			rep.running(f)
+			_, _ = fmt.Fprintf(t.stderr, "[INFO] Running %s\n", f)
+			rep.running(ctx, f)
 			outcome, err := hurl.RunFile(ctx, f, o)
 			if err != nil {
 				return err
@@ -257,7 +255,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 			if ctx.Err() != nil {
 				return fmt.Errorf("interrupted at %s", f)
 			}
-			rep.done(f, variant, outcome)
+			rep.done(ctx, f, variant, outcome)
 			if outcome.OK {
 				ran.passed++
 			} else {
@@ -275,23 +273,21 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 			}
 			continue
 		}
-		// Run once per matrix variant.
 		if dropped > 0 {
-			fmt.Fprintf(t.stderr, "[WARN] %s: matrix truncated to %d, %d dropped\n", s.Name, hurl.MaxMatrixVariants, dropped)
+			_, _ = fmt.Fprintf(t.stderr, "[WARN] %s: matrix truncated to %d, "+
+				"%d dropped\n", s.Name, hurl.MaxMatrixVariants, dropped)
 		}
-		fmt.Fprintf(t.stderr, "[INFO] %s: matrix, %d variant(s)\n", s.Name, len(variants))
-		appEnvSet := make(map[string]bool, len(s.AppEnv))
-		for _, k := range s.AppEnv {
-			appEnvSet[k] = true
-		}
+		_, _ = fmt.Fprintf(t.stderr, "[INFO] %s: matrix, %d variant(s)\n",
+			s.Name, len(variants))
 		usedAppEnv := false
 		for _, v := range variants {
-			fmt.Fprintf(t.stderr, "[INFO] ── %s variant: %s ──\n", s.Name, v.Label)
-			// split the pairs into hurl variables and application env (app-env).
+			_, _ = fmt.Fprintf(t.stderr, "[INFO] ── %s variant: %s ──\n",
+				s.Name, v.Label)
+			// the keys of env in suite.conf go to the application, not to hurl
 			var hurlExtra, appEnv []string
 			for _, kv := range v.Vars {
 				name, _, _ := strings.Cut(kv, "=")
-				if appEnvSet[name] {
+				if slices.Contains(s.AppEnv, name) {
 					appEnv = append(appEnv, kv)
 				} else {
 					hurlExtra = append(hurlExtra, kv)
@@ -320,7 +316,7 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target,
 // printTotals prints the last line of a run that ran all its files to w;
 // failed files are its error, and so is a report that could not be saved.
 func printTotals(w io.Writer, ran suiteTotals) error {
-	fmt.Fprintf(w, "SUITE: passed=%d failed=%d (files=%d)\n", ran.passed,
+	_, _ = fmt.Fprintf(w, "SUITE: passed=%d failed=%d (files=%d)\n", ran.passed,
 		ran.failed, ran.passed+ran.failed)
 	switch {
 	case ran.reportErr != nil:
@@ -366,6 +362,6 @@ func (e *reportError) Unwrap() []error {
 // printReportLink prints a file:// link to the HTML report in dir to w.
 func printReportLink(w io.Writer, dir string) {
 	if abs, err := filepath.Abs(filepath.Join(dir, "index.html")); err == nil && hurl.FileExists(abs) {
-		fmt.Fprintf(w, "[REPORT] HTML report: file://%s\n", abs)
+		_, _ = fmt.Fprintf(w, "[REPORT] HTML report: file://%s\n", abs)
 	}
 }

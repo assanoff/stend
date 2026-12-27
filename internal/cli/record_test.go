@@ -35,9 +35,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Setenv("STEND_HOME", home)
+	_ = os.Setenv("STEND_HOME", home)
 	code := m.Run()
-	os.RemoveAll(home)
+	_ = os.RemoveAll(home)
 	os.Exit(code)
 }
 
@@ -60,7 +60,7 @@ func openHistory(t *testing.T, home string) *history.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 
@@ -124,7 +124,7 @@ func TestRecord_Suites(t *testing.T) {
 			tb.open(t, "")
 			began := time.Now()
 
-			err := (&suiteCommand{clientOpts: clientOpts{URL: tb.url}}).
+			err := (&suiteCommand{URL: tb.url}).
 				run(context.Background(), tb.tg)
 
 			if err == nil || err.Error() != "2 file(s) failed" {
@@ -592,7 +592,7 @@ func TestRecord_Aborted(t *testing.T) {
 		}
 		tb.open(t, "")
 
-		err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(ctx, tb.tg)
+		err := (&suiteCommand{Report: true}).run(ctx, tb.tg)
 
 		if err == nil || !strings.HasPrefix(err.Error(), "interrupted at ") {
 			t.Fatalf("err = %v, want interrupted", err)
@@ -663,7 +663,7 @@ func TestRecord_BusyStand(t *testing.T) {
 		}
 
 		tb.open(t, "b")
-		if err := (&suiteCommand{suiteOpts: suiteOpts{Name: "b"}}).run(context.Background(),
+		if err := (&suiteCommand{Name: "b"}).run(context.Background(),
 			tb.tg); err != nil {
 			t.Fatalf("a copy of a busy stand: %v", err)
 		}
@@ -683,7 +683,7 @@ func TestRecord_BusyStand(t *testing.T) {
 		busy(t, home, root, "")
 		tb.open(t, "")
 
-		err := (&suiteCommand{clientOpts: clientOpts{URL: tb.url}}).
+		err := (&suiteCommand{URL: tb.url}).
 			run(context.Background(), tb.tg)
 
 		if err != nil {
@@ -735,7 +735,7 @@ func TestRecord_Copies(t *testing.T) {
 	}
 	tb.open(t, "")
 
-	if err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(),
+	if err := (&suiteCommand{Report: true}).run(context.Background(),
 		tb.tg); err != nil {
 		t.Fatal(err)
 	}
@@ -799,7 +799,7 @@ func TestRecord_WriteFails(t *testing.T) {
 		return 0
 	}
 	tb.open(t, "")
-	if err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(),
+	if err := (&suiteCommand{Report: true}).run(context.Background(),
 		tb.tg); err != nil {
 		t.Fatal(err)
 	}
@@ -818,7 +818,7 @@ func TestRecord_WriteFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(runsDir, 0o755) })
 	tb.open(t, "")
-	err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(), tb.tg)
+	err := (&suiteCommand{Report: true}).run(context.Background(), tb.tg)
 
 	if err != nil {
 		t.Fatal(err)
@@ -861,7 +861,7 @@ func TestRecord_NoReportBeforeAFile(t *testing.T) {
 	home := bedHome(t, tb)
 	tb.open(t, "")
 
-	err := (&suiteCommand{clientOpts: clientOpts{URL: tb.url},
+	err := (&suiteCommand{URL: tb.url,
 		Report: true}).run(context.Background(), tb.tg)
 
 	if err == nil {

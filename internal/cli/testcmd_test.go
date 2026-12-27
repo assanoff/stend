@@ -102,7 +102,11 @@ func TestTest_NotUp(t *testing.T) {
 	if got := tc.ev.list(t, tc.root); !slices.Equal(got, want) {
 		t.Errorf("events %q, want %q", got, want)
 	}
-	addr, _ := tc.d.services[tc.id][1].Addr(8081)
+	services := tc.d.services[tc.id]
+	if len(services) < 2 {
+		t.Fatalf("services %v, want the application and the sidecar", services)
+	}
+	addr, _ := services[1].Addr(8081)
 	wantOut := "SUITE: passed=1 failed=0 (files=1)\n" +
 		lastLines(tc.id, addr, "stend down")
 	if out != wantOut {
@@ -296,7 +300,7 @@ func TestTest_Coverage(t *testing.T) {
 			return coverage.Summary{}, nil
 		}
 		c := &testCommand{NoBuild: true,
-			suiteOpts: suiteOpts{Report: report}}
+			Report: report}
 		_, errOut, err := tc.run(t, c)
 		if err != nil {
 			t.Fatal(err)
@@ -321,7 +325,7 @@ func TestTest_Coverage(t *testing.T) {
 func TestTest_Name(t *testing.T) {
 	tc := newTestCase(t, standManifest, "01.a.hurl", "b", false)
 	out, _, err := tc.run(t,
-		&testCommand{suiteOpts: suiteOpts{Name: "b"}})
+		&testCommand{Name: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}

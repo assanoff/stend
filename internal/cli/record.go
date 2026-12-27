@@ -112,10 +112,10 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 		return err
 	}
 	r.project = p.ID
-	standID, copyName := "", ""
+	standID, name := "", ""
 	if t.env != nil {
-		standID, copyName = t.env.ID(), t.env.Name
-		err := r.store.EnsureEnv(r.ctx, standID, p.ID, ref.Dir, copyName)
+		standID, name = t.env.ID(), t.env.Name
+		err := r.store.EnsureEnv(r.ctx, standID, p.ID, ref.Dir, name)
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func (r *recorder) create(ctx context.Context, t *target) error {
 		ProjectID:    p.ID,
 		Dir:          ref.Dir,
 		Stand:        standID,
-		Name:         copyName,
+		Name:         name,
 		Revision:     rev,
 		Dirty:        dirty,
 		StendVersion: version.String(),
@@ -329,8 +329,8 @@ func (r *recorder) finish(err error, report, coverReport string) {
 // and the error to record. A report that could not be saved does not change
 // how the files went: the run passed or failed, with that error.
 func runStatus(err error) (history.Status, string) {
-	var failed filesFailed
 	report, noReport := errors.AsType[*reportError](err)
+	_, failed := errors.AsType[filesFailed](err)
 	switch {
 	case err == nil:
 		return history.Passed, ""
@@ -338,7 +338,7 @@ func runStatus(err error) (history.Status, string) {
 		return history.Failed, report.err.Error()
 	case noReport:
 		return history.Passed, report.err.Error()
-	case errors.As(err, &failed):
+	case failed:
 		return history.Failed, ""
 	}
 	return history.Aborted, err.Error()
@@ -411,7 +411,8 @@ func (r *recorder) warnOnce() {
 
 // warnHistory prints the warning of err, an error of the history, to w.
 func warnHistory(w io.Writer, err error) {
-	fmt.Fprintf(w, "[WARN] history: %s; the run goes on unrecorded\n", err)
+	_, _ = fmt.Fprintf(w, "[WARN] history: %s; the run goes on "+
+		"unrecorded\n", err)
 }
 
 // skipInReport tells whether the entry name at the top of a report
@@ -427,8 +428,8 @@ func skipInReport(name string) bool {
 // symbolic links and other files are left out. A missing src copies
 // nothing.
 func copyTree(src, dst string, skip func(name string) bool) error {
-	if real, err := filepath.EvalSymlinks(src); err == nil {
-		src = real
+	if dir, err := filepath.EvalSymlinks(src); err == nil {
+		src = dir
 	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry,
 		err error) error {
@@ -466,13 +467,13 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
+		_ = out.Close()
 		return err
 	}
 	return out.Close()

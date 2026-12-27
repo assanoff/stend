@@ -120,12 +120,12 @@ func (c *testCommand) parallel(ctx context.Context, s *stands, t *target,
 		case sc.up:
 			c.where(ctx, s, env)
 		case sc.tried:
-			fmt.Fprintf(s.stdout, "%s did not come up\nRemove it with: %s\n",
-				env.ID(), downHint(env))
+			_, _ = fmt.Fprintf(s.stdout, "%s did not come up\n"+
+				"Remove it with: %s\n", env.ID(), downHint(env))
 		}
 	}
 	if shown > 1 {
-		fmt.Fprintf(s.stdout, "Remove all of them with: %s\n",
+		_, _ = fmt.Fprintf(s.stdout, "Remove all of them with: %s\n",
 			downHint(t.env))
 	}
 	return err
@@ -171,7 +171,7 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 	if err := t.checkResets(suites); err != nil {
 		return "", err
 	}
-	fmt.Fprintf(s.stderr, "[INFO] %d suites on %d copies of the stand\n",
+	_, _ = fmt.Fprintf(s.stderr, "[INFO] %d suites on %d copies of the stand\n",
 		len(suites), len(copies))
 	if err := c.bringUpCopies(ctx, s, copies); err != nil {
 		return "", err
@@ -200,13 +200,13 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 		}
 		defer ms.close()
 		sc.ms = ms
-		fmt.Fprintf(sc.t.stderr, "[INFO] Stand: %s, stend at %s\n",
+		_, _ = fmt.Fprintf(sc.t.stderr, "[INFO] Stand: %s, stend at %s\n",
 			sc.t.env.ID(), ms.base)
 		// which files the copy will run is not known: none is shown queued
 		rep := newReporter(ms.base, sc.t.root, rec, sc.t.stderr)
-		rep.start(nil, total)
+		rep.start(ctx, nil, total)
 		sc.ran, err = suite.runSuites(ctx, sc.t, ms, rep, queue)
-		rep.end(err != nil)
+		rep.end(ctx, err != nil)
 		return err
 	})
 	totals := sumTotals(copies)
@@ -214,7 +214,7 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target,
 		merged, errMerge := mergeReports(t.report, copies, suites)
 		if errMerge != nil {
 			// the error of the run may be another: a failed file or reset
-			fmt.Fprintf(s.stderr, "[WARN] report: %v\n", errMerge)
+			_, _ = fmt.Fprintf(s.stderr, "[WARN] report: %v\n", errMerge)
 			if totals.reportErr == nil {
 				totals.reportErr = fmt.Errorf("merge the reports of the "+
 					"copies: %w", errMerge)
@@ -282,8 +282,8 @@ func longestFirst(ctx context.Context, stderr io.Writer, root string,
 	files, err := rec.fileTimes(ctx)
 	if err != nil {
 		if ctx.Err() == nil { // after a Ctrl-C the run stops: no warning
-			fmt.Fprintf(stderr, "[WARN] history: read the durations of the "+
-				"suites: %v; they run in discovery order\n", err)
+			_, _ = fmt.Fprintf(stderr, "[WARN] history: read the durations of "+
+				"the suites: %v; they run in discovery order\n", err)
 		}
 		return suites
 	}

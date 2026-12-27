@@ -1,10 +1,8 @@
 package cli
 
-// The stand of a project without a manifest, and the DB resets of `run` and
-// `suite`. Hurl discovery and runs live in the shared internal/hurl engine
-// (a single runner for CLI and UI). Without a manifest remigrate is
-// delegated to make: migrations are part of the stack's orchestration; the
-// stand of a manifest runs reset.remigrate (manifestStand, in stand.go).
+// The stand of a project without a manifest, whose migrations are a target of
+// its Makefile, and the reset both stands share. The stand of a manifest runs
+// reset.remigrate (manifestStand, in stand.go).
 
 import (
 	"context"
@@ -60,7 +58,7 @@ func reset(ctx context.Context, base, spec string, w io.Writer,
 		return err
 	}
 	if spec != "remigrate" {
-		fmt.Fprintf(w, "[WARN] suite.conf: unknown strategy %q → "+
+		_, _ = fmt.Fprintf(w, "[WARN] suite.conf: unknown strategy %q → "+
 			"remigrate\n", spec)
 	}
 	return remigrate()

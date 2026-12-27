@@ -16,7 +16,7 @@ import (
 // seedCommand is `stend seed`: it loads seeds, ready data in seeds/<name>.sql
 // beside tests/, as suites with seed in suite.conf do after a reset.
 type seedCommand struct {
-	Name string `long:"name" value-name:"NAME" description:"the database of the copy of the stand named NAME"`
+	Name string `long:"name" value-name:"NAME" description:"load them into the database of the copy of the stand named NAME"`
 	Args struct {
 		Seeds []string `positional-arg-name:"SEED" required:"1" description:"the name of a file in seeds/, without .sql"`
 	} `positional-args:"yes"`

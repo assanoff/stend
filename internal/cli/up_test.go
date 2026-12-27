@@ -18,7 +18,6 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/manifest"
-	"github.com/assanoff/stend/internal/stand"
 	"github.com/assanoff/stend/internal/version"
 )
 
@@ -139,10 +138,10 @@ func testStands(t *testing.T, dir string, d *fakeDriver) (s *stands,
 	t.Helper()
 	out, errOut = &bytes.Buffer{}, &bytes.Buffer{}
 	s = &stands{
-		Loader: stand.Loader{Environ: []string{"PATH=/usr/bin"},
-			Home: t.TempDir()},
-		dir:    dir,
-		driver: d,
+		Environ: []string{"PATH=/usr/bin"},
+		Home:    t.TempDir(),
+		dir:     dir,
+		driver:  d,
 		driverTo: func(io.Writer) environ.Driver {
 			return d
 		},
@@ -348,6 +347,9 @@ func TestUp_Started(t *testing.T) {
 	d.envs = nil
 	if err := (&psCommand{}).run(context.Background(), s); err != nil {
 		t.Fatal(err)
+	}
+	if len(d.envs) == 0 {
+		t.Fatal("ps looked at no stand")
 	}
 	check("ps", d.envs[0])
 

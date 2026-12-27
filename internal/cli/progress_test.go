@@ -63,10 +63,10 @@ func TestReporterRun(t *testing.T) {
 	ok := hurl.Outcome{OK: true, TimeMS: 13, AssertsOK: 65, AssertsTotal: 65, Requests: 5, Counted: true}
 
 	r := newReporter(s.URL, root, nil, &warn)
-	r.start([]string{a, b}, 4)
-	r.running(a)
-	r.done(a, "", ok)
-	r.end(true)
+	r.start(t.Context(), []string{a, b}, 4)
+	r.running(t.Context(), a)
+	r.done(t.Context(), a, "", ok)
+	r.end(t.Context(), true)
 
 	got := s.posted()
 	want := []hurl.Progress{
@@ -125,9 +125,9 @@ func TestReporterStendAway(t *testing.T) {
 			var warn strings.Builder
 			r := newReporter(tt.base, "/p", nil, &warn)
 
-			r.start([]string{"/p/tests/01.s/01.a.hurl"}, 1)
-			r.running("/p/tests/01.s/01.a.hurl")
-			r.end(false)
+			r.start(t.Context(), []string{"/p/tests/01.s/01.a.hurl"}, 1)
+			r.running(t.Context(), "/p/tests/01.s/01.a.hurl")
+			r.end(t.Context(), false)
 
 			if got := warn.String(); !strings.HasPrefix(got, tt.want) ||
 				strings.Count(got, "\n") != 1 {
@@ -176,8 +176,8 @@ func TestSuiteReportsProgress(t *testing.T) {
 	})
 	t.Chdir(root)
 
-	err := (&suiteCommand{clientOpts: clientOpts{URL: s.URL},
-		suiteOpts: suiteOpts{Report: true}}).Execute(nil)
+	err := (&suiteCommand{URL: s.URL,
+		Report: true}).Execute(nil)
 
 	if err == nil {
 		t.Error("suite with a failed file: no error")
@@ -219,7 +219,7 @@ func TestSuiteAbortedProgress(t *testing.T) {
 	})
 	t.Chdir(root)
 
-	err := (&suiteCommand{clientOpts: clientOpts{URL: s.URL}}).Execute(nil)
+	err := (&suiteCommand{URL: s.URL}).Execute(nil)
 
 	if err == nil {
 		t.Fatal("suite with a failed reset: no error")

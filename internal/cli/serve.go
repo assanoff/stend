@@ -23,29 +23,21 @@ import (
 	"github.com/assanoff/stend/internal/plugins/websocket"
 )
 
-// ServeCommand runs the long-lived server. It embeds core.Options so that
-// go-flags fills the configuration directly from flags and env (the skit
-// idiom).
-type ServeCommand struct {
+// serveCommand is `stend serve`: the server of the sidecar. go-flags fills
+// its core.Options from the flags and the environment.
+type serveCommand struct {
 	core.Options
 }
 
-// Execute implements flags.Commander — the entry point of the `serve` subcommand.
-func (c *ServeCommand) Execute(_ []string) error {
-	return runServe(c.Options)
-}
-
-// runServe starts the HTTP server and modules: config → logger → deps (skit
-// app) → server → app.Run (signals + graceful shutdown). opts arrive already
-// parsed by go-flags.
-func runServe(opts core.Options) error {
-	config, err := core.LoadConfig(opts)
+// Execute starts the HTTP server with its modules and serves until SIGINT or
+// SIGTERM, which skit app handles.
+func (c *serveCommand) Execute(_ []string) error {
+	config, err := core.LoadConfig(c.Options)
 	if err != nil {
 		return err
 	}
 
-	// Unified logging on the skit logger (slog). Set it as the default: the
-	// package-level slog.* calls in every module go to it; the config sets the level.
+	// The default logger too: the modules log with the package-level slog.
 	skitLogger := newSkitLogger(config.LogLevel)
 	slog.SetDefault(skitLogger)
 
@@ -53,8 +45,8 @@ func runServe(opts core.Options) error {
 
 	ctx := context.Background()
 
-	// Infrastructure dependencies via skit app: dim providers + cleanup
-	// registration in the global closer (LIFO on shutdown in app.Run).
+	// The database and the broker: the modules open them, and the closer of
+	// skit app closes them after the server.
 	d := &deps.Deps{Opts: config, Logger: skitLogger}
 	if err := app.InitDeps(d, deps.Initializers); err != nil {
 		return err
@@ -63,7 +55,6 @@ func runServe(opts core.Options) error {
 	server := core.NewServer(config, skitLogger)
 	registerPlugins(ctx, server, config, d)
 
-	// skit app.Run owns signals and graceful shutdown; it blocks until a signal.
 	if err := server.Run(ctx); err != nil {
 		return err
 	}
@@ -71,7 +62,8 @@ func runServe(opts core.Options) error {
 	return nil
 }
 
-// newSkitLogger builds the skit logger (lifecycle + modules via package-level slog).
+// newSkitLogger returns the JSON logger of a server, on stdout; a level that is
+// not known is info.
 func newSkitLogger(level string) *slog.Logger {
 	lvl := logger.LevelInfo
 	switch strings.ToLower(level) {
@@ -85,89 +77,49 @@ func newSkitLogger(level string) *slog.Logger {
 	return logger.New(os.Stdout, logger.Config{Service: "stend", Level: lvl})
 }
 
-func registerPlugins(ctx context.Context, server *core.Server, config *core.Config, d *deps.Deps) {
-	// Hurl Runner (UI) — always enabled; works when tests/ is mounted and hurl is in the image.
-	// selfBase is stend's own address: the UI calls its own /api/querier to reset
-	// the DB between matrix variants.
+// registerPlugins registers the modules that config enables. One that does not
+// start is logged, and the server goes on without it.
+func registerPlugins(ctx context.Context, server *core.Server,
+	config *core.Config, d *deps.Deps) {
+	register := func(name string, plugin core.Plugin, options map[string]any) {
+		if err := server.RegisterPlugin(plugin, true, options); err != nil {
+			slog.Error("Failed to register "+name+" plugin", "error", err)
+		}
+	}
+
+	// The runner resets the database through the querier of this stend.
 	selfBase := fmt.Sprintf("http://localhost:%d", config.Port)
-	if err := server.RegisterPlugin(hurlmod.New(config.Workspace, selfBase), true, nil); err != nil {
-		slog.Error("Failed to register Hurl plugin", "error", err)
-	}
+	register("Hurl", hurlmod.New(config.Workspace, selfBase), nil)
+	register("Scenario", scenariomod.New(config.Workspace), nil)
 
-	// Scenario Constructor (UI) — always enabled; writes to scenarios/ and compiles to .hurl.
-	if err := server.RegisterPlugin(scenariomod.New(config.Workspace), true, nil); err != nil {
-		slog.Error("Failed to register Scenario plugin", "error", err)
-	}
-
-	// MockServer Plugin (always enabled)
-	if config.Plugins.MockServer.Enabled {
-		plugin := mockserver.New()
-		pluginConfig := map[string]any{
-			"mock_port":             config.Plugins.MockServer.MockPort,
-			"history_retention":     config.Plugins.MockServer.HistoryRetention,
-			"persistence_directory": config.Plugins.MockServer.PersistenceDir,
-			"initial_mocks_file":    config.Plugins.MockServer.InitialMocksFile,
-		}
-		if err := server.RegisterPlugin(plugin, true, pluginConfig); err != nil {
-			slog.Error("Failed to register MockServer plugin", "error", err)
-		}
-	}
-
-	// Querier Plugin — Postgres pool from the shared deps (skit dbx/sqlx over pgx).
+	mocks := config.Plugins.MockServer
+	register("MockServer", mockserver.New(), map[string]any{
+		"mock_port":             mocks.MockPort,
+		"history_retention":     mocks.HistoryRetention,
+		"persistence_directory": mocks.PersistenceDir,
+		"initial_mocks_file":    mocks.InitialMocksFile,
+	})
 	if config.Plugins.Querier.Enabled {
-		plugin := querier.New(d.DB(ctx))
-		if err := server.RegisterPlugin(plugin, true, nil); err != nil {
-			slog.Error("Failed to register Querier plugin", "error", err)
-		}
+		register("Querier", querier.New(d.DB(ctx)), nil)
 	}
-
-	// Publisher Plugin — the RabbitMQ connection comes from the shared deps (skit
-	// broker/rabbitmq over go-rabbitmq) instead of being created inside the plugin.
 	if config.Plugins.Publisher.Enabled {
-		plugin := publisher.New(d.BrokerConn(ctx))
-		if err := server.RegisterPlugin(plugin, true, nil); err != nil {
-			slog.Error("Failed to register Publisher plugin", "error", err)
-		}
+		register("Publisher", publisher.New(d.BrokerConn(ctx)), nil)
 	}
-
-	// Consumer Plugin — connection from the shared deps (skit broker/rabbitmq → go-rabbitmq).
-	if config.Plugins.Consumer.Enabled {
-		plugin := consumer.New(d.BrokerConn(ctx))
-		pluginConfig := map[string]any{
-			"config_file": config.Plugins.Consumer.ConfigFile,
-		}
-		if err := server.RegisterPlugin(plugin, true, pluginConfig); err != nil {
-			slog.Error("Failed to register Consumer plugin", "error", err)
-		}
+	if cfg := config.Plugins.Consumer; cfg.Enabled {
+		register("Consumer", consumer.New(d.BrokerConn(ctx)),
+			map[string]any{"config_file": cfg.ConfigFile})
 	}
-
-	// Docker Plugin — commands in the containers of stend's own compose project
-	// (e.g. a service's CronJob task); requires the mounted Docker socket.
-	if config.Plugins.Docker.Enabled {
-		plugin := dockermod.New(config.Plugins.Docker.Socket, config.Plugins.Docker.Project)
-		if err := server.RegisterPlugin(plugin, true, nil); err != nil {
-			slog.Error("Failed to register Docker plugin", "error", err)
-		}
+	if cfg := config.Plugins.Docker; cfg.Enabled {
+		register("Docker", dockermod.New(cfg.Socket, cfg.Project), nil)
 	}
-
-	// gRPC bridge — calls of the service's gRPC API made with JSON.
 	if cfg := config.Plugins.GRPC; cfg.Enabled {
-		plugin := grpcbridge.New(cfg.Target, cfg.Descriptors)
-		if err := server.RegisterPlugin(plugin, true, nil); err != nil {
-			slog.Error("Failed to register gRPC plugin", "error", err)
-		}
+		register("gRPC", grpcbridge.New(cfg.Target, cfg.Descriptors), nil)
 	}
-
-	// WebSocket Plugin
-	if config.Plugins.WebSocket.Enabled {
-		plugin := websocket.New()
-		pluginConfig := map[string]any{
-			"ws_url":              config.Plugins.WebSocket.WSURL,
-			"token_secret":        config.Plugins.WebSocket.TokenSecret,
-			"subscription_secret": config.Plugins.WebSocket.SubscriptionSecret,
-		}
-		if err := server.RegisterPlugin(plugin, true, pluginConfig); err != nil {
-			slog.Error("Failed to register WebSocket plugin", "error", err)
-		}
+	if cfg := config.Plugins.WebSocket; cfg.Enabled {
+		register("WebSocket", websocket.New(), map[string]any{
+			"ws_url":              cfg.WSURL,
+			"token_secret":        cfg.TokenSecret,
+			"subscription_secret": cfg.SubscriptionSecret,
+		})
 	}
 }

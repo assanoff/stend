@@ -2,7 +2,7 @@ package cli
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"os"
 	"strings"
 )
@@ -11,9 +11,9 @@ import (
 // the running stend (POST /api/publisher/publish).
 type publishCommand struct {
 	sidecarOpts
-	Exchange   string `long:"exchange"    short:"e" required:"yes" description:"exchange name"`
-	RoutingKey string `long:"routing-key" short:"k" required:"yes" description:"routing key"`
-	Payload    string `long:"payload"     short:"p" required:"yes" description:"JSON body or @file"`
+	Exchange   string `long:"exchange"    short:"e" required:"yes" value-name:"NAME" description:"the exchange"`
+	RoutingKey string `long:"routing-key" short:"k" required:"yes" value-name:"KEY" description:"the routing key"`
+	Payload    string `long:"payload"     short:"p" required:"yes" value-name:"JSON|@FILE" description:"the JSON body, or @ and the file that holds it"`
 }
 
 func (c *publishCommand) Execute(_ []string) error {
@@ -22,7 +22,7 @@ func (c *publishCommand) Execute(_ []string) error {
 		return err
 	}
 	if !json.Valid(payload) {
-		return fmt.Errorf("payload is not valid JSON")
+		return errors.New("payload is not valid JSON")
 	}
 	body, err := json.Marshal(struct {
 		Exchange   string          `json:"exchange"`
@@ -32,14 +32,11 @@ func (c *publishCommand) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := c.request("POST", "/api/publisher/publish", "application/json", body)
-	if err != nil {
-		return err
-	}
-	return printBytes(out)
+	return c.send("POST", "/api/publisher/publish", "application/json", body)
 }
 
-// readMaybeFile returns the file contents if s starts with '@', otherwise s itself.
+// readMaybeFile returns the contents of the file s names after an @, else s
+// itself.
 func readMaybeFile(s string) ([]byte, error) {
 	if after, ok := strings.CutPrefix(s, "@"); ok {
 		return os.ReadFile(after)

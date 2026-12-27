@@ -212,13 +212,10 @@ func (t *target) checkResets(suites []hurl.Suite) error {
 		"none or truncate:<tables> in suite.conf", strings.Join(names, ", "))
 }
 
-// openStand returns the stand of the manifest, checked that it is up: its
-// sidecar and application run, and the sidecar's API has an address on
-// this machine. It is nil without a manifest.
+// openStand returns the stand of the manifest, which t has to have, checked
+// that it is up: its sidecar and application run, and the sidecar's API has
+// an address on this machine.
 func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
-	if t.env == nil {
-		return nil, nil
-	}
 	env, m := t.env, t.env.Manifest
 	services, err := stand.LiveServices(ctx, t.s.driver, env)
 	if err != nil {
@@ -297,8 +294,8 @@ func (s *manifestStand) remigrate(ctx context.Context) error {
 			"recreate the database")
 	}
 	for i, step := range m.Reset.Remigrate {
-		fmt.Fprintf(s.stderr, "[INFO] remigrate: %s in %s\n", environ.Shown(step.Run),
-			step.Service)
+		_, _ = fmt.Fprintf(s.stderr, "[INFO] remigrate: %s in %s\n",
+			environ.Shown(step.Run), step.Service)
 		code, err := s.driver.Exec(ctx, s.env, step.Service,
 			[]string{"sh", "-e", "-c", step.Run},
 			environ.Stdio{Stdout: s.stdout, Stderr: s.stderr})
@@ -316,7 +313,7 @@ func (s *manifestStand) remigrate(ctx context.Context) error {
 func (s *manifestStand) appEnv(ctx context.Context, vars []string) error {
 	app := s.env.Manifest.App.Service
 	if len(vars) == 0 {
-		fmt.Fprintf(s.stderr, "[INFO] app-env: recreating %s with the "+
+		_, _ = fmt.Fprintf(s.stderr, "[INFO] app-env: recreating %s with the "+
 			"environment of the compose files\n", app)
 		return s.driver.Restart(ctx, s.env, app, nil)
 	}
@@ -325,7 +322,7 @@ func (s *manifestStand) appEnv(ctx context.Context, vars []string) error {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}
-	fmt.Fprintf(s.stderr, "[INFO] app-env: recreating %s with %s\n", app,
+	_, _ = fmt.Fprintf(s.stderr, "[INFO] app-env: recreating %s with %s\n", app,
 		strings.Join(vars, " "))
 	return s.driver.Restart(ctx, s.env, app, env)
 }
@@ -356,8 +353,8 @@ func (s *manifestStand) saveReport(ctx context.Context) error {
 		if err == nil {
 			return nil
 		}
-		fmt.Fprintf(s.stderr, "[WARN] report: %v (attempt %d of %d)\n", err,
-			attempt, reportAttempts)
+		_, _ = fmt.Fprintf(s.stderr, "[WARN] report: %v (attempt %d of %d)\n",
+			err, attempt, reportAttempts)
 		if attempt == reportAttempts || ctx.Err() != nil {
 			return err
 		}
@@ -376,7 +373,7 @@ func (s *manifestStand) close() {
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
 	if err := s.hurl.Close(ctx); err != nil {
-		fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
+		_, _ = fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
 	}
 }
 
@@ -387,7 +384,7 @@ func (s *manifestStand) close() {
 func (t *target) cover(ctx context.Context, stands ...*manifestStand) bool {
 	built, err := t.buildCoverage(ctx, stands)
 	if err != nil {
-		fmt.Fprintf(t.stderr, "[WARN] coverage: %v\n", err)
+		_, _ = fmt.Fprintf(t.stderr, "[WARN] coverage: %v\n", err)
 	}
 	return built
 }
@@ -416,8 +413,8 @@ func (t *target) buildCoverage(ctx context.Context,
 		return false, nil
 	}
 	for _, s := range without {
-		fmt.Fprintf(t.stderr, "[WARN] coverage: %s runs without coverage: "+
-			"what its suites ran is not in the report\n", s.env.ID())
+		_, _ = fmt.Fprintf(t.stderr, "[WARN] coverage: %s runs without "+
+			"coverage: what its suites ran is not in the report\n", s.env.ID())
 	}
 	if t.env.Source == "" {
 		return false, fmt.Errorf("the report needs the sources of the "+
@@ -456,7 +453,7 @@ func (s *manifestStand) counts() (bool, error) {
 		return false, err
 	}
 	if len(meta) == 0 {
-		fmt.Fprintf(s.stderr, "[INFO] coverage: no counters in %s: the "+
+		_, _ = fmt.Fprintf(s.stderr, "[INFO] coverage: no counters in %s: the "+
 			"application runs without coverage\n", dir)
 	}
 	return len(meta) > 0, nil
@@ -466,8 +463,8 @@ func (s *manifestStand) counts() (bool, error) {
 // writes its counters.
 func (s *manifestStand) flushCounters(ctx context.Context) error {
 	app := s.env.Manifest.App.Service
-	fmt.Fprintf(s.stderr, "[INFO] coverage: stopping and starting %s, so "+
-		"that it writes its counters\n", app)
+	_, _ = fmt.Fprintf(s.stderr, "[INFO] coverage: stopping and starting %s, "+
+		"so that it writes its counters\n", app)
 	if err := s.driver.Stop(ctx, s.env, app); err != nil {
 		return err
 	}

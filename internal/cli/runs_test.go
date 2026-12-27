@@ -45,7 +45,7 @@ func newRunsBed(t *testing.T) *runsBed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { _ = s.Close() })
 	b.s = s
 	ctx := t.Context()
 	if b.orders, err = s.EnsureProject(ctx, "orders-api", "/src/orders-api",
@@ -96,7 +96,7 @@ func (b *runsBed) rewrite(id, set string) {
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	n, err := dbx.NamedExecRowsAffected(b.t.Context(), db,
 		"UPDATE runs SET "+set+" WHERE id = :id", map[string]any{"id": id})
 	if err != nil || n != 1 {
@@ -516,7 +516,7 @@ func TestRunsShow_Prefix(t *testing.T) {
 
 	shared := commonPrefix(a, c)
 	_, err = b.show(shared, b.now)
-	if !errors.Is(err, history.ErrInvalid) ||
+	if err == nil || !errors.Is(err, history.ErrInvalid) ||
 		!strings.Contains(err.Error(), shared+" is the start of the ids of "+
 			"2 runs: ") || !strings.Contains(err.Error(), a) ||
 		!strings.Contains(err.Error(), c) {
@@ -525,7 +525,7 @@ func TestRunsShow_Prefix(t *testing.T) {
 	}
 
 	_, err = b.show("NOSUCHRUN", b.now)
-	if !errors.Is(err, history.ErrNotFound) ||
+	if err == nil || !errors.Is(err, history.ErrNotFound) ||
 		err.Error() != "no run NOSUCHRUN" {
 		t.Errorf("runs show of an unknown run: %v", err)
 	}

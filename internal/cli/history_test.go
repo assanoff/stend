@@ -122,7 +122,7 @@ func TestProject_Empty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	var out strings.Builder
 	if err := (&projectListCmd{}).run(t.Context(), s, &out); err != nil {
 		t.Fatal(err)

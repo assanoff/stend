@@ -58,11 +58,11 @@ func (c *projectAddCmd) run(ctx context.Context, s *history.Store,
 		return err
 	}
 	if !p.Manifest {
-		fmt.Fprintf(w, "project %s added: %s; it has no "+
+		_, _ = fmt.Fprintf(w, "project %s added: %s; it has no "+
 			".stend/stend.yaml\n", p.Name, p.Dir)
 		return nil
 	}
-	fmt.Fprintf(w, "project %s added: %s\n", p.Name, p.Dir)
+	_, _ = fmt.Fprintf(w, "project %s added: %s\n", p.Name, p.Dir)
 	return nil
 }
 
@@ -87,17 +87,17 @@ func (c *projectListCmd) run(ctx context.Context, s *history.Store,
 		return err
 	}
 	if len(ps) == 0 {
-		fmt.Fprintln(w, "no projects")
+		_, _ = fmt.Fprintln(w, "no projects")
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tMANIFEST\tDIRECTORY")
+	_, _ = fmt.Fprintln(tw, "NAME\tMANIFEST\tDIRECTORY")
 	for _, p := range ps {
 		has := "no"
 		if p.Manifest {
 			has = "yes"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, has, p.Dir)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, has, p.Dir)
 	}
 	return tw.Flush()
 }
@@ -125,7 +125,7 @@ func (c *projectRmCmd) run(ctx context.Context, s *history.Store,
 	if err := s.RemoveProject(ctx, c.Args.Name); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "project %s removed: its runs stay in the history, and "+
-		"its next run brings it back\n", c.Args.Name)
+	_, _ = fmt.Fprintf(w, "project %s removed: its runs stay in the history, "+
+		"and its next run brings it back\n", c.Args.Name)
 	return nil
 }

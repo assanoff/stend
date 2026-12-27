@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,31 +15,25 @@ import (
 	"github.com/assanoff/stend/internal/stand"
 )
 
+// defaultStendURL is the stend at the default port of stend serve.
 const defaultStendURL = "http://localhost:8081"
-
-// clientOpts is the base URL of the stend that a command talks to: --url >
-// env STEND_URL > default (the default port of `stend serve`).
-type clientOpts struct {
-	URL string `long:"url" env:"STEND_URL" description:"base URL of the stend API (default http://localhost:8081)"`
-}
 
 // sidecarOpts are the flags of the HTTP client subcommands (db/publish/mocks),
 // embedded into each of them. In a project with a manifest the stend they talk
 // to is the sidecar of its stand, unless --url or STEND_URL names one.
 type sidecarOpts struct {
-	URL  string `long:"url" env:"STEND_URL" description:"base URL of the stend API (default: with .stend/stend.yaml the sidecar of the stand, else http://localhost:8081)"`
-	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: the sidecar of the copy of the stand named NAME"`
+	URL  string `long:"url" env:"STEND_URL" value-name:"URL" description:"base URL of the stend API (default: with .stend/stend.yaml the sidecar of the stand, else http://localhost:8081)"`
+	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: talk to the sidecar of the copy of the stand named NAME"`
 }
 
-// base returns the normalized base URL (without a trailing slash).
-func (c clientOpts) base() string {
-	v := strings.TrimSpace(c.URL)
-	if v == "" {
-		v = defaultStendURL
-	}
-	return strings.TrimRight(v, "/")
+// baseURL returns url, --url or STEND_URL, without a trailing slash, and
+// defaultStendURL when it is empty.
+func baseURL(url string) string {
+	return strings.TrimRight(cmp.Or(strings.TrimSpace(url),
+		defaultStendURL), "/")
 }
 
+// httpClient sends the requests of the client commands.
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 // request is doRequest to the stend of the command: Ctrl-C or SIGTERM ends it.
@@ -53,6 +48,16 @@ func (c sidecarOpts) request(method, path, contentType string,
 	return doRequest(ctx, method, base, path, contentType, body)
 }
 
+// send is request with the answer printed to stdout.
+func (c sidecarOpts) send(method, path, contentType string,
+	body []byte) error {
+	out, err := c.request(method, path, contentType, body)
+	if err != nil {
+		return err
+	}
+	return printBytes(out)
+}
+
 // find returns the base URL of the stend of the command: --url or STEND_URL;
 // without them, in a project with a manifest, the sidecar of its stand, which
 // has to be up: what listens on the default port is not of the project;
@@ -60,7 +65,7 @@ func (c sidecarOpts) request(method, path, contentType string,
 // the stands of a project with a manifest.
 func (c sidecarOpts) find(ctx context.Context,
 	newStands func() (*stands, error)) (string, error) {
-	base := clientOpts{URL: c.URL}.base()
+	base := baseURL(c.URL)
 	if strings.TrimSpace(c.URL) != "" {
 		if c.Name != "" {
 			return "", fmt.Errorf("--name %s: --url or STEND_URL names the "+
@@ -95,15 +100,13 @@ func (c sidecarOpts) find(ctx context.Context,
 	return url, err
 }
 
-// doRequest sends method to base+path with a body (may be nil) and returns the
-// response body. Non-2xx → an error with the body; a network error comes with a hint.
+// doRequest sends method to base+path with body, nil for none, and returns
+// the body of the answer. An answer other than 2xx is an error with its body;
+// the error of a stend that does not answer has a hint.
 func doRequest(ctx context.Context, method, base, path, contentType string,
 	body []byte) ([]byte, error) {
-	var r io.Reader
-	if body != nil {
-		r = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, base+path,
+		bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -113,24 +116,27 @@ func doRequest(ctx context.Context, method, base, path, contentType string,
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil { // interrupted: the stack may well be up
-			return nil, fmt.Errorf("request to stend (%s%s): %w", base, path, err)
+			return nil, fmt.Errorf("request to stend (%s%s): %w", base, path,
+				err)
 		}
-		return nil, fmt.Errorf("request to stend (%s%s): %w — is the stack up?", base, path, err)
+		return nil, fmt.Errorf("request to stend (%s%s): %w — is the stack "+
+			"up?", base, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	out, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("stend %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+		return nil, fmt.Errorf("stend %d: %s", resp.StatusCode,
+			bytes.TrimSpace(out))
 	}
 	return out, nil
 }
 
-// printBytes prints the response body to stdout, adding a newline if needed.
+// printBytes prints b to stdout, with a newline at the end when it has none.
 func printBytes(b []byte) error {
-	_, err := os.Stdout.Write(b)
-	if err == nil && (len(b) == 0 || b[len(b)-1] != '\n') {
-		fmt.Fprintln(os.Stdout)
+	if !bytes.HasSuffix(b, []byte("\n")) {
+		b = append(b, '\n')
 	}
+	_, err := os.Stdout.Write(b)
 	return err
 }
 

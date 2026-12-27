@@ -10,17 +10,16 @@ package cli
 // answers GET /health at its address.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -79,7 +78,7 @@ func readState(home string) (*serverState, error) {
 	}
 	var st serverState
 	if err := json.Unmarshal(b, &st); err != nil {
-		return nil, fmt.Errorf("%s: %w", statePath(home), err)
+		return nil, fmt.Errorf("parse %s: %w", statePath(home), err)
 	}
 	return &st, nil
 }
@@ -108,33 +107,32 @@ func writeState(home string, st *serverState) error {
 	return err
 }
 
-// health asks the server at addr for GET /health; ok is false when nothing
-// that answers as stend server is there.
-func health(addr string) (h serverHealth, ok bool) {
-	c := &http.Client{Timeout: healthWait}
-	resp, err := c.Get("http://" + addr + "/health")
+// answers tells whether the server of st runs: GET /health at its address
+// names its process.
+func (st *serverState) answers(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, healthWait)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"http://"+st.Addr+"/health", nil)
 	if err != nil {
-		return h, false
+		return false
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return h, false
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil {
-		return h, false
-	}
-	return h, h.PID != 0
+	defer func() { _ = resp.Body.Close() }()
+	var h serverHealth
+	return resp.StatusCode == http.StatusOK &&
+		json.NewDecoder(resp.Body).Decode(&h) == nil &&
+		h.PID != 0 && h.PID == st.PID
 }
 
-// findServer returns the server of server.json of the home when it runs:
-// it answers at its address as the process that recorded it.
-func findServer(home string) (*serverState, bool) {
+// findServer returns the server of server.json of the home when it runs (see
+// answers).
+func findServer(ctx context.Context, home string) (*serverState, bool) {
 	st, err := readState(home)
-	if err != nil {
-		return nil, false
-	}
-	h, ok := health(st.Addr)
-	if !ok || h.PID != st.PID {
+	if err != nil || !st.answers(ctx) {
 		return nil, false
 	}
 	return st, true
@@ -146,21 +144,16 @@ func findServer(home string) (*serverState, bool) {
 func recordServer(ctx context.Context, home string, st *serverState,
 	log *slog.Logger) {
 	deadline := time.Now().Add(startWait)
-	for {
-		if h, ok := health(st.Addr); ok && h.PID == st.PID {
-			break
-		}
+	for !st.answers(ctx) {
 		if time.Now().After(deadline) {
 			log.WarnContext(ctx, "stend server does not answer: not "+
 				"recorded in "+serverStateName, "addr", st.Addr)
 			return
 		}
-		t := time.NewTimer(pollEvery)
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return
-		case <-t.C:
+		case <-time.After(pollEvery):
 		}
 	}
 	if err := writeState(home, st); err != nil {
@@ -173,7 +166,8 @@ func recordServer(ctx context.Context, home string, st *serverState,
 // of the home, and returns its state once it answers. It runs with the
 // environment stend started with, before ./.env, in this directory: it
 // loads ./.env itself, as this process did.
-func startDetached(home string, args []string) (*serverState, error) {
+func startDetached(ctx context.Context, home string,
+	args []string) (*serverState, error) {
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return nil, err
 	}
@@ -184,12 +178,12 @@ func startDetached(home string, args []string) (*serverState, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer logFile.Close()
+	defer func() { _ = logFile.Close() }()
 	exe, prefix, err := selfCommand()
 	if err != nil {
-		return nil, fmt.Errorf("the stend binary: %w", err)
+		return nil, fmt.Errorf("find the stend binary: %w", err)
 	}
-	argv := append(append(prefix, args...), "--log", logPath)
+	argv := slices.Concat(prefix, args, []string{"--log", logPath})
 	cmd := exec.Command(exe, argv...)
 	cmd.Env = startEnviron
 	cmd.Stdout, cmd.Stderr = logFile, logFile
@@ -204,7 +198,7 @@ func startDetached(home string, args []string) (*serverState, error) {
 	}()
 	deadline := time.Now().Add(startWait)
 	for {
-		if st, ok := findServer(home); ok && st.PID == cmd.Process.Pid {
+		if st, ok := findServer(ctx, home); ok && st.PID == cmd.Process.Pid {
 			return st, nil
 		}
 		select {
@@ -223,8 +217,8 @@ func startDetached(home string, args []string) (*serverState, error) {
 // stopServer stops the server of server.json of the home: SIGTERM, then
 // SIGKILL when it has not ended in stopWait. It returns the state of the
 // server it stopped; nil when none runs.
-func stopServer(home string) (*serverState, error) {
-	st, ok := findServer(home)
+func stopServer(ctx context.Context, home string) (*serverState, error) {
+	st, ok := findServer(ctx, home)
 	if !ok {
 		return nil, nil
 	}
@@ -246,20 +240,13 @@ func stopServer(home string) (*serverState, error) {
 	return st, nil
 }
 
-// tail returns the last n lines of the file at path, or the error reading
-// it.
+// tail returns the last n lines of the file at path, indented, or the error
+// reading it.
 func tail(path string, n int) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err.Error()
 	}
 	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	var out bytes.Buffer
-	for _, l := range lines {
-		_, _ = io.WriteString(&out, "  "+l+"\n")
-	}
-	return strings.TrimRight(out.String(), "\n")
+	return "  " + strings.Join(lines[max(0, len(lines)-n):], "\n  ")
 }

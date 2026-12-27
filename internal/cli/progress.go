@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,9 @@ type reporter struct {
 	rec     *recorder
 }
 
+// postTimeout is how long a post waits on the stend: the run goes on.
+const postTimeout = 2 * time.Second
+
 // newReporter reports a run of the project at root to the stend at base, under
 // the id of the run rec records (a new id when rec is nil), and to rec;
 // warnings go to warn.
@@ -41,39 +45,42 @@ func newReporter(base, root string, rec *recorder,
 		root:    root,
 		run:     rec.runID(),
 		service: filepath.Base(root),
-		// a post waits on the stend at most this long: the run goes on.
-		client: &http.Client{Timeout: 2 * time.Second},
-		warn:   warn,
-		rec:    rec,
+		client:  &http.Client{Timeout: postTimeout},
+		warn:    warn,
+		rec:     rec,
 	}
 }
 
 // start reports the start of the run over files, total file runs (files ×
 // matrix variants), to the stend.
-func (r *reporter) start(files []string, total int) {
+func (r *reporter) start(ctx context.Context, files []string,
+	total int) {
 	rel := make([]string, len(files))
 	for i, f := range files {
 		rel[i] = relFile(r.root, f)
 	}
-	r.send(hurl.Progress{Type: hurl.ProgressStart, Files: rel, Total: total})
+	r.send(ctx, hurl.Progress{Type: hurl.ProgressStart, Files: rel,
+		Total: total})
 }
 
 // running reports that file runs.
-func (r *reporter) running(file string) {
-	r.send(hurl.Progress{Type: hurl.ProgressRunning, File: relFile(r.root, file)})
+func (r *reporter) running(ctx context.Context, file string) {
+	r.send(ctx, hurl.Progress{Type: hurl.ProgressRunning,
+		File: relFile(r.root, file)})
 }
 
 // done reports how file went in the matrix variant, "" without a matrix.
 // The stend gets no variant: its page shows the file's latest run.
-func (r *reporter) done(file, variant string, o hurl.Outcome) {
+func (r *reporter) done(ctx context.Context, file, variant string,
+	o hurl.Outcome) {
 	rel := relFile(r.root, file)
 	r.rec.done(rel, variant, o)
-	r.send(hurl.Progress{Type: hurl.ProgressDone, File: rel, Result: &o})
+	r.send(ctx, hurl.Progress{Type: hurl.ProgressDone, File: rel, Result: &o})
 }
 
 // end reports the end of the run; aborted: before its last file.
-func (r *reporter) end(aborted bool) {
-	r.send(hurl.Progress{Type: hurl.ProgressEnd, Aborted: aborted})
+func (r *reporter) end(ctx context.Context, aborted bool) {
+	r.send(ctx, hurl.Progress{Type: hurl.ProgressEnd, Aborted: aborted})
 }
 
 // relFile is file relative to the project at root, with slashes, as the stend
@@ -86,13 +93,14 @@ func relFile(root, file string) string {
 	return filepath.ToSlash(rel)
 }
 
-// send posts p, unless the reporter is off.
-func (r *reporter) send(p hurl.Progress) {
+// send posts p, unless the reporter is off, also when ctx has ended: the page
+// gets the end of a run that was stopped.
+func (r *reporter) send(ctx context.Context, p hurl.Progress) {
 	if r.off {
 		return
 	}
 	p.Run, p.Service = r.run, r.service
-	err := r.post(p)
+	err := r.post(context.WithoutCancel(ctx), p)
 	switch {
 	case errors.Is(err, errNotTaken):
 		r.off = true
@@ -101,7 +109,8 @@ func (r *reporter) send(p hurl.Progress) {
 			"too old\n", r.service)
 	case err != nil:
 		r.off = true
-		fmt.Fprintf(r.warn, "[WARN] the stend UI will not show this run live: %v\n", err)
+		_, _ = fmt.Fprintf(r.warn, "[WARN] the stend UI will not show this "+
+			"run live: %v\n", err)
 	}
 }
 
@@ -110,22 +119,29 @@ func (r *reporter) send(p hurl.Progress) {
 var errNotTaken = errors.New("the stend does not take the progress")
 
 // post posts p to the stend.
-func (r *reporter) post(p hurl.Progress) error {
+func (r *reporter) post(ctx context.Context, p hurl.Progress) error {
 	body, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	resp, err := r.client.Post(r.url, "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url,
+		bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		return errNotTaken
 	}
 	if resp.StatusCode != http.StatusNoContent {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("POST %s: %s %s", r.url, resp.Status, bytes.TrimSpace(msg))
+		return fmt.Errorf("POST %s: %s %s", r.url, resp.Status,
+			bytes.TrimSpace(msg))
 	}
 	return nil
 }

@@ -95,10 +95,6 @@ func namedFiles(root string, suites []hurl.Suite, value string) []string {
 // unknownOnly is the error of a value of --only that names none of suites:
 // it lists them, and tells apart what suite.list or .suiteignore leaves out.
 func unknownOnly(root string, suites []hurl.Suite, value string) error {
-	names := make([]string, len(suites))
-	for i, s := range suites {
-		names[i] = s.Name
-	}
 	why := "no such suite or .hurl file of a suite"
 	files, _, err := resolveHurlPath(value, root)
 	if err == nil && filepath.Ext(files[0]) == ".hurl" {
@@ -106,7 +102,7 @@ func unknownOnly(root string, suites []hurl.Suite, value string) error {
 			"tests/.suiteignore choose (stend run runs it, without resets)"
 	}
 	return fmt.Errorf("--only %s: %s; the suites are %s", value, why,
-		strings.Join(names, ", "))
+		strings.Join(suiteNames(suites), ", "))
 }
 
 // checkVars returns an error for the first file of --vars that does not

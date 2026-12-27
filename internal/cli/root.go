@@ -1,8 +1,6 @@
-// Package cli is stend's command-line interface built on go-flags (the skit
-// idiom): configuration and subcommands are declared with go-flags tags, each
-// subcommand implements flags.Commander, and skit `config` parses
-// flags+env+dotenv and dispatches Execute of the active command. The server is
-// started with the `stend serve` subcommand (this is how projects run it).
+// Package cli is the command line of stend. A command is a struct whose
+// go-flags tags declare its flags and arguments; skit config fills it from the
+// command line, the environment and ./.env, and calls its Execute.
 package cli
 
 import (
@@ -18,21 +16,21 @@ import (
 	"github.com/jessevdk/go-flags"
 )
 
-// Opts declares the available subcommands. Server flags live on ServeCommand
-// (it embeds core.Options); the only global option is -C.
+// Opts are the commands of stend, each with its own flags; the only global
+// option is -C.
 type Opts struct {
 	Dir string `short:"C" value-name:"DIR" description:"run as if stend was started in DIR: the project, ./.env and relative paths are looked up there"`
 
-	Serve    ServeCommand    `command:"serve"    description:"start stend in a stand, its sidecar (mock engine + querier + publisher/consumer + websocket + admin API)"`
+	Serve    serveCommand    `command:"serve"    description:"start the server of the sidecar of a stand: mocks, SQL, broker, websocket, hurl runner, UI and API"`
 	Run      runCommand      `command:"run"      description:"run a .hurl file or directory" long-description:"stend run applies no resets of suite.conf and records nothing in the history. For a run with resets, stend suite --only runs one suite or file on a stand that is up."`
 	Suite    suiteCommand    `command:"suite"    description:"run every suite of the project with its resets, matrix and app env" long-description:"--only runs a part of the suites, with their resets, as a full run does. Without .stend/stend.yaml (or with STEND_MANIFEST=0) hurl runs on this machine, the resets go through make and the stend at --url, and the run shows live on its page. With it the suites run inside the stand, --url is an error, STEND_URL is not used, and a stand on which another recorded run is running is refused. Every run is recorded in the history of this machine (~/.stend/, or STEND_HOME), which stend runs and stend server show; STEND_HISTORY=0 turns that off."`
 	Test     testCommand     `command:"test"     description:"bring up the stand of the project, or rebuild what changed in one that is up, run every suite in it and print its addresses" long-description:"stend test [DIR] is stend up followed by stend suite in the project in DIR (default: here), found as every command finds it: DIR means the same as -C DIR, and with -C a relative DIR starts there. A stand that is up is built again with the sources (unless --source names others), ports and coverage stend up last gave it, and compose recreates only what changed, so a stale build is never tested; --no-build tests it as it runs. The coverage report, which restarts the application, is built only with --report. --parallel N (or parallel: N in the manifest) spreads the suites over N copies of the stand, which run them side by side and take the memory of N stands; without it there is one stand. --only runs a part of the suites, with their resets, on no more copies than suites. The stand stays up: stend down removes it, and its copies. A project needs .stend/stend.yaml."`
 	Mocks    mocksCommand    `command:"mocks"    description:"manage mocks: load|list|reset"`
-	DB       dbCommand       `command:"db"       description:"querier from the CLI: query|truncate|exec|insert|update"`
+	DB       dbCommand       `command:"db"       description:"run SQL in the database of the stand through its sidecar: query|exec|truncate|insert|update"`
 	Publish  publishCommand  `command:"publish"  description:"publish a message to the broker"`
-	Scenario scenarioCommand `command:"scenario" description:"scenarios: run|compile|import"`
-	Report   reportCommand   `command:"report"   description:"HTML report: open"`
-	Coverage coverageCommand `command:"coverage" description:"service code coverage from e2e tests: report|open"`
+	Scenario scenarioCommand `command:"scenario" description:"run and convert scenarios, tests written in YAML: run|compile|import"`
+	Report   reportCommand   `command:"report"   description:"open the HTML report of the last run: open"`
+	Coverage coverageCommand `command:"coverage" description:"show how much of the service the tests cover: report|open"`
 	Version  versionCommand  `command:"version"  description:"print the version"`
 	Init     initCommand     `command:"init"     description:"write .stend/ of the project here: the manifest of its stand, found out from its compose files, and a smoke test when it has no tests"`
 	Check    checkCommand    `command:"check"    description:"check the project (.stend/stend.yaml): its manifest, Docker and compose, the sources and the services the manifest names; prints every problem"`
@@ -45,8 +43,8 @@ type Opts struct {
 	Restart  restartCommand  `command:"restart"  description:"restart the application of the stand of the project, or one of its services, wait until it is ready and print the addresses" long-description:"stend restart stops and starts the container of the service: nothing is built, and the data and the environment of the container stay. Published ports may change. stend up applies changes of the sources and of the compose files."`
 	Open     openCommand     `command:"open"     description:"open the UI of the stand of the project in a browser, or its application, its report or its coverage report"`
 	Prune    pruneCommand    `command:"prune"    description:"remove the stands of this machine whose project directory is gone, after a yes"`
-	Runs     runsCommand     `command:"runs"     description:"the runs of the history of this machine, which every stend suite records: list|show"`
-	Project  projectCommand  `command:"project"  description:"the projects of the history, which the pages of stend server show: add|list|rm"`
+	Runs     runsCommand     `command:"runs"     description:"show the runs of the history of this machine, which every stend suite records: list|show"`
+	Project  projectCommand  `command:"project"  description:"manage the projects of the history, which the pages of stend server show: add|list|rm"`
 	Server   serverCommand   `command:"server"   subcommands-optional:"true" description:"start the server of this machine, which shows the history of its runs in a browser at http://127.0.0.1:7070/, in the terminal or with -d in the background; it listens on a loopback address only and has no authentication: stop|status|restart"`
 
 	Remigrate remigrateCommand `command:"remigrate" description:"recreate the database of the stand of the project, the remigrate reset of suite.conf" long-description:"stend remigrate runs the steps of reset.remigrate of .stend/stend.yaml in the services of the stand, which has to be up, as stend suite does before a suite whose reset is remigrate. Without .stend/stend.yaml (or with STEND_MANIFEST=0) it runs make remigrate in the working directory, as stend suite does."`
@@ -158,8 +156,7 @@ func enter(what, dir string) error {
 		return nil
 	}
 	if err := os.Chdir(dir); err != nil {
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
+		if pe, ok := errors.AsType[*fs.PathError](err); ok {
 			err = pe.Err
 		}
 		return fmt.Errorf("%s %s: %w", what, dir, err)

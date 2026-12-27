@@ -280,9 +280,9 @@ func TestVars_Missing(t *testing.T) {
 	run := &runCommand{Vars: vars}
 	run.Args.Path = "01.a.hurl"
 	for name, err := range map[string]error{
-		"suite": (&suiteCommand{suiteOpts: suiteOpts{Vars: vars}}).
+		"suite": (&suiteCommand{Vars: vars}).
 			run(t.Context(), tc.tb.tg),
-		"test": (&testCommand{suiteOpts: suiteOpts{Vars: vars}}).
+		"test": (&testCommand{Vars: vars}).
 			run(t.Context(), tc.tb.s),
 		"run": run.run(t.Context(), tc.tb.tg),
 	} {

@@ -3,8 +3,8 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -57,7 +57,7 @@ func healthOf(url string) (h serverHealth, ok bool) {
 	if err != nil {
 		return h, false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return h, json.NewDecoder(resp.Body).Decode(&h) == nil
 }
 
@@ -141,7 +141,7 @@ func TestServerRestart(t *testing.T) {
 			if err := syscall.Kill(h.PID, syscall.SIGKILL); err != nil {
 				t.Fatal(err)
 			}
-			for i := 0; i < 100; i++ {
+			for range 100 {
 				if _, ok := healthOf(url); !ok {
 					break
 				}
@@ -217,7 +217,7 @@ func TestServerDetachFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	_, env := detachedHome(t)
 	r := runStend(t, t.TempDir(), env, "server", "-d", "--addr",
 		ln.Addr().String())
@@ -255,11 +255,7 @@ func TestServerStopForeground(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill() }()
-	go func() {
-		lines := bufio.NewScanner(stdout)
-		for lines.Scan() {
-		}
-	}()
+	go func() { _, _ = io.Copy(io.Discard, stdout) }()
 	env := []string{"STEND_HOME=" + home}
 	deadline := time.Now().Add(startWait)
 	for {

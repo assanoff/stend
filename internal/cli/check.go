@@ -59,18 +59,12 @@ type check struct {
 // error.
 func (c *checkCommand) run(ctx context.Context, s *stands) error {
 	paths, err := manifest.Find(s.dir)
-	if errors.Is(err, manifest.ErrNotFound) {
-		return notFound(err)
-	}
 	if err != nil {
-		return err
+		return withInitHint(err)
 	}
 	k := &checker{s: s, paths: paths, sourceFlag: c.Source}
-	var checks []check
-	checks = append(checks, k.manifest())
-	checks = append(checks, k.docker(ctx))
-	checks = append(checks, k.sources())
-	checks = append(checks, k.services(ctx))
+	checks := []check{k.manifest(), k.docker(ctx), k.sources(),
+		k.services(ctx)}
 	switch n := printChecks(s.stdout, checks); n {
 	case 0:
 		return nil
@@ -102,11 +96,7 @@ const needsManifest = "needs a manifest without problems"
 // manifest loads the manifest and expands its variables, as up does.
 func (k *checker) manifest() check {
 	r := check{name: "manifest"}
-	m, err := manifest.Load(k.paths)
-	var vars *manifest.Env
-	if err == nil {
-		vars, err = m.Expand(k.s.Lookup)
-	}
+	m, vars, err := k.s.Load(k.paths)
 	if err != nil {
 		r.problems = problems(err)
 		return r
@@ -243,11 +233,11 @@ func printChecks(w io.Writer, checks []check) int {
 			status, text = "skip", c.skipped
 		}
 		line := fmt.Sprintf("%-8s  %-4s  %s", c.name, status, text)
-		fmt.Fprintln(w, strings.TrimRight(line, " "))
+		_, _ = fmt.Fprintln(w, strings.TrimRight(line, " "))
 		for _, p := range c.problems {
 			msg := strings.ReplaceAll(strings.TrimSpace(p.Error()), "\n",
 				"\n    ")
-			fmt.Fprintf(w, "  - %s\n", msg)
+			_, _ = fmt.Fprintf(w, "  - %s\n", msg)
 		}
 		n += len(c.problems)
 	}
@@ -263,7 +253,7 @@ func (c *configCommand) run(_ context.Context, s *stands) error {
 	}
 	tw := tabwriter.NewWriter(s.stdout, 0, 0, 2, ' ', 0)
 	for _, r := range configRows(m) {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", r.origin, r.key, r.value)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", r.origin, r.key, r.value)
 	}
 	return tw.Flush()
 }

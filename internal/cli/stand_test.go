@@ -49,8 +49,8 @@ func (e *events) add(line string) {
 	if err != nil {
 		panic(err)
 	}
-	defer f.Close()
-	fmt.Fprintln(f, line)
+	defer func() { _ = f.Close() }()
+	_, _ = fmt.Fprintln(f, line)
 }
 
 // list returns the events so far, those of make and hurl in root as
@@ -469,7 +469,7 @@ func TestSuite_Stands(t *testing.T) {
 				tb := bed.new(t, root, ev, srv)
 				tb.open(t, "")
 
-				err := (&suiteCommand{clientOpts: clientOpts{URL: tb.url}}).
+				err := (&suiteCommand{URL: tb.url}).
 					run(context.Background(), tb.tg)
 
 				if tt.failed == 0 && err != nil {
@@ -564,7 +564,7 @@ func TestSuite_FailingReset(t *testing.T) {
 				tt.fail(t, tb)
 				tb.open(t, "")
 
-				err := (&suiteCommand{clientOpts: clientOpts{URL: tb.url}}).
+				err := (&suiteCommand{URL: tb.url}).
 					run(context.Background(), tb.tg)
 
 				if want := tt.want[bed.name]; err == nil ||
@@ -669,7 +669,7 @@ func TestSuite_NotUp(t *testing.T) {
 			}
 			tb.open(t, tt.cmdName)
 
-			err := (&suiteCommand{suiteOpts: suiteOpts{Name: tt.cmdName}}).run(context.Background(), tb.tg)
+			err := (&suiteCommand{Name: tt.cmdName}).run(context.Background(), tb.tg)
 
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
@@ -814,7 +814,7 @@ vars: { host: "app:8080", a_first: "1" }
 	}
 	tb.open(t, "b")
 
-	err := (&suiteCommand{suiteOpts: suiteOpts{Report: true}}).run(context.Background(), tb.tg)
+	err := (&suiteCommand{Report: true}).run(context.Background(), tb.tg)
 	if err != nil {
 		t.Fatal(err)
 	}

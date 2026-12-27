@@ -259,7 +259,7 @@ func (tc *testCase) breakResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if _, err := db.ExecContext(t.Context(),
 		"UPDATE results SET time_ms = 9223372036854775807"); err != nil {
 		t.Fatal(err)

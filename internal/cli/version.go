@@ -6,7 +6,7 @@ import (
 	"github.com/assanoff/stend/internal/version"
 )
 
-// versionCommand — `stend version`.
+// versionCommand is `stend version`.
 type versionCommand struct{}
 
 // Execute prints the version the binary was built from.

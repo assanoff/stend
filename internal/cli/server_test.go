@@ -83,7 +83,8 @@ func TestServerCommand(t *testing.T) {
 		}
 	}
 	if started.URL == "" {
-		t.Fatalf("no line of the start\nstderr:\n%s", stderr.String())
+		t.Fatalf("no line of the start: %v\nstderr:\n%s", lines.Err(),
+			stderr.String())
 	}
 	go func() { _, _ = io.Copy(io.Discard, stdout) }()
 	if want := filepath.Join(dir, "home"); started.Home != want {

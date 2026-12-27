@@ -18,16 +18,16 @@ import (
 // With .stend/stend.yaml the defaults are those of the stand: its counters,
 // the sources of the application and coverage/ in its report directory.
 type coverageCommand struct {
-	Report coverageReportCmd `command:"report" description:"build an HTML report from a GOCOVERDIR directory"`
-	Open   coverageOpenCmd   `command:"open"   description:"open report/coverage/index.html in a browser"`
+	Report coverageReportCmd `command:"report" description:"build the HTML report from the counters the service wrote (GOCOVERDIR)"`
+	Open   coverageOpenCmd   `command:"open"   description:"open the coverage report in a browser"`
 }
 
 type coverageReportCmd struct {
-	Data  string `long:"data"  description:"directory with coverage counters (GOCOVERDIR); default: report/coverage/data, with .stend/stend.yaml the counters of the stand"`
-	Src   string `long:"src"   description:"service module root; required without .stend/stend.yaml, else the sources of the application"`
-	Out   string `long:"out"   description:"report directory; default: report/coverage, with .stend/stend.yaml coverage/ in the report directory of the stand"`
-	Title string `long:"title" description:"report title"`
-	Name  string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: of the copy of the stand named NAME"`
+	Data  string `long:"data"  value-name:"DIR" description:"directory with coverage counters (GOCOVERDIR); default: report/coverage/data, with .stend/stend.yaml the counters of the stand"`
+	Src   string `long:"src"   value-name:"DIR" description:"service module root; required without .stend/stend.yaml, else the sources of the application"`
+	Out   string `long:"out"   value-name:"DIR" description:"report directory; default: report/coverage, with .stend/stend.yaml coverage/ in the report directory of the stand"`
+	Title string `long:"title" value-name:"TITLE" description:"the title of the report; default: the project, or without .stend/stend.yaml the name of --src"`
+	Name  string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: build that of the copy of the stand named NAME"`
 }
 
 func (c *coverageReportCmd) Execute(_ []string) error {
@@ -57,9 +57,7 @@ func (c *coverageReportCmd) options(t *target) (coverage.Options, error) {
 		o.Title = cmp.Or(o.Title, filepath.Base(o.SrcDir))
 		return o, nil
 	}
-	if o.SrcDir == "" {
-		o.SrcDir = t.env.Source
-	}
+	o.SrcDir = cmp.Or(o.SrcDir, t.env.Source)
 	if o.SrcDir == "" {
 		return o, fmt.Errorf("--src: the sources of the application are "+
 			"not known: %w", sourcesUnknown(t.env, t.srcErr))
@@ -81,20 +79,20 @@ func writeCoverage(w, stderr io.Writer,
 		return err
 	}
 	if len(sum.LeftOut) > 0 {
-		fmt.Fprintf(stderr, "[WARN] coverage: left out of the report, not "+
-			"among the packages of %s: %s\n", o.SrcDir,
+		_, _ = fmt.Fprintf(stderr, "[WARN] coverage: left out of the report, "+
+			"not among the packages of %s: %s\n", o.SrcDir,
 			strings.Join(sum.LeftOut, ", "))
 	}
 	abs, _ := filepath.Abs(sum.IndexPath)
-	fmt.Fprintf(w, "COVERAGE: %.1f%% of statements (%d/%d) in %d files\n",
-		sum.Percent(), sum.Covered, sum.Statements, sum.Files)
-	fmt.Fprintf(w, "[REPORT] file://%s\n", abs)
+	_, _ = fmt.Fprintf(w, "COVERAGE: %.1f%% of statements (%d/%d) in "+
+		"%d files\n", sum.Percent(), sum.Covered, sum.Statements, sum.Files)
+	_, _ = fmt.Fprintf(w, "[REPORT] file://%s\n", abs)
 	return nil
 }
 
 type coverageOpenCmd struct {
-	Out  string `long:"out" description:"report directory; default: report/coverage, with .stend/stend.yaml coverage/ in the report directory of the stand"`
-	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: of the copy of the stand named NAME"`
+	Out  string `long:"out" value-name:"DIR" description:"report directory; default: report/coverage, with .stend/stend.yaml coverage/ in the report directory of the stand"`
+	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: open that of the copy of the stand named NAME"`
 }
 
 func (c *coverageOpenCmd) Execute(_ []string) error {
@@ -107,6 +105,5 @@ func (c *coverageOpenCmd) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("[REPORT] Opening file://%s\n", abs)
-	return openInBrowser(abs)
+	return openReport(t.stdout, abs)
 }

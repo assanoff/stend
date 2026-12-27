@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,18 +10,17 @@ import (
 	"github.com/assanoff/stend/internal/hurl"
 )
 
-// runCommand is `stend run <suite|file>`: runs a single .hurl file or a directory
-// (in ascending name order) through the shared internal/hurl engine. It does not
-// reset the DB (that is the job of `suite`, with --only for a part); it runs
-// against the current state.
-// With .stend/stend.yaml hurl runs inside the stand of the manifest.
+// runCommand is `stend run`: it runs a .hurl file, or those of a directory in
+// the order of their names, on the state the database is in: the resets are
+// those of stend suite, with --only for a part. With .stend/stend.yaml hurl
+// runs inside the stand of the manifest.
 type runCommand struct {
-	Verbose bool     `long:"verbose" short:"v" description:"verbose hurl output"`
-	Report  bool     `long:"report"  short:"r" description:"HTML, JSON and JUnit (junit.xml) reports in report/; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
-	Vars    []string `long:"vars" description:"path to --variables-file (repeatable — overlay stack, later wins; otherwise <dir>/vars.env)"`
+	Verbose bool     `long:"verbose" short:"v" description:"print verbose hurl output"`
+	Report  bool     `long:"report"  short:"r" description:"write HTML, JSON and JUnit (junit.xml) reports in report/; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
+	Vars    []string `long:"vars" value-name:"FILE" description:"take the variables of FILE in place of vars.env of the suite (repeatable, the later wins)"`
 	Name    string   `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: run in the copy of the stand named NAME"`
 	Args    struct {
-		Path string `positional-arg-name:"suite|file" required:"yes" description:"suite directory (e.g. 01.foo or tests/01.foo) or a .hurl file"`
+		Path string `positional-arg-name:"suite|dir|file.hurl" required:"yes" description:"a suite (01.foo or tests/01.foo), a directory of .hurl files or one file"`
 	} `positional-args:"yes" required:"yes"`
 }
 
@@ -48,14 +48,6 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 	if err != nil {
 		return err
 	}
-	opts := hurl.Options{Mode: hurl.ModeTest, VarFiles: c.Vars}
-	if c.Verbose {
-		opts.Mode = hurl.ModeVerbose
-	}
-	if c.Report {
-		opts.Mode = hurl.ModeReport
-	}
-
 	var st testedStand = makeStand{stdout: t.stdout, stderr: t.stderr}
 	if t.env != nil {
 		ms, err := t.openStand(ctx)
@@ -66,50 +58,46 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 		st = ms
 	}
 
-	// If the suite defines a matrix, run the files once per combination (parity
-	// with the UI run). Values are injected as --variable.
-	variants, dropped := hurl.ExpandMatrix(hurl.LoadMatrix(suiteDir))
-
-	runFiles := func(variant string, extra []string) int {
+	// The files run once for every combination of the matrix of the suite, as
+	// in stend suite; without a matrix once.
+	matrix := hurl.LoadMatrix(suiteDir)
+	variants, dropped := hurl.ExpandMatrix(matrix)
+	if dropped > 0 {
+		_, _ = fmt.Fprintf(t.stderr, "[WARN] matrix truncated to %d variants, "+
+			"%d dropped\n", hurl.MaxMatrixVariants, dropped)
+	}
+	if len(variants) > 0 {
+		_, _ = fmt.Fprintf(t.stderr, "[INFO] matrix: %d variant(s) — %s\n",
+			len(variants), hurl.MatrixSummary(matrix))
+	} else {
+		variants = []hurl.Variant{{}}
+	}
+	opts := hurlOptions(c.Vars, c.Verbose, c.Report)
+	var failed, total int
+	for _, v := range variants {
+		if ctx.Err() != nil {
+			break
+		}
+		if v.Label != "" {
+			_, _ = fmt.Fprintf(t.stderr, "[INFO] ── variant: %s ──\n", v.Label)
+		}
+		total += len(files)
 		o := opts
-		o.ExtraVars, o.Variant = extra, variant
+		o.ExtraVars, o.Variant = v.Vars, v.Label
 		o = st.options(o)
-		var failed int
 		for _, f := range files {
 			if ctx.Err() != nil {
 				break
 			}
-			fmt.Fprintf(t.stderr, "[INFO] Running %s\n", f)
-			// onLine=nil → hurl inherits stdout (colored terminal output).
+			_, _ = fmt.Fprintf(t.stderr, "[INFO] Running %s\n", f)
+			// without onLine hurl writes to the terminal itself, in colors
 			passed, err := hurl.Run(ctx, f, o, nil)
 			if err != nil {
-				fmt.Fprintf(t.stderr, "[ERROR] %v\n", err)
-				failed++
-				continue
+				_, _ = fmt.Fprintf(t.stderr, "[ERROR] %v\n", err)
 			}
-			if !passed {
+			if err != nil || !passed {
 				failed++
 			}
-		}
-		return failed
-	}
-
-	var failed, total int
-	if len(variants) == 0 {
-		failed = runFiles("", nil)
-		total = len(files)
-	} else {
-		if dropped > 0 {
-			fmt.Fprintf(t.stderr, "[WARN] matrix truncated to %d variants, %d dropped\n", hurl.MaxMatrixVariants, dropped)
-		}
-		fmt.Fprintf(t.stderr, "[INFO] matrix: %d variant(s) — %s\n", len(variants), hurl.MatrixSummary(hurl.LoadMatrix(suiteDir)))
-		for _, v := range variants {
-			if ctx.Err() != nil {
-				break
-			}
-			fmt.Fprintf(t.stderr, "[INFO] ── variant: %s ──\n", v.Label)
-			failed += runFiles(v.Label, v.Vars)
-			total += len(files)
 		}
 	}
 	if c.Report { // also after a Ctrl-C: the files that ran
@@ -118,7 +106,7 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 		}
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("interrupted")
+		return errInterrupted
 	}
 
 	if c.Report {
@@ -128,6 +116,22 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 		return fmt.Errorf("%d/%d runs failed", failed, total)
 	}
 	return nil
+}
+
+// errInterrupted is the error of a run that Ctrl-C or SIGTERM stopped.
+var errInterrupted = errors.New("interrupted")
+
+// hurlOptions returns the options of hurl for the flags --vars, --verbose and
+// --report; --report wins over --verbose.
+func hurlOptions(varFiles []string, verbose, report bool) hurl.Options {
+	mode := hurl.ModeTest
+	switch {
+	case report:
+		mode = hurl.ModeReport
+	case verbose:
+		mode = hurl.ModeVerbose
+	}
+	return hurl.Options{Mode: mode, VarFiles: varFiles}
 }
 
 // resolveHurlPath expands the argument into a list of .hurl files and the suite

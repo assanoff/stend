@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,9 +9,9 @@ import (
 // mocksCommand is `stend mocks`: manages the mocks of the running stend (the
 // mock server admin API under /api/mockserver).
 type mocksCommand struct {
-	List  mocksListCmd  `command:"list"  description:"list mocks (GET /api/mockserver/api/mocks)"`
-	Load  mocksLoadCmd  `command:"load"  description:"load mocks from a YAML/JSON file"`
-	Reset mocksResetCmd `command:"reset" description:"reset mocks (POST /api/mockserver/reset)"`
+	List  mocksListCmd  `command:"list"  description:"print the mocks of the current session as JSON"`
+	Load  mocksLoadCmd  `command:"load"  description:"add the mocks of a YAML or JSON file"`
+	Reset mocksResetCmd `command:"reset" description:"reset the sessions: without --force the locked mocks stay"`
 }
 
 type mocksListCmd struct {
@@ -20,18 +19,14 @@ type mocksListCmd struct {
 }
 
 func (c *mocksListCmd) Execute(_ []string) error {
-	out, err := c.request("GET", "/api/mockserver/api/mocks", "", nil)
-	if err != nil {
-		return err
-	}
-	return printBytes(out)
+	return c.send("GET", "/api/mockserver/api/mocks", "", nil)
 }
 
 type mocksLoadCmd struct {
 	sidecarOpts
-	Reset bool `long:"reset" description:"reset existing mocks before loading"`
+	Reset bool `long:"reset" description:"reset the mocks before loading"`
 	Args  struct {
-		File string `positional-arg-name:"file" required:"yes" description:"YAML/JSON file with mocks"`
+		File string `positional-arg-name:"file" required:"yes" description:"the YAML or JSON file with mocks"`
 	} `positional-args:"yes" required:"yes"`
 }
 
@@ -40,26 +35,21 @@ func (c *mocksLoadCmd) Execute(_ []string) error {
 	if err != nil {
 		return err
 	}
-	// The mock server picks the format by Content-Type: application/json → JSON,
-	// otherwise YAML. Set it from the file extension.
+	// The mock server reads JSON or YAML by the Content-Type.
 	ct := "application/x-yaml"
-	if ext := strings.ToLower(filepath.Ext(c.Args.File)); ext == ".json" {
+	if strings.EqualFold(filepath.Ext(c.Args.File), ".json") {
 		ct = "application/json"
 	}
 	path := "/api/mockserver/mocks"
 	if c.Reset {
 		path += "?reset=true"
 	}
-	out, err := c.request("POST", path, ct, data)
-	if err != nil {
-		return err
-	}
-	return printBytes(out)
+	return c.send("POST", path, ct, data)
 }
 
 type mocksResetCmd struct {
 	sidecarOpts
-	Force bool `long:"force" description:"also reset locked mocks (?force=true)"`
+	Force bool `long:"force" description:"also drop the locked mocks"`
 }
 
 func (c *mocksResetCmd) Execute(_ []string) error {
@@ -72,8 +62,7 @@ func (c *mocksResetCmd) Execute(_ []string) error {
 		return err
 	}
 	if len(out) == 0 {
-		fmt.Println("ok")
-		return nil
+		out = []byte("ok")
 	}
 	return printBytes(out)
 }

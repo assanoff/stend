@@ -185,7 +185,7 @@ func TestExec(t *testing.T) {
 			var got environ.Stdio
 			d.exec = func(_ string, _ []string, stdio environ.Stdio) int {
 				got = stdio
-				fmt.Fprint(stdio.Stdout, "output")
+				_, _ = fmt.Fprint(stdio.Stdout, "output")
 				return tt.code
 			}
 			err := tt.cmd.run(context.Background(), s)
@@ -221,12 +221,12 @@ func TestExec_TTY(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	devOut, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer devOut.Close()
+	defer func() { _ = devOut.Close() }()
 	tests := []struct {
 		name     string
 		in       io.Reader
@@ -315,8 +315,7 @@ func TestExec_Errors(t *testing.T) {
 			s, d, _, _ := standCmdStands(t, tt.services)
 			d.errs = tt.errs
 			err := tt.cmd.run(context.Background(), s)
-			var code exitCode
-			if errors.As(err, &code) {
+			if code, ok := errors.AsType[exitCode](err); ok {
 				t.Fatalf("err = exit code %d, want an error", code)
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -613,12 +612,12 @@ func TestIsTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dev.Close()
+	defer func() { _ = dev.Close() }()
 	file, err := os.Create(filepath.Join(t.TempDir(), "f"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var none *os.File
 	tests := []struct {
 		name string

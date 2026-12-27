@@ -46,20 +46,21 @@ func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 		case st.Prunable():
 			gone = append(gone, st)
 		case st.Gone:
-			fmt.Fprintf(s.stderr, "[WARN] %s was started in %s, which is "+
-				"gone, but %d of its %d containers have no label %s: left "+
+			_, _ = fmt.Fprintf(s.stderr, "[WARN] %s was started in %s, which "+
+				"is gone, but %d of its %d containers have no label %s: left "+
 				"alone\n", st.ID, strings.Join(st.Dirs, ", "), st.Unmanaged,
 				st.Containers, environ.ManagedLabel)
 		}
 	}
 	if len(gone) == 0 {
-		fmt.Fprintln(s.stdout, "no stand whose project directory is gone")
+		_, _ = fmt.Fprintln(s.stdout,
+			"no stand whose project directory is gone")
 		return nil
 	}
-	fmt.Fprintln(s.stdout, "Stands whose project directory is gone:")
+	_, _ = fmt.Fprintln(s.stdout, "Stands whose project directory is gone:")
 	tw := tabwriter.NewWriter(s.stdout, 0, 0, 2, ' ', 0)
 	for _, st := range gone {
-		fmt.Fprintf(tw, "  %s\t%s\n", st.ID, strings.Join(st.Dirs, ", "))
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", st.ID, strings.Join(st.Dirs, ", "))
 	}
 	_ = tw.Flush()
 	if !c.Yes {
@@ -69,7 +70,7 @@ func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 			return err
 		}
 		if !yes {
-			fmt.Fprintln(s.stdout, "nothing removed")
+			_, _ = fmt.Fprintln(s.stdout, "nothing removed")
 			return nil
 		}
 	}
@@ -79,7 +80,7 @@ func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 			errs = append(errs, err)
 			continue
 		}
-		fmt.Fprintf(s.stdout, "%s removed\n", st.ID)
+		_, _ = fmt.Fprintf(s.stdout, "%s removed\n", st.ID)
 	}
 	return errors.Join(errs...)
 }
@@ -87,10 +88,10 @@ func (c *pruneCommand) run(ctx context.Context, s *stands) error {
 // ask writes question to w and reads the answer, a line, from r: y or yes
 // is a yes. No answer, nil r included, is a no.
 func ask(r io.Reader, w io.Writer, question string) (bool, error) {
-	fmt.Fprint(w, question)
+	_, _ = fmt.Fprint(w, question)
 	if !isTerminal(r) {
 		// the answer is not typed after the question: end its line
-		fmt.Fprintln(w)
+		_, _ = fmt.Fprintln(w)
 	}
 	if r == nil {
 		return false, nil

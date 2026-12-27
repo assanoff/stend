@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -17,7 +18,7 @@ type reportCommand struct {
 
 // reportOpenCmd is `stend report open`.
 type reportOpenCmd struct {
-	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: the report of the copy of the stand named NAME"`
+	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: open the report of the copy of the stand named NAME"`
 }
 
 func (c *reportOpenCmd) Execute(_ []string) error {
@@ -32,14 +33,15 @@ func (c *reportOpenCmd) Execute(_ []string) error {
 	if !hurl.FileExists(abs) {
 		return fmt.Errorf("report not found: %s (run `stend suite --report` first)", abs)
 	}
-	fmt.Printf("[REPORT] Opening file://%s\n", abs)
-	return openInBrowser(abs)
+	return openReport(t.stdout, abs)
 }
 
-// openInBrowser opens the file path with the default application of the
-// system. The opener gets the path itself, not a file:// URL: openers take
-// such a URL apart each in its own way (xdg-open cuts it at # and ?).
-func openInBrowser(path string) error {
+// openReport opens the report at path, an HTML file, with the default
+// application of the system, and says so on w. The opener gets the path
+// itself, not a file:// URL: openers take such a URL apart each in its own way
+// (xdg-open cuts it at # and ?).
+func openReport(w io.Writer, path string) error {
+	_, _ = fmt.Fprintf(w, "[REPORT] Opening file://%s\n", path)
 	return openWith(path, "the report; open it manually: file://"+path)
 }
 

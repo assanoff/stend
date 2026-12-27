@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/assanoff/stend/internal/manifest"
@@ -49,7 +50,8 @@ func (c *serverCommand) Execute(args []string) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	if st, ok := findServer(home); ok {
+	ctx := context.Background()
+	if st, ok := findServer(ctx, home); ok {
 		if c.Detach {
 			fmt.Printf("stend server: already running at %s, pid %d\n",
 				serverURL(st.Addr), st.PID)
@@ -59,25 +61,27 @@ func (c *serverCommand) Execute(args []string) error {
 			"stend server stop stops it", serverURL(st.Addr), st.PID)
 	}
 	if c.Detach {
-		st, err := startDetached(home, c.args(c.Addr))
+		st, err := startDetached(ctx, home, c.args(c.Addr))
 		if err != nil {
 			return err
 		}
 		printStarted(st)
 		return nil
 	}
-	return c.serve(cfg)
+	return c.serve(ctx, cfg)
 }
 
 // serve runs the server of cfg in this process until SIGINT or SIGTERM,
 // and records it in server.json of the home once it answers.
-func (c *serverCommand) serve(cfg server.Config) error {
+func (c *serverCommand) serve(ctx context.Context, cfg server.Config) error {
 	// The JSON log on stdout, as the sidecar's: skit's closer logs to
 	// the default logger.
 	log := newSkitLogger("info")
 	slog.SetDefault(log)
 	cfg.Logger = log
-	ctx, cancel := context.WithCancel(context.Background())
+	var recording sync.WaitGroup
+	defer recording.Wait()
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s, err := server.New(ctx, cfg)
 	if err != nil {
@@ -86,7 +90,7 @@ func (c *serverCommand) serve(cfg server.Config) error {
 	addr := s.Addr().String()
 	st := &serverState{Addr: addr, PID: os.Getpid(), Args: c.args(addr),
 		Started: time.Now(), Log: c.Log}
-	go recordServer(ctx, cfg.Home, st, log)
+	recording.Go(func() { recordServer(ctx, cfg.Home, st, log) })
 	return s.Run(ctx)
 }
 
@@ -108,7 +112,7 @@ func (c *serverStopCommand) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := stopServer(home)
+	st, err := stopServer(context.Background(), home)
 	if err != nil {
 		return err
 	}
@@ -131,7 +135,7 @@ func (c *serverStatusCommand) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, ok := findServer(home)
+	st, ok := findServer(context.Background(), home)
 	if !ok {
 		fmt.Println("stend server: not running")
 		return exitCode(1)
@@ -163,10 +167,11 @@ func (c *serverRestartCommand) Execute(args []string) error {
 		return errors.New("stend server: no server to restart: " +
 			"stend server -d starts one")
 	}
-	if _, err := stopServer(home); err != nil {
+	ctx := context.Background()
+	if _, err := stopServer(ctx, home); err != nil {
 		return err
 	}
-	st, err := startDetached(home, withoutAgent(last.Args))
+	st, err := startDetached(ctx, home, withoutAgent(last.Args))
 	if err != nil {
 		return err
 	}

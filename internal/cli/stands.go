@@ -87,7 +87,8 @@ func newStands() (*stands, error) {
 		return &compose.Driver{Version: v, Progress: w}
 	}
 	return &stands{
-		Loader:        stand.Loader{Environ: startEnviron, Home: home},
+		Environ:       startEnviron,
+		Home:          home,
 		dir:           dir,
 		driver:        driverTo(os.Stderr),
 		driverTo:      driverTo,
@@ -117,17 +118,18 @@ func hostBuild(progress io.Writer,
 // manifest.
 func (s *stands) project() (*manifest.Manifest, *manifest.Env, error) {
 	paths, err := manifest.Find(s.dir)
-	if errors.Is(err, manifest.ErrNotFound) {
-		return nil, nil, notFound(err)
-	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, withInitHint(err)
 	}
 	return s.Load(paths)
 }
 
-// notFound adds to the error of a missing manifest what to do about it.
-func notFound(err error) error {
+// withInitHint returns err, and adds to that of a missing manifest what to
+// do about it.
+func withInitHint(err error) error {
+	if !errors.Is(err, manifest.ErrNotFound) {
+		return err
+	}
 	return fmt.Errorf("%w: stend init writes one, -C names the directory "+
 		"of a project", err)
 }
@@ -137,10 +139,19 @@ func notFound(err error) error {
 // stand.Loader.Open).
 func (s *stands) find(name string) (*environ.Env, error) {
 	env, err := s.Open(s.dir, name)
-	if errors.Is(err, manifest.ErrNotFound) {
-		return nil, notFound(err)
+	return env, withInitHint(err)
+}
+
+// live returns the stand name of the project of the working directory, which
+// has to be up, and its services.
+func (s *stands) live(ctx context.Context,
+	name string) (*environ.Env, []environ.Service, error) {
+	env, err := s.find(name)
+	if err != nil {
+		return nil, nil, err
 	}
-	return env, err
+	services, err := stand.LiveServices(ctx, s.driver, env)
+	return env, services, err
 }
 
 // exists tells whether the stand env is here: it has a state directory or

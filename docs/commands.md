@@ -48,7 +48,7 @@ the root of a workspace, and `remigrate` without a manifest. See [stands.md](sta
 | `stend exec SERVICE -- CMD [ARG...]` | run a command in a service |
 | `stend restart [SERVICE]` | restart the application or one service |
 | `stend remigrate` | recreate the database; without a manifest, `make remigrate` |
-| `stend seed NAME...` | load `seeds/NAME.sql` into the database, in this order, without a reset (see [Seeds](tests.md#seeds)) |
+| `stend seed SEED...` | load `seeds/SEED.sql` into the database, in this order, without a reset (see [Seeds](tests.md#seeds)) |
 | `stend open [app\|report\|coverage]` | open the UI, the application or a report in a browser |
 | `stend prune` | remove the stands whose project directory is gone |
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,40 +11,35 @@ import (
 	"github.com/assanoff/stend/internal/scenario"
 )
 
-// scenarioCommand is `stend scenario compile|run <file>`. A scenario ≡ hurl: it
-// compiles into .hurl (+vars) and runs on the shared engine.
+// scenarioCommand is `stend scenario`. A scenario compiles into a .hurl file
+// with its variables, which internal/hurl runs as any other.
 type scenarioCommand struct {
-	Compile scenarioCompileCommand `command:"compile" description:"compile a scenario into .hurl (stdout or --out)"`
+	Compile scenarioCompileCommand `command:"compile" description:"compile a scenario into .hurl, on stdout or in the file of --out"`
 	Run     scenarioRunCommand     `command:"run" description:"compile and run a scenario"`
-	Import  scenarioImportCommand  `command:"import" description:"import .hurl into a scenario (stdout or --out)"`
+	Import  scenarioImportCommand  `command:"import" description:"write a one-step scenario of a .hurl file, to stdout or the file of --out"`
 }
 
-// scenarioImportCommand is `stend scenario import <file.hurl> [--out f]`: creates
-// a bundle with a single step that references this .hurl test.
+// scenarioImportCommand is `stend scenario import`: it writes a scenario whose
+// single step refers to a .hurl file.
 type scenarioImportCommand struct {
-	Out  string `long:"out" description:"output file for the YAML scenario (stdout otherwise)"`
+	Out  string `long:"out" value-name:"FILE" description:"write the scenario to FILE, not to stdout"`
 	Args struct {
 		File string `positional-arg-name:"file" required:"yes" description:".hurl file"`
 	} `positional-args:"yes" required:"yes"`
 }
 
 func (c *scenarioImportCommand) Execute(_ []string) error {
-	s := scenario.FromRef(c.Args.File)
-	data, err := scenario.Marshal(s)
+	data, err := scenario.Marshal(scenario.FromRef(c.Args.File))
 	if err != nil {
 		return err
 	}
-	if c.Out != "" {
-		return os.WriteFile(c.Out, data, 0o644)
-	}
-	fmt.Print(string(data))
-	return nil
+	return writeOut(c.Out, data)
 }
 
-// scenarioCompileCommand is `stend scenario compile <file> [--out f] [--vars-out f]`.
+// scenarioCompileCommand is `stend scenario compile`.
 type scenarioCompileCommand struct {
-	Out     string `long:"out" description:"output file for .hurl (stdout otherwise)"`
-	VarsOut string `long:"vars-out" description:"output file for vars.env"`
+	Out     string `long:"out" value-name:"FILE" description:"write the .hurl to FILE, not to stdout"`
+	VarsOut string `long:"vars-out" value-name:"FILE" description:"write the variables of the scenario, its vars.env, to FILE"`
 	Args    struct {
 		File string `positional-arg-name:"file" required:"yes" description:"YAML scenario (*.scenario.yaml)"`
 	} `positional-args:"yes" required:"yes"`
@@ -59,17 +55,22 @@ func (c *scenarioCompileCommand) Execute(_ []string) error {
 			return err
 		}
 	}
-	if c.Out != "" {
-		return os.WriteFile(c.Out, []byte(out.Hurl), 0o644)
-	}
-	fmt.Print(out.Hurl)
-	return nil
+	return writeOut(c.Out, []byte(out.Hurl))
 }
 
-// scenarioRunCommand is `stend scenario run <file>`: compiles into a temporary
-// .hurl (+vars.env) and runs it on the shared hurl engine.
+// writeOut writes data to the file at path, --out, or to stdout without it.
+func writeOut(path string, data []byte) error {
+	if path != "" {
+		return os.WriteFile(path, data, 0o644)
+	}
+	_, err := os.Stdout.Write(data)
+	return err
+}
+
+// scenarioRunCommand is `stend scenario run`: it compiles a scenario into a
+// temporary directory and runs it from there.
 type scenarioRunCommand struct {
-	Verbose bool `long:"verbose" short:"v" description:"verbose hurl output"`
+	Verbose bool `long:"verbose" short:"v" description:"print verbose hurl output"`
 	Args    struct {
 		File string `positional-arg-name:"file" required:"yes" description:"YAML scenario"`
 	} `positional-args:"yes" required:"yes"`
@@ -92,10 +93,11 @@ func (c *scenarioRunCommand) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	hurlPath := filepath.Join(dir, "scenario.hurl")
-	if err := os.WriteFile(hurlPath, []byte(compiled.Hurl), 0o644); err != nil {
+	err = os.WriteFile(hurlPath, []byte(compiled.Hurl), 0o644)
+	if err != nil {
 		return err
 	}
 	var varFiles []string
@@ -107,19 +109,16 @@ func (c *scenarioRunCommand) run(ctx context.Context) error {
 		varFiles = []string{varsPath}
 	}
 
-	opts := hurl.Options{Mode: hurl.ModeTest, VarFiles: varFiles}
-	if c.Verbose {
-		opts.Mode = hurl.ModeVerbose
-	}
-	passed, err := hurl.Run(ctx, hurlPath, opts, nil)
+	passed, err := hurl.Run(ctx, hurlPath,
+		hurlOptions(varFiles, c.Verbose, false), nil)
 	if ctx.Err() != nil {
-		return fmt.Errorf("interrupted")
+		return errInterrupted
 	}
 	if err != nil {
 		return err
 	}
 	if !passed {
-		return fmt.Errorf("scenario failed")
+		return errors.New("scenario failed")
 	}
 	return nil
 }
@@ -132,9 +131,10 @@ func compileScenarioFile(path string) (scenario.Compiled, error) {
 	}
 	s, err := scenario.Parse(data)
 	if err != nil {
-		return scenario.Compiled{}, fmt.Errorf("parsing scenario: %w", err)
+		return scenario.Compiled{}, fmt.Errorf("parse scenario %s: %w", path,
+			err)
 	}
-	// ref steps resolve relative to the service directory: <svc>/scenarios/x.yaml → <svc>.
+	// A ref is relative to the directory that holds scenarios/ and tests/.
 	serviceDir := filepath.Dir(filepath.Dir(path))
 	resolve := func(ref string) (string, error) {
 		b, err := os.ReadFile(filepath.Join(serviceDir, ref))

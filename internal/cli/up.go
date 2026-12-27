@@ -104,7 +104,7 @@ func (c *upCommand) start(ctx context.Context,
 		return nil, err
 	}
 	if env.Source != "" {
-		fmt.Fprintf(s.stderr, "[INFO] sources: %s\n", env.Source)
+		_, _ = fmt.Fprintf(s.stderr, "[INFO] sources: %s\n", env.Source)
 	}
 	if err := writeStateIgnore(m); err != nil {
 		return nil, err
@@ -137,7 +137,8 @@ func (c *downCommand) run(ctx context.Context, s *stands) error {
 	if up {
 		err = c.remove(ctx, s, env)
 	} else {
-		fmt.Fprintf(s.stdout, "no stand %s here: nothing to remove\n", env.ID())
+		_, _ = fmt.Fprintf(s.stdout, "no stand %s here: nothing to remove\n",
+			env.ID())
 	}
 	return errors.Join(err, c.removeCopies(ctx, s, env))
 }
@@ -179,7 +180,7 @@ func (c *downCommand) removeCopies(ctx context.Context, s *stands,
 		err := c.remove(ctx, s, sc)
 		switch {
 		case errors.Is(err, environ.ErrForeign):
-			fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
+			_, _ = fmt.Fprintf(s.stderr, "[WARN] %v\n", err)
 		case err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", sc.ID(), err))
 		}
@@ -195,7 +196,7 @@ func (c *downCommand) remove(ctx context.Context, s *stands,
 		return err
 	}
 	if !c.Volumes {
-		fmt.Fprintf(s.stdout, "%s is down\n", env.ID())
+		_, _ = fmt.Fprintf(s.stdout, "%s is down\n", env.ID())
 		return nil
 	}
 	if err := os.RemoveAll(env.StateDir()); err != nil {
@@ -206,7 +207,7 @@ func (c *downCommand) remove(ctx context.Context, s *stands,
 		}
 		return err
 	}
-	fmt.Fprintf(s.stdout, "%s is down, its volumes and state removed\n",
+	_, _ = fmt.Fprintf(s.stdout, "%s is down, its volumes and state removed\n",
 		env.ID())
 	return nil
 }
@@ -311,19 +312,13 @@ func (s *stands) eachStand(ctx context.Context, show func(env *environ.Env,
 	dir string, services []environ.Service)) (none string, err error) {
 	paths, err := manifest.Find(s.dir)
 	if err == nil {
-		m, vars, err := s.Load(paths)
-		if err != nil {
-			return "", err
-		}
-		return m.Project, s.projectStands(ctx, m, vars, "", show)
-	}
-	if !errors.Is(err, manifest.ErrNotFound) {
-		return "", err
+		return s.projectStands(ctx, paths, "", show)
 	}
 	// Find takes no project from the root of a workspace: it holds the
 	// workspace file and the projects below.
-	if !hurl.FileExists(manifest.WorkspaceFile(s.dir)) {
-		return "", notFound(err)
+	if !errors.Is(err, manifest.ErrNotFound) ||
+		!hurl.FileExists(manifest.WorkspaceFile(s.dir)) {
+		return "", withInitHint(err)
 	}
 	roots, err := findProjects(s.dir)
 	if err != nil {
@@ -335,38 +330,31 @@ func (s *stands) eachStand(ctx context.Context, show func(env *environ.Env,
 		if err != nil {
 			rel = root
 		}
-		if err := s.workspaceStands(ctx, root, rel, show); err != nil {
+		paths, err := manifest.Find(root)
+		if err == nil {
+			_, err = s.projectStands(ctx, paths, rel, show)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", rel, err))
 		}
 	}
 	return "the projects here", errors.Join(errs...)
 }
 
-// workspaceStands is projectStands of the project in root, dir in the
-// workspace.
-func (s *stands) workspaceStands(ctx context.Context, root, dir string,
-	show func(*environ.Env, string, []environ.Service)) error {
-	paths, err := manifest.Find(root)
-	if err != nil {
-		return err
-	}
+// projectStands calls show with dir for the stands of the project at paths
+// that have containers, and returns the name of the project. Stands are found
+// by their state directories (environ.Names). A stand whose containers belong
+// to another checkout is left out: it is not a stand of this directory.
+func (s *stands) projectStands(ctx context.Context, paths manifest.Paths,
+	dir string, show func(*environ.Env, string,
+		[]environ.Service)) (project string, err error) {
 	m, vars, err := s.Load(paths)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return s.projectStands(ctx, m, vars, dir, show)
-}
-
-// projectStands calls show with dir for the stands of the project m that
-// have containers. Stands are found by their state directories
-// (environ.Names). A stand whose containers belong to another checkout is
-// left out: it is not a stand of this directory.
-func (s *stands) projectStands(ctx context.Context, m *manifest.Manifest,
-	vars *manifest.Env, dir string,
-	show func(*environ.Env, string, []environ.Service)) error {
 	names, err := environ.Names(m)
 	if err != nil {
-		return err
+		return m.Project, err
 	}
 	var errs []error
 	for _, name := range names {
@@ -388,7 +376,7 @@ func (s *stands) projectStands(ctx context.Context, m *manifest.Manifest,
 		}
 		show(env, dir, services)
 	}
-	return errors.Join(errs...)
+	return m.Project, errors.Join(errs...)
 }
 
 // writeStateIgnore creates .stend/state/ of the project m with a .gitignore
@@ -445,10 +433,10 @@ type row struct {
 // has services (see describe).
 func printStand(w io.Writer, head string, m *manifest.Manifest,
 	services []environ.Service) {
-	fmt.Fprintln(w, head)
+	_, _ = fmt.Fprintln(w, head)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, r := range describe(m, services) {
-		fmt.Fprintf(tw, "  %s\t%s\n", r.name, r.value)
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", r.name, r.value)
 	}
 	_ = tw.Flush()
 }
