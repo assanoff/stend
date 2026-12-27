@@ -12,102 +12,82 @@ import (
 	"time"
 
 	"github.com/assanoff/skit/broker"
-	"github.com/assanoff/skit/broker/rabbitmq"
 	"github.com/assanoff/skit/rest"
+
+	"github.com/assanoff/stend/internal/core"
 )
 
-type Module struct {
-	publisher *rabbitmq.Publisher
-}
+// publishTimeout bounds a publish, with the broker's acknowledgement.
+const publishTimeout = 5 * time.Second
 
+// publishRequest is a message to publish: payload is the JSON of the body as is.
 type publishRequest struct {
-	Exchange   string          `json:"exchange"`
-	RoutingKey string          `json:"routing_key"`
-	Payload    json.RawMessage `json:"payload"`
+	exchange, routingKey string
+	payload              []byte
 }
 
-func (m *Module) Close() error {
-	if m.publisher != nil {
-		return m.publisher.Close()
-	}
-	return nil
-}
-
-// publishHandler is a net/http handler (skit router.HandleFunc transport layer).
-func (m *Module) publishHandler(w http.ResponseWriter, r *http.Request) {
+// publishHandler publishes the message of the body and answers once the broker
+// has it.
+func (p *Plugin) publishHandler(w http.ResponseWriter, r *http.Request) {
 	req, err := decodePublishRequest(r.Body)
 	if err != nil {
 		slog.Warn("Invalid publish request", "error", err)
-		_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": err.Error()}, http.StatusBadRequest))
+		core.RespondError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	exchange := strings.TrimSpace(req.Exchange)
-	routingKey := strings.TrimSpace(req.RoutingKey)
-
-	if exchange == "" || routingKey == "" {
-		_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": "exchange and routing_key must be provided"}, http.StatusBadRequest))
+	if req.exchange == "" || req.routingKey == "" {
+		core.RespondError(w, r, http.StatusBadRequest, "exchange and routing_key must be provided")
 		return
 	}
 
-	if len(req.Payload) == 0 {
-		_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": "payload must not be empty"}, http.StatusBadRequest))
-		return
-	}
-
-	pctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), publishTimeout)
 	defer cancel()
-
-	if err := m.publish(pctx, exchange, routingKey, req.Payload); err != nil {
+	if err := p.publish(ctx, req); err != nil {
 		slog.Error("Failed to publish message", "error", err)
-		_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": "failed to publish message"}, http.StatusInternalServerError))
+		core.RespondError(w, r, http.StatusInternalServerError, "failed to publish message")
 		return
 	}
 
 	_ = rest.Respond(r.Context(), w, rest.JSON(map[string]any{
 		"status":      "published",
-		"exchange":    exchange,
-		"routing_key": routingKey,
-		"bytes":       len(req.Payload),
+		"exchange":    req.exchange,
+		"routing_key": req.routingKey,
+		"bytes":       len(req.payload),
 	}))
 }
 
-func (m *Module) healthHandler(w http.ResponseWriter, r *http.Request) {
+// healthHandler answers that the publisher is there.
+func (p *Plugin) healthHandler(w http.ResponseWriter, r *http.Request) {
 	_ = rest.Respond(r.Context(), w, rest.JSON(map[string]string{"status": "ok"}))
 }
 
-// publish sends the payload as is (verbatim) to the exchange with routingKey
-// through the skit broker/rabbitmq publisher in confirm mode: it waits for the
-// broker acknowledgement, so nil means the message was durably accepted. The
+// publish sends the payload as is (verbatim) to the exchange with the routing
+// key through the skit broker/rabbitmq publisher in confirm mode: it waits for
+// the broker acknowledgement, so nil means the message was durably accepted. The
 // routing key is Message.Type (the publisher's default key). Exchange
 // amq.default (rabbitmq.DefaultExchange) is the default exchange: the message
 // goes to the queue named after the routing key.
-func (m *Module) publish(ctx context.Context, exchange, routingKey string, payload []byte) error {
-	if exchange == "" {
-		return errors.New("exchange must not be empty")
-	}
-	if routingKey == "" {
-		return errors.New("routing key must not be empty")
-	}
-
-	msg := broker.Message{
-		Type:        routingKey,
-		Topic:       exchange,
+func (p *Plugin) publish(ctx context.Context, req publishRequest) error {
+	err := p.publisher.Publish(ctx, broker.Message{
+		Type:        req.routingKey,
+		Topic:       req.exchange,
 		ContentType: "application/json",
-		Data:        payload,
+		Data:        req.payload,
+	})
+	if err != nil {
+		return err
 	}
-	if err := m.publisher.Publish(ctx, msg); err != nil {
-		return fmt.Errorf("failed to publish message: %w", err)
-	}
-
 	slog.Info("Published message",
-		"exchange", exchange,
-		"routing_key", routingKey,
-		"size", len(payload),
+		"exchange", req.exchange,
+		"routing_key", req.routingKey,
+		"size", len(req.payload),
 	)
 	return nil
 }
 
+// decodePublishRequest reads one JSON object with the fields of a publish; each
+// has the spellings that requests use.
 func decodePublishRequest(body io.Reader) (publishRequest, error) {
 	dec := json.NewDecoder(body)
 
@@ -116,8 +96,8 @@ func decodePublishRequest(body io.Reader) (publishRequest, error) {
 		return publishRequest{}, fmt.Errorf("invalid JSON payload: %w", err)
 	}
 
-	if err := ensureEOF(dec); err != nil {
-		return publishRequest{}, err
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return publishRequest{}, errors.New("unexpected additional JSON content")
 	}
 
 	if len(raw) == 0 {
@@ -134,25 +114,16 @@ func decodePublishRequest(body io.Reader) (publishRequest, error) {
 		return publishRequest{}, err
 	}
 
-	payloadRaw, ok := firstRawMessage(raw, "payload", "PAYLOAD")
+	payload, ok := firstField(raw, "payload", "PAYLOAD")
 	if !ok {
 		return publishRequest{}, errors.New("payload field is required")
 	}
 
-	return publishRequest{
-		Exchange:   exchange,
-		RoutingKey: routingKey,
-		Payload:    append(json.RawMessage(nil), payloadRaw...),
-	}, nil
+	return publishRequest{exchange: exchange, routingKey: routingKey, payload: payload}, nil
 }
 
-func ensureEOF(dec *json.Decoder) error {
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errors.New("unexpected additional JSON content")
-	}
-	return nil
-}
-
+// extractStringField returns the string of the first of keys in raw, trimmed;
+// "" when it has none of them.
 func extractStringField(raw map[string]json.RawMessage, keys ...string) (string, error) {
 	for _, key := range keys {
 		if value, ok := raw[key]; ok {
@@ -166,7 +137,8 @@ func extractStringField(raw map[string]json.RawMessage, keys ...string) (string,
 	return "", nil
 }
 
-func firstRawMessage(raw map[string]json.RawMessage, keys ...string) (json.RawMessage, bool) {
+// firstField returns the value of the first of keys in raw.
+func firstField(raw map[string]json.RawMessage, keys ...string) (json.RawMessage, bool) {
 	for _, key := range keys {
 		if value, ok := raw[key]; ok {
 			return value, true

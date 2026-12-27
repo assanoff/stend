@@ -16,14 +16,17 @@ import (
 // it open and a page that is gone is noticed.
 const livePing = 25 * time.Second
 
+// maxProgress bounds the body of a step: a run of many files names them all.
+const maxProgress = 1 << 20
+
 // progress takes a step of a run made outside the UI (POST /api/hurl/progress:
 // `stend suite` on the host) to the live progress of the pages. The service is
 // the one of that name or, if the stend has a single service, that one: the
 // project is mounted into the container under another name. Paths are relative
 // to the service directory and must be .hurl files under its tests/.
-func (m *Module) progress(w http.ResponseWriter, r *http.Request) {
+func (m *module) progress(w http.ResponseWriter, r *http.Request) {
 	var p hurlcore.Progress
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&p); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxProgress)).Decode(&p); err != nil {
 		http.Error(w, "progress: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -44,7 +47,7 @@ func (m *Module) progress(w http.ResponseWriter, r *http.Request) {
 }
 
 // applyProgress hands step p of a run of svc to the live progress.
-func (m *Module) applyProgress(svc *hurlcore.Service, p hurlcore.Progress) error {
+func (m *module) applyProgress(svc *hurlcore.Service, p hurlcore.Progress) error {
 	switch p.Type {
 	case hurlcore.ProgressStart:
 		files := make([]string, 0, len(p.Files))
@@ -81,7 +84,7 @@ func (m *Module) applyProgress(svc *hurlcore.Service, p hurlcore.Progress) error
 
 // progressService is the service of a run reported by name: the one of that
 // name, otherwise the only service of the stend.
-func (m *Module) progressService(name string) (*hurlcore.Service, error) {
+func (m *module) progressService(name string) (*hurlcore.Service, error) {
 	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -97,7 +100,7 @@ func (m *Module) progressService(name string) (*hurlcore.Service, error) {
 
 // serviceFile is the absolute path of rel, a path relative to the service
 // directory dir with slashes; it must be a .hurl file under dir/tests.
-func (m *Module) serviceFile(dir, rel string) (string, error) {
+func (m *module) serviceFile(dir, rel string) (string, error) {
 	if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") {
 		return "", fmt.Errorf("invalid path: %q", rel)
 	}
@@ -106,7 +109,7 @@ func (m *Module) serviceFile(dir, rel string) (string, error) {
 
 // navServices is the navigation of the page: every service with the files of
 // its suites, as buildPageView lists them.
-func (m *Module) navServices() []navService {
+func (m *module) navServices() []navService {
 	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	if err != nil {
 		return nil
@@ -128,7 +131,7 @@ func (m *Module) navServices() []navService {
 // hx-sse:connect of the navigation): the state of its navigation first, then
 // every change, as unnamed messages of out-of-band swaps. It ends when the page
 // goes or the stend closes the progress (Plugin.CloseStreams).
-func (m *Module) liveStream(w http.ResponseWriter, r *http.Request) {
+func (m *module) liveStream(w http.ResponseWriter, r *http.Request) {
 	rc := sse.Start(w)
 	ch, state, cancel := m.live.subscribe(m.navServices())
 	defer cancel()
@@ -145,7 +148,7 @@ func (m *Module) liveStream(w http.ResponseWriter, r *http.Request) {
 			}
 			sse.Message(w, rc, msg)
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
+			_, _ = fmt.Fprint(w, ": ping\n\n")
 			_ = rc.Flush()
 		case <-r.Context().Done():
 			return
@@ -161,8 +164,8 @@ type liveTrack struct {
 }
 
 // trackRun starts a test run of files, total file runs (files × matrix
-// variants), of the service of r (resolveFiles has found it).
-func (m *Module) trackRun(r *http.Request, files []string, total int) *liveTrack {
+// variants), of the service of r (resolveRun has found it).
+func (m *module) trackRun(r *http.Request, files []string, total int) *liveTrack {
 	svc, err := m.resolveService(r)
 	if err != nil {
 		return nil

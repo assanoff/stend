@@ -21,7 +21,7 @@ func writeCase(t *testing.T, hurl, src string) {
 }
 
 // viewFile is the entry view of the test file path of the one service of m.
-func viewFile(m *Module, path string) string {
+func viewFile(m *module, path string) string {
 	rec := httptest.NewRecorder()
 	m.fileView(rec, httptest.NewRequest("GET", "/api/hurl/file?path="+url.QueryEscape(path), nil))
 	return rec.Body.String()
@@ -29,7 +29,7 @@ func viewFile(m *Module, path string) string {
 
 // postCase posts the case form body to /api/hurl/case and returns the answer
 // and its HX-Trigger.
-func postCase(t *testing.T, m *Module, body map[string]string) (string, string) {
+func postCase(t *testing.T, m *module, body map[string]string) (string, string) {
 	t.Helper()
 	b, err := json.Marshal(body)
 	if err != nil {

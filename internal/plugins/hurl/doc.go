@@ -30,7 +30,7 @@ func renderMarkdown(src string) (string, error) {
 }
 
 // docPath returns the service's tests/<suite>/doc.md path, validating the suite name.
-func (m *Module) docPath(serviceDir, suite string) (string, error) {
+func (m *module) docPath(serviceDir, suite string) (string, error) {
 	if !suiteNameRE.MatchString(suite) {
 		return "", fmt.Errorf("invalid suite name")
 	}
@@ -39,17 +39,17 @@ func (m *Module) docPath(serviceDir, suite string) (string, error) {
 
 // docView serves the suite description (GET /api/hurl/doc?service=&suite=[&edit=1]):
 // the rendered doc.md, or an empty state offering to create it; ?edit=1 opens the editor.
-func (m *Module) docView(w http.ResponseWriter, r *http.Request) {
+func (m *module) docView(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(r)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	suite := r.URL.Query().Get("suite")
 	path, err := m.docPath(svc.Dir, suite)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	content := ""
@@ -67,32 +67,32 @@ func (m *Module) docView(w http.ResponseWriter, r *http.Request) {
 	default:
 		htmlOut, err := renderMarkdown(content)
 		if err != nil {
-			fmt.Fprintf(w, `<div class="alert alert-error">markdown: %s</div>`, html.EscapeString(err.Error()))
+			alertError(w, "markdown: "+err.Error())
 			return
 		}
-		fmt.Fprintf(w, `<div class="md-body">%s</div>`, htmlOut)
+		_, _ = fmt.Fprintf(w, `<div class="md-body">%s</div>`, htmlOut)
 	}
 }
 
 // docHead writes the description panel header: the title plus an "Edit" button
 // (when viewing an existing doc.md).
-func (m *Module) docHead(w http.ResponseWriter, suite, esc, sEsc string, exists, edit bool) {
-	fmt.Fprintf(w, `<div class="entry-head"><h2 class="entry-title">Description · %s</h2>`, html.EscapeString(suite))
+func (m *module) docHead(w http.ResponseWriter, suite, esc, sEsc string, exists, edit bool) {
+	_, _ = fmt.Fprintf(w, `<div class="entry-head"><h2 class="entry-title">Description · %s</h2>`, html.EscapeString(suite))
 	if exists && !edit {
-		fmt.Fprintf(w, `<div class="entry-actions"><button class="btn btn-sm btn-outline" `+
+		_, _ = fmt.Fprintf(w, `<div class="entry-actions"><button class="btn btn-sm btn-outline" `+
 			`hx-get="/api/hurl/doc?service=%s&suite=%s&edit=1" hx-target="#hurl-main" hx-swap="innerHTML">`+
 			`%sEdit</button></div>`, esc, sEsc, shell.IconHTML("pencil", false, ""))
 	}
-	fmt.Fprint(w, `</div>`)
+	_, _ = fmt.Fprint(w, `</div>`)
 }
 
 // docEditor writes the doc.md edit form (creating the file if it doesn't exist yet).
-func (m *Module) docEditor(w http.ResponseWriter, esc, sEsc, content string, exists bool) {
+func (m *module) docEditor(w http.ResponseWriter, esc, sEsc, content string, exists bool) {
 	if !exists {
-		fmt.Fprint(w, `<div class="empty-state"><div class="empty-state-text">This suite has no doc.md yet — describe the scenario and save</div></div>`)
+		_, _ = fmt.Fprint(w, `<div class="empty-state"><div class="empty-state-text">This suite has no doc.md yet — describe the scenario and save</div></div>`)
 	}
 	// hx-encoding="application/json": htmx-json-enc.js posts the form as JSON.
-	fmt.Fprintf(w, `<form hx-post="/api/hurl/doc" hx-encoding="application/json" hx-target="#hurl-main" hx-swap="innerHTML">`+
+	_, _ = fmt.Fprintf(w, `<form hx-post="/api/hurl/doc" hx-encoding="application/json" hx-target="#hurl-main" hx-swap="innerHTML">`+
 		`<input type="hidden" name="service" value="%s"/>`+
 		`<input type="hidden" name="suite" value="%s"/>`+
 		`<textarea class="code-editor" name="content" spellcheck="false" placeholder="# Suite description&#10;&#10;markdown…">%s</textarea>`+
@@ -100,14 +100,14 @@ func (m *Module) docEditor(w http.ResponseWriter, esc, sEsc, content string, exi
 		`<button type="submit" class="btn btn-sm btn-primary">%sSave</button>`,
 		esc, sEsc, html.EscapeString(content), shell.IconHTML("save", false, ""))
 	if exists {
-		fmt.Fprintf(w, `<button type="button" class="btn btn-sm btn-outline" hx-get="/api/hurl/doc?service=%s&suite=%s" hx-target="#hurl-main" hx-swap="innerHTML">Cancel</button>`, esc, sEsc)
+		_, _ = fmt.Fprintf(w, `<button type="button" class="btn btn-sm btn-outline" hx-get="/api/hurl/doc?service=%s&suite=%s" hx-target="#hurl-main" hx-swap="innerHTML">Cancel</button>`, esc, sEsc)
 	}
-	fmt.Fprint(w, `</div></form>`)
+	_, _ = fmt.Fprint(w, `</div></form>`)
 }
 
 // docSave writes tests/<suite>/doc.md (POST /api/hurl/doc, JSON {service, suite,
 // content}) and returns the rendered view panel.
-func (m *Module) docSave(w http.ResponseWriter, r *http.Request) {
+func (m *module) docSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Suite   string `json:"suite"`
@@ -115,29 +115,29 @@ func (m *Module) docSave(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fmt.Fprint(w, `<div class="alert alert-error">malformed JSON</div>`)
+		alertError(w, "malformed JSON")
 		return
 	}
 	svc, err := m.serviceByName(req.Service)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	path, err := m.docPath(svc.Dir, req.Suite)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	if err := atomicWrite(path, req.Content); err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	esc, sEsc := url.QueryEscape(svc.Name), url.QueryEscape(req.Suite)
 	htmlOut, err := renderMarkdown(req.Content)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">markdown: %s</div>`, html.EscapeString(err.Error()))
+		alertError(w, "markdown: "+err.Error())
 		return
 	}
 	m.docHead(w, req.Suite, esc, sEsc, true, false)
-	fmt.Fprintf(w, `<div class="alert alert-success alert-transient">✓ saved: doc.md</div><div class="md-body">%s</div>`, htmlOut)
+	_, _ = fmt.Fprintf(w, `<div class="alert alert-success alert-transient">✓ saved: doc.md</div><div class="md-body">%s</div>`, htmlOut)
 }

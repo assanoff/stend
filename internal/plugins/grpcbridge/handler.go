@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/dynamicpb"
 
+	"github.com/assanoff/stend/internal/core"
 	"github.com/assanoff/stend/internal/grpctypes"
 )
 
@@ -48,8 +49,7 @@ func (p *Plugin) callHandler(w http.ResponseWriter, r *http.Request) {
 		// By build, protobuf puts a space or a no-break space into its
 		// errors: the text must not differ between builds of stend.
 		text := strings.ReplaceAll(err.Error(), "\u00a0", " ")
-		_ = rest.Respond(r.Context(), w,
-			rest.JSONStatus(map[string]string{"error": text}, status))
+		core.RespondError(w, r, status, text)
 		return
 	}
 	_ = rest.Respond(r.Context(), w, rest.JSON(a))

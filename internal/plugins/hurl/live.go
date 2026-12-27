@@ -295,7 +295,7 @@ func slotSpan(file string, st fileState, oob bool) string {
 		if o.OK {
 			cls = " is-ok"
 		}
-		body = statusIcon(o.OK) + `<span class="fr-time">` + title + `</span>`
+		body = shell.StatusIcon(o.OK) + `<span class="fr-time">` + title + `</span>`
 		if o.Counted {
 			title = fmt.Sprintf("asserts %d/%d · requests %d · %dms", o.AssertsOK, o.AssertsTotal, o.Requests, o.TimeMS)
 			body += fmt.Sprintf(`<span class="fr-asserts">%d/%d</span>`, o.AssertsOK, o.AssertsTotal)
@@ -330,7 +330,7 @@ func statusHTML(service string, r *liveRun) string {
 		title = fmt.Sprintf("run in progress: %d of %d file runs done, %d failed", r.finished, r.total, r.failed)
 		body = shell.IconHTML("loader-circle", false, "spin") + fmt.Sprintf("<span>%d/%d</span>", r.finished, r.total)
 		if r.failed > 0 {
-			body += `<span class="svc-live-fail">` + statusIcon(false) + fmt.Sprintf("<span>%d</span></span>", r.failed)
+			body += `<span class="svc-live-fail">` + shell.StatusIcon(false) + fmt.Sprintf("<span>%d</span></span>", r.failed)
 		}
 	case r.aborted:
 		cls = "is-aborted"
@@ -343,7 +343,7 @@ func statusHTML(service string, r *liveRun) string {
 			cls = "is-fail"
 		}
 		title = fmt.Sprintf("last run: %d of %d file runs passed in %s", passed, r.total, took)
-		body = statusIcon(r.failed == 0) + fmt.Sprintf("<span>%d/%d</span><span>%s</span>", passed, r.total, took)
+		body = shell.StatusIcon(r.failed == 0) + fmt.Sprintf("<span>%d/%d</span><span>%s</span>", passed, r.total, took)
 	}
 	return fmt.Sprintf(`<span id="%s" class="svc-live %s" title="%s" hx-swap-oob="true">%s</span>`+"\n",
 		id, cls, title, body)
@@ -407,7 +407,7 @@ func suiteHTML(dir string, states []fileState, now time.Time) string {
 			cls = "is-fail"
 		}
 		title = fmt.Sprintf("%d of %d files passed", c.n-c.failed, c.n)
-		body = `<span class="sl-pill">` + statusIcon(c.failed == 0) +
+		body = `<span class="sl-pill">` + shell.StatusIcon(c.failed == 0) +
 			fmt.Sprintf("<span>%d/%d</span></span>", c.n-c.failed, c.n) + agoHTML(c.last, now)
 	}
 	return fmt.Sprintf(`<span id="%s" class="suite-live %s" title="%s" hx-swap-oob="true">%s</span>`+"\n",
@@ -430,9 +430,9 @@ func suiteDetailHTML(dir string, states []fileState, now time.Time, oob bool) st
 	case c.queued > 0:
 		cls, badge = "is-running", shell.IconHTML("circle-dashed", false, "")+"queued"
 	case c.failed > 0:
-		cls, badge = "is-fail", statusIcon(false)+"failed"
+		cls, badge = "is-fail", shell.StatusIcon(false)+"failed"
 	default:
-		cls, badge = "is-ok", statusIcon(true)+"passed"
+		cls, badge = "is-ok", shell.StatusIcon(true)+"passed"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<div id="%s" class="suite-status %s"%s><span class="ss-badge">%s</span>`, id, cls, oobAttr(oob), badge)

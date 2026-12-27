@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/assanoff/skit/worker"
@@ -10,15 +11,16 @@ import (
 // fakePlugin is a plugin with no streams.
 type fakePlugin struct{ name string }
 
-func (p *fakePlugin) Name() string                  { return p.name }
-func (p *fakePlugin) DisplayName() string           { return p.name }
-func (p *fakePlugin) Description() string           { return "" }
-func (p *fakePlugin) Icon() string                  { return "" }
-func (p *fakePlugin) Initialize(PluginConfig) error { return nil }
-func (p *fakePlugin) HasUI() bool                   { return false }
-func (p *fakePlugin) UIPath() string                { return "" }
-func (p *fakePlugin) HealthCheck() error            { return nil }
-func (p *fakePlugin) Close() error                  { return nil }
+func (p *fakePlugin) Name() string                       { return p.name }
+func (p *fakePlugin) DisplayName() string                { return p.name }
+func (p *fakePlugin) Description() string                { return "" }
+func (p *fakePlugin) Icon() string                       { return "" }
+func (p *fakePlugin) Initialize(PluginConfig) error      { return nil }
+func (p *fakePlugin) HasUI() bool                        { return false }
+func (p *fakePlugin) Install(func(string, http.Handler)) {}
+func (p *fakePlugin) UIPath() string                     { return "" }
+func (p *fakePlugin) HealthCheck() error                 { return nil }
+func (p *fakePlugin) Close() error                       { return nil }
 
 // streamPlugin is a plugin holding long-lived streams (SSE).
 type streamPlugin struct {
@@ -31,10 +33,10 @@ func (p *streamPlugin) CloseStreams() { p.closed++ }
 // TestStreamsStop: the streams runnable waits for the shutdown, then ends the
 // streams of every plugin holding some.
 func TestStreamsStop(t *testing.T) {
-	r := NewRegistry()
-	hurl := &streamPlugin{fakePlugin: fakePlugin{name: "hurl"}}
+	r := newRegistry()
+	hurl := &streamPlugin{name: "hurl"}
 	for _, p := range []Plugin{hurl, &fakePlugin{name: "querier"}} {
-		if err := r.Register(p); err != nil {
+		if err := r.register(p); err != nil {
 			t.Fatal(err)
 		}
 	}

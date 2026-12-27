@@ -22,7 +22,7 @@ func TestErrorAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	p.module.connections[7] = &connectionInstance{userID: 7, channel: "user#7"}
+	p.connections[7] = &connectionInstance{channel: "user#7"}
 	r := golden.Routes(p.Install)
 	const js = "application/json"
 

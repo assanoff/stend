@@ -75,17 +75,17 @@ func TestMessagesBinaryBody(t *testing.T) {
 	if err := c.record(t.Context(), broker.Message{Data: []byte("ok\xff\xfe")}); err != nil {
 		t.Fatal(err)
 	}
-	m := &Module{consumers: map[string]*consumerInstance{"orders": c}}
+	p := &Plugin{consumers: map[string]*consumerInstance{"orders": c}}
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?consumer=orders", http.NoBody)
-	m.getMessagesHandler(w, r)
+	p.messagesHandler(w, r)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body)
 	}
 	var got struct {
-		Messages []Message `json:"messages"`
+		Messages []message `json:"messages"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)

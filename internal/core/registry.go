@@ -1,27 +1,26 @@
 package core
 
 import (
+	"errors"
 	"fmt"
-	"sync"
-
 	"log/slog"
+	"maps"
+	"slices"
+	"sync"
 )
 
-// Registry manages the plugin lifecycle
-type Registry struct {
+// registry holds the initialized plugins by name.
+type registry struct {
 	plugins map[string]Plugin
 	mu      sync.RWMutex
 }
 
-// NewRegistry creates a new plugin registry
-func NewRegistry() *Registry {
-	return &Registry{
-		plugins: make(map[string]Plugin),
-	}
+func newRegistry() *registry {
+	return &registry{plugins: map[string]Plugin{}}
 }
 
-// Register adds a plugin to the registry
-func (r *Registry) Register(plugin Plugin) error {
+// register adds a plugin; its name must be new.
+func (r *registry) register(plugin Plugin) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -35,54 +34,31 @@ func (r *Registry) Register(plugin Plugin) error {
 	return nil
 }
 
-// List returns the metadata of all registered plugins
-func (r *Registry) List() []PluginMetadata {
+// all returns the plugins, in no order.
+func (r *registry) all() []Plugin {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
-	metadata := make([]PluginMetadata, 0, len(r.plugins))
-	for _, plugin := range r.plugins {
-		metadata = append(metadata, ToMetadata(plugin))
-	}
-	return metadata
+	return slices.Collect(maps.Values(r.plugins))
 }
 
-// GetAll returns all plugins
-func (r *Registry) GetAll() []Plugin {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	plugins := make([]Plugin, 0, len(r.plugins))
-	for _, plugin := range r.plugins {
-		plugins = append(plugins, plugin)
+// list returns the metadata of the plugins, in no order.
+func (r *registry) list() []metadata {
+	list := []metadata{} // an empty list is [] in the JSON answers
+	for _, plugin := range r.all() {
+		list = append(list, metadataOf(plugin))
 	}
-	return plugins
+	return list
 }
 
-// CloseAll shuts all plugins down gracefully
-func (r *Registry) CloseAll() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
+// closeAll shuts all plugins down gracefully.
+func (r *registry) closeAll() error {
 	var errs []error
-	for _, plugin := range r.plugins {
+	for _, plugin := range r.all() {
 		if err := plugin.Close(); err != nil {
-			slog.Error("Failed to close plugin", "plugin", plugin.Name(), "error", err)
 			errs = append(errs, fmt.Errorf("plugin %s: %w", plugin.Name(), err))
-		} else {
-			slog.Info("Plugin closed", "plugin", plugin.DisplayName())
+			continue
 		}
+		slog.Info("Plugin closed", "plugin", plugin.DisplayName())
 	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("errors closing plugins: %v", errs)
-	}
-	return nil
-}
-
-// Count returns the number of registered plugins
-func (r *Registry) Count() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.plugins)
+	return errors.Join(errs...)
 }

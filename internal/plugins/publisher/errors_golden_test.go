@@ -11,7 +11,7 @@ import (
 // the projects assert on them (testdata/golden). Each request is refused before
 // anything is published.
 func TestErrorAnswers(t *testing.T) {
-	r := golden.Routes((&Plugin{module: &Module{}}).Install)
+	r := golden.Routes((&Plugin{}).Install)
 	const js = "application/json"
 	publish := func(name, body string) golden.Case {
 		return golden.Case{Name: name, Method: http.MethodPost,

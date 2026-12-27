@@ -25,7 +25,7 @@ func writeReport(t *testing.T, dir, body string, mod time.Time) {
 }
 
 // getReport returns the body of GET /api/hurl/report/.
-func getReport(t *testing.T, m *Module) string {
+func getReport(t *testing.T, m *module) string {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	m.reportFiles().ServeHTTP(rec, httptest.NewRequest("GET", "/api/hurl/report/", nil))
@@ -41,7 +41,7 @@ func getReport(t *testing.T, m *Module) string {
 // and the run of the UI when the host report is not mounted.
 func TestReportFilesServesLatestRun(t *testing.T) {
 	root := t.TempDir()
-	m := &Module{workspaceRoot: root}
+	m := &module{workspaceRoot: root}
 	now := time.Now()
 
 	writeReport(t, filepath.Join(root, "report"), "ui run", now.Add(-time.Hour))

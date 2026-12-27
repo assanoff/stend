@@ -7,7 +7,6 @@ package querier
 // the UI only renders HTML fragments instead of JSON.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,18 +32,18 @@ func uiHandle(fn func(*http.Request) (templ.Component, error)) http.Handler {
 }
 
 // pageHandler serves the querier page (GET /api/querier).
-func (m *Module) pageHandler(w http.ResponseWriter, r *http.Request) {
+func (p *Plugin) pageHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	_ = templates.QuerierPage().Render(r.Context(), w)
 }
 
 // previewFragment builds the resulting SQL from the form and returns it as text.
-func (m *Module) previewFragment(r *http.Request) (templ.Component, error) {
-	req, method, err := formToRequest(r)
+func (p *Plugin) previewFragment(r *http.Request) (templ.Component, error) {
+	req, write, err := formToRequest(r)
 	if err != nil {
 		return nil, err
 	}
-	sqlText, _, err := buildForUI(req, method)
+	sqlText, _, err := buildForUI(req, write)
 	if err != nil {
 		return nil, err
 	}
@@ -53,38 +52,33 @@ func (m *Module) previewFragment(r *http.Request) (templ.Component, error) {
 
 // runFragment runs the query from the form and renders the result (a table of
 // rows for reads; rows_affected/truncated for mutations).
-func (m *Module) runFragment(r *http.Request) (templ.Component, error) {
-	req, method, err := formToRequest(r)
+func (p *Plugin) runFragment(r *http.Request) (templ.Component, error) {
+	req, write, err := formToRequest(r)
 	if err != nil {
 		return nil, err
 	}
-	sqlText, isRead, err := buildForUI(req, method)
+	sqlText, isRead, err := buildForUI(req, write)
 	if err != nil {
 		return nil, err
 	}
 
 	// truncate is a separate transactional branch.
 	if req.Operation == opTruncate {
-		tables := req.truncateTables()
-		if err := m.execTruncate(r.Context(), tables, req.RestartIdentity); err != nil {
+		if err := p.truncate(r.Context(), req.Tables, false); err != nil {
 			return nil, err
 		}
-		label := "TRUNCATED"
-		if req.RestartIdentity {
-			label = "TRUNCATED (restart identity)"
-		}
-		return templates.ExecResult(templates.ExecView{Label: label, Value: strings.Join(tables, ", ")}), nil
+		return templates.ExecResult(templates.ExecView{Label: "TRUNCATED", Value: strings.Join(req.Tables, ", ")}), nil
 	}
 
 	if isRead {
-		view, err := m.selectRows(r.Context(), sqlText, req.Args)
+		columns, rows, err := p.query(r.Context(), sqlText, req.Args)
 		if err != nil {
 			return nil, err
 		}
-		return templates.RowsResult(view), nil
+		return templates.RowsResult(rowsView(columns, rows)), nil
 	}
 
-	n, err := m.execRows(r.Context(), sqlText, req.Args)
+	n, err := p.exec(r.Context(), sqlText, req.Args)
 	if err != nil {
 		return nil, err
 	}
@@ -92,9 +86,8 @@ func (m *Module) runFragment(r *http.Request) (templ.Component, error) {
 }
 
 // buildForUI builds the SQL for the operation and reports whether it is a read
-// or a mutation. method ("query"|"post") distinguishes read/write only for
-// operation:raw.
-func buildForUI(req *QuerierRequest, method string) (sqlText string, isRead bool, err error) {
+// or a mutation; write says which one operation:raw is.
+func buildForUI(req *QuerierRequest, write bool) (sqlText string, isRead bool, err error) {
 	switch req.Operation {
 	case opSelect:
 		s, _, e := buildSelect(req)
@@ -106,163 +99,94 @@ func buildForUI(req *QuerierRequest, method string) (sqlText string, isRead bool
 		s, _, e := buildUpdate(req)
 		return s, false, e
 	case opTruncate:
-		tables := req.truncateTables()
-		if len(tables) == 0 {
-			return "", false, fmt.Errorf("truncate: no table given")
-		}
-		quoted := make([]string, len(tables))
-		for i, t := range tables {
-			if !isValidIdentifier(strings.TrimSpace(t)) {
-				return "", false, fmt.Errorf("invalid table name: %q", t)
-			}
-			quoted[i] = quoteIdentifier(strings.TrimSpace(t))
-		}
-		return "TRUNCATE TABLE " + strings.Join(quoted, ", ") + " CASCADE", false, nil
-	case opRaw:
-		s, e := req.resolveSQL()
+		tables, e := validateTruncateTables(req.Tables)
 		if e != nil {
 			return "", false, e
 		}
-		if strings.TrimSpace(s) == "" {
-			return "", false, fmt.Errorf("sql must not be empty")
-		}
-		return s, method != "post", nil
+		return buildTruncateSQL(tables, false), false, nil
+	case opRaw:
+		s, e := req.resolveSQL()
+		return s, !write, e
 	default:
 		return "", false, fmt.Errorf("unknown operation: %q", req.Operation)
 	}
 }
 
-// formToRequest builds a QuerierRequest from the UI form fields. It also
-// returns method ("query"|"post") for raw mode.
-func formToRequest(r *http.Request) (*QuerierRequest, string, error) {
+// formToRequest builds a QuerierRequest from the UI form fields. In raw mode it
+// also returns whether the SQL is a write (method=post).
+func formToRequest(r *http.Request) (req *QuerierRequest, write bool, err error) {
 	if err := r.ParseForm(); err != nil {
-		return nil, "", fmt.Errorf("parse form: %w", err)
+		return nil, false, fmt.Errorf("parse form: %w", err)
 	}
-	req := &QuerierRequest{}
+	field := func(name string) string {
+		return strings.TrimSpace(r.FormValue(name))
+	}
 
 	if r.FormValue("mode") == "raw" {
-		req.Operation = opRaw
-		req.SQL = r.FormValue("sql")
-		req.Encoding = r.FormValue("encoding") // "base64" if the client encoded it
-		if a := strings.TrimSpace(r.FormValue("args")); a != "" {
-			if err := json.Unmarshal([]byte(a), &req.Args); err != nil {
-				return nil, "", fmt.Errorf("args: invalid JSON array: %w", err)
-			}
+		req = &QuerierRequest{
+			Operation: opRaw,
+			SQL:       r.FormValue("sql"),
+			Encoding:  r.FormValue("encoding"), // "base64" if the client encoded it
 		}
-		method := strings.ToLower(strings.TrimSpace(r.FormValue("method")))
-		if method != "post" {
-			method = "query"
+		if err := decodeField(field("args"), &req.Args); err != nil {
+			return nil, false, fmt.Errorf("args: invalid JSON array: %w", err)
 		}
-		return req, method, nil
+		return req, strings.EqualFold(field("method"), "post"), nil
 	}
 
-	// structured
-	req.Operation = strings.ToLower(strings.TrimSpace(r.FormValue("operation")))
-	req.Table = strings.TrimSpace(r.FormValue("table"))
-	req.OnConflict = strings.TrimSpace(r.FormValue("on_conflict"))
-
-	if cols := strings.TrimSpace(r.FormValue("columns")); cols != "" {
-		req.Columns = splitCSV(cols)
+	req = &QuerierRequest{
+		Operation:  strings.ToLower(field("operation")),
+		Table:      field("table"),
+		OnConflict: field("on_conflict"),
+		Columns:    splitCSV(field("columns")),
 	}
-	// truncate: several tables as csv in the table field.
 	if req.Operation == opTruncate {
-		req.Tables = splitCSV(r.FormValue("table"))
-		req.Table = ""
+		// several tables as csv in the table field
+		req.Tables, req.Table = splitCSV(req.Table), ""
 	}
-	if ob := strings.TrimSpace(r.FormValue("order_by")); ob != "" {
-		for _, part := range splitCSV(ob) {
-			col, dir, _ := strings.Cut(part, ".")
-			req.OrderBy = append(req.OrderBy, OrderField{Column: strings.TrimSpace(col), Dir: strings.TrimSpace(dir)})
-		}
+	for _, part := range splitCSV(field("order_by")) {
+		col, dir, _ := strings.Cut(part, ".")
+		req.OrderBy = append(req.OrderBy, OrderField{Column: strings.TrimSpace(col), Dir: strings.TrimSpace(dir)})
 	}
-	if l := strings.TrimSpace(r.FormValue("limit")); l != "" {
+	if l := field("limit"); l != "" {
 		n, err := strconv.Atoi(l)
 		if err != nil {
-			return nil, "", fmt.Errorf("limit: expected a number: %w", err)
+			return nil, false, fmt.Errorf("limit: expected a number: %w", err)
 		}
 		req.Limit = &n
 	}
-	if wh := strings.TrimSpace(r.FormValue("where")); wh != "" {
-		if err := json.Unmarshal([]byte(wh), &req.Where); err != nil {
-			return nil, "", fmt.Errorf("where: invalid JSON array of predicates: %w", err)
-		}
+	if err := decodeField(field("where"), &req.Where); err != nil {
+		return nil, false, fmt.Errorf("where: invalid JSON array of predicates: %w", err)
 	}
-	if set := strings.TrimSpace(r.FormValue("set")); set != "" {
-		if err := json.Unmarshal([]byte(set), &req.Set); err != nil {
-			return nil, "", fmt.Errorf("set: invalid JSON object: %w", err)
-		}
+	if err := decodeField(field("set"), &req.Set); err != nil {
+		return nil, false, fmt.Errorf("set: invalid JSON object: %w", err)
 	}
-	if rows := strings.TrimSpace(r.FormValue("rows")); rows != "" {
-		if err := json.Unmarshal([]byte(rows), &req.Rows); err != nil {
-			return nil, "", fmt.Errorf("rows: invalid JSON array: %w", err)
-		}
+	if err := decodeField(field("rows"), &req.Rows); err != nil {
+		return nil, false, fmt.Errorf("rows: invalid JSON array: %w", err)
 	}
-	return req, "query", nil
+	return req, false, nil
 }
 
-// selectRows runs a read and returns ordered columns+rows for the UI.
-func (m *Module) selectRows(ctx context.Context, sqlText string, args []any) (templates.RowsView, error) {
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-
-	rows, err := m.db.QueryContext(ctx, sqlText, args...)
-	if err != nil {
-		return templates.RowsView{}, fmt.Errorf("query execution failed: %w", err)
+// decodeField decodes the JSON text of a form field into v; an empty field
+// leaves v as it is.
+func decodeField(text string, v any) error {
+	if text == "" {
+		return nil
 	}
-	defer rows.Close()
+	return json.Unmarshal([]byte(text), v)
+}
 
-	cols, err := rows.Columns()
-	if err != nil {
-		return templates.RowsView{}, fmt.Errorf("failed to read columns: %w", err)
-	}
-	view := templates.RowsView{Columns: cols}
-	for rows.Next() {
-		values := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range values {
-			ptrs[i] = &values[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return templates.RowsView{}, fmt.Errorf("failed to scan row: %w", err)
-		}
-		cells := make([]string, len(cols))
-		for i := range values {
-			cells[i] = cellString(values[i])
+// rowsView returns the rows of a read as text for the UI.
+func rowsView(columns []string, rows [][]any) templates.RowsView {
+	view := templates.RowsView{Columns: columns, Count: len(rows)}
+	for _, values := range rows {
+		cells := make([]string, len(values))
+		for i, v := range values {
+			cells[i] = cellString(v)
 		}
 		view.Rows = append(view.Rows, cells)
 	}
-	if err := rows.Err(); err != nil {
-		return templates.RowsView{}, fmt.Errorf("rows iteration failed: %w", err)
-	}
-	view.Count = len(view.Rows)
-	return view, nil
-}
-
-// execRows runs mutating SQL and returns rows_affected.
-func (m *Module) execRows(ctx context.Context, sqlText string, args []any) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, execTimeout)
-	defer cancel()
-	res, err := m.db.ExecContext(ctx, sqlText, args...)
-	if err != nil {
-		return 0, fmt.Errorf("exec failed: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
-}
-
-// execTruncate runs `TRUNCATE TABLE … [RESTART IDENTITY] CASCADE` as a single
-// statement in a transaction (restartIdentity=true → resets SERIAL/BIGSERIAL).
-func (m *Module) execTruncate(ctx context.Context, tables []string, restartIdentity bool) error {
-	trimmed, err := validateTruncateTables(tables)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, execTimeout)
-	defer cancel()
-	if err := m.truncate(ctx, trimmed, restartIdentity); err != nil {
-		return fmt.Errorf("failed to truncate: %w", err)
-	}
-	return nil
+	return view
 }
 
 // cellString renders a cell value: nil→"NULL", []byte→string, otherwise %v.
@@ -272,18 +196,15 @@ func cellString(v any) string {
 		return "NULL"
 	case []byte:
 		return string(t)
-	case string:
-		return t
 	default:
-		return fmt.Sprintf("%v", t)
+		return fmt.Sprint(t)
 	}
 }
 
 // splitCSV splits csv, trimming spaces and dropping empty elements.
 func splitCSV(s string) []string {
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
+	var out []string
+	for p := range strings.SplitSeq(s, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}

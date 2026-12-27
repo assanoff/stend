@@ -2,15 +2,16 @@ package hurl
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,12 +22,12 @@ import (
 	"github.com/assanoff/stend/internal/ui/sse"
 )
 
-// Module is the Hurl Runner UI. workspaceRoot is the workspace root: the directory
+// module is the Hurl Runner UI. workspaceRoot is the workspace root: the directory
 // with the services' test bundles (or a single project directory itself, then it is
 // one service, per-project mode). extraVars are variable overrides for in-container
 // runs (the host-facing vars.env targets localhost; HURL_VAR_* from env set the
 // container hosts, e.g. HURL_VAR_host=app:8080, HURL_VAR_stend_host=localhost:8081).
-type Module struct {
+type module struct {
 	workspaceRoot string
 	extraVars     []string
 	// selfBase is the base URL of this same stend (http://localhost:<port>): the UI
@@ -36,15 +37,12 @@ type Module struct {
 	live *live
 }
 
-func newModule(workspaceRoot, selfBase string) *Module {
+func newModule(workspaceRoot, selfBase string) *module {
 	if workspaceRoot == "" {
-		if wd, err := os.Getwd(); err == nil {
-			workspaceRoot = wd
-		} else {
-			workspaceRoot = "."
-		}
+		wd, _ := os.Getwd()
+		workspaceRoot = cmp.Or(wd, ".")
 	}
-	return &Module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars(), selfBase: selfBase, live: newLive()}
+	return &module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars(), selfBase: selfBase, live: newLive()}
 }
 
 // collectHurlVars collects HURL_VAR_<name>=<value> from the environment → ["<name>=<value>"].
@@ -58,30 +56,22 @@ func collectHurlVars() []string {
 	return out
 }
 
-// resolveService returns the selected service (?service=<name>). If the parameter
-// is empty and the workspace has exactly one service, that one is used (per-project mode).
-func (m *Module) resolveService(r *http.Request) (*hurlcore.Service, error) {
-	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
-	if err != nil {
-		return nil, err
+// errNoService says that a request to a workspace of several services names none.
+var errNoService = errors.New("no service given")
+
+// resolveService returns the service of a request by its ?service=
+// (serviceByName).
+func (m *module) resolveService(r *http.Request) (*hurlcore.Service, error) {
+	svc, err := m.serviceByName(r.URL.Query().Get("service"))
+	if errors.Is(err, errNoService) {
+		return nil, fmt.Errorf("%w (?service=)", err)
 	}
-	name := r.URL.Query().Get("service")
-	if name == "" {
-		if len(ws.Services) == 1 {
-			return &ws.Services[0], nil
-		}
-		return nil, fmt.Errorf("no service given (?service=)")
-	}
-	svc := ws.Service(name)
-	if svc == nil {
-		return nil, fmt.Errorf("service not found: %s", name)
-	}
-	return svc, nil
+	return svc, err
 }
 
-// serviceByName returns a service by name (for request bodies, which have no URL
-// parameters). An empty name means the only service (per-project mode).
-func (m *Module) serviceByName(name string) (*hurlcore.Service, error) {
+// serviceByName returns a service by name. An empty name means the only service
+// of the workspace (per-project mode).
+func (m *module) serviceByName(name string) (*hurlcore.Service, error) {
 	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	if err != nil {
 		return nil, err
@@ -90,7 +80,7 @@ func (m *Module) serviceByName(name string) (*hurlcore.Service, error) {
 		if len(ws.Services) == 1 {
 			return &ws.Services[0], nil
 		}
-		return nil, fmt.Errorf("no service given")
+		return nil, errNoService
 	}
 	svc := ws.Service(name)
 	if svc == nil {
@@ -100,7 +90,7 @@ func (m *Module) serviceByName(name string) (*hurlcore.Service, error) {
 }
 
 // serviceDir returns a service's directory by name.
-func (m *Module) serviceDir(name string) (string, error) {
+func (m *module) serviceDir(name string) (string, error) {
 	svc, err := m.serviceByName(name)
 	if err != nil {
 		return "", err
@@ -111,9 +101,10 @@ func (m *Module) serviceDir(name string) (string, error) {
 // treePage renders the Hurl Runner page (GET /api/hurl): the suites on the left
 // and, from the deep link of the address bar (?service=&suite=[&file=], what
 // hx-push-url puts there), the panel of the selected suite and the view of its
-// selected file, or the overview of the suite when no file is selected. A link to what is gone just opens the page with nothing selected.
-// The page is also what htmx fetches to restore the history (back, forward).
-func (m *Module) treePage(w http.ResponseWriter, r *http.Request) {
+// selected file, or the overview of the suite when no file is selected. A link
+// to what is gone just opens the page with nothing selected. The page is also
+// what htmx fetches to restore the history (back, forward).
+func (m *module) treePage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var view templates.PageView
 	if suite := q.Get("suite"); suite != "" {
@@ -151,17 +142,13 @@ func selectedFile(panel templates.SuitePanelView) (templates.FileView, bool) {
 // in known (i.e. without .hurl files, which core discovery skips). The UI navigation
 // needs them so that a freshly created empty suite is visible and can be filled.
 func emptySuiteDirs(serviceDir string, known map[string]bool) []string {
-	entries, err := os.ReadDir(filepath.Join(serviceDir, "tests"))
-	if err != nil {
-		return nil
-	}
+	entries, _ := os.ReadDir(filepath.Join(serviceDir, "tests")) // sorted by name
 	var out []string
 	for _, e := range entries {
 		if e.IsDir() && !known[e.Name()] && suiteNameRE.MatchString(e.Name()) {
 			out = append(out, e.Name())
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -191,14 +178,14 @@ func suiteKey(service, suite string) string { return service + "/" + suite }
 // listens for the hurl-refresh-nav event (HX-Trigger from creating a suite/file)
 // and swaps itself with this fragment, so new suites/files appear without a reload.
 // The fragment has no row selected: hurl-nav.js marks it again from the address.
-func (m *Module) navFragment(w http.ResponseWriter, r *http.Request) {
+func (m *module) navFragment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	_ = templates.NavAside(m.buildPageView("")).Render(r.Context(), w)
 }
 
 // buildPageView builds the navigation model from the workspace: every service
 // with the flat list of its suites; the suite of key (suiteKey) is selected.
-func (m *Module) buildPageView(selected string) templates.PageView {
+func (m *module) buildPageView(selected string) templates.PageView {
 	ws, _ := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	view := templates.PageView{Root: m.workspaceRoot}
 	if ws == nil {
@@ -216,6 +203,7 @@ func (m *Module) buildPageView(selected string) templates.PageView {
 		}
 		for _, suite := range serviceSuites(s) {
 			key := suiteKey(s.Name, suite.Name)
+			dir := filepath.Join(s.Dir, "tests", suite.Name)
 			q := "service=" + esc + "&suite=" + url.QueryEscape(suite.Name)
 			sv.Suites = append(sv.Suites, templates.SuiteView{
 				Name:        suite.Name,
@@ -224,9 +212,9 @@ func (m *Module) buildPageView(selected string) templates.PageView {
 				ResetTitle:  resetTitle(suite),
 				Matrix:      matrixLabel(suite),
 				MatrixTitle: matrixTitle(suite),
-				LiveID:      templates.SuiteLiveID(filepath.Join(s.Dir, "tests", suite.Name)),
+				LiveID:      templates.SuiteLiveID(dir),
 				FileCount:   len(suite.Files),
-				Case:        hurlcore.FileExists(hurlcore.SuiteCasePath(filepath.Join(s.Dir, "tests", suite.Name))),
+				Case:        hurlcore.FileExists(hurlcore.SuiteCasePath(dir)),
 				ViewURL:     "/api/hurl/suite?" + q + "&overview=1",
 				PageURL:     "/api/hurl?" + q,
 				Selected:    key == selected,
@@ -246,17 +234,17 @@ func (m *Module) buildPageView(selected string) templates.PageView {
 // live results. With overview=1, a pick in the navigation, the overview of the
 // suite comes along out of band into the right panel; the panel's own
 // re-render (hurl-refresh-nav) leaves that panel as it is.
-func (m *Module) suiteView(w http.ResponseWriter, r *http.Request) {
+func (m *module) suiteView(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	q := r.URL.Query()
 	svc, err := m.resolveService(r)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	panel, err := m.suitePanel(svc, q.Get("suite"), q.Get("file"))
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	_ = templates.SuitePanel(panel).Render(r.Context(), w)
@@ -271,7 +259,7 @@ func (m *Module) suiteView(w http.ResponseWriter, r *http.Request) {
 // named file (a basename, may be empty) selected, and the files with a test
 // case marked and counted. The statuses come from the
 // live progress as they are now; it keeps them up to date from then on.
-func (m *Module) suitePanel(svc *hurlcore.Service, name, file string) (templates.SuitePanelView, error) {
+func (m *module) suitePanel(svc *hurlcore.Service, name, file string) (templates.SuitePanelView, error) {
 	suite, err := findSuite(svc, name)
 	if err != nil {
 		return templates.SuitePanelView{}, err
@@ -337,33 +325,19 @@ func findSuite(svc *hurlcore.Service, name string) (*hurlcore.Suite, error) {
 }
 
 // treeJSON serves the workspace (services → suites) as JSON (GET /api/hurl/tree).
-func (m *Module) treeJSON(w http.ResponseWriter, r *http.Request) {
+func (m *module) treeJSON(w http.ResponseWriter, r *http.Request) {
 	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(ws)
-}
-
-// statusIcon returns the HTML icon for a run status: pass → a filled
-// circle-check (success color), fail → a filled circle-x (destructive color).
-func statusIcon(ok bool) string {
-	if ok {
-		return `<span role="img" aria-label="passed">` +
-			shell.IconHTML("circle-check", true, "text-success") + `</span>`
-	}
-	return `<span role="img" aria-label="failed">` +
-		shell.IconHTML("circle-x", true, "text-danger") + `</span>`
+	writeJSON(w, http.StatusOK, ws)
 }
 
 // runFragment serves the run fragment, which connects to the SSE stream (GET
 // /api/hurl/run). mode=http runs "as plain HTTP" (no asserts, responses shown),
 // reset=none on the current data.
-func (m *Module) runFragment(w http.ResponseWriter, r *http.Request) {
+func (m *module) runFragment(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	svc := q.Get("service")
 	esc := url.QueryEscape(svc)
@@ -412,7 +386,7 @@ func (m *Module) runFragment(w http.ResponseWriter, r *http.Request) {
 // between for the next files of the suite. One that needs more than the querier
 // does not start: it says what runs it (cannotReset) and offers a run on the
 // current data, reset=none. One step and plain HTTP always run on that.
-func (m *Module) events(w http.ResponseWriter, r *http.Request) {
+func (m *module) events(w http.ResponseWriter, r *http.Request) {
 	rc := sse.Start(w)
 
 	// a single step (?index=): run just one request from the file.
@@ -428,41 +402,78 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// "plain HTTP" mode: just send the requests (--no-assert), no report. Not verbose
-	// by default (terse output); the "verbose" checkbox (verbose=1) adds
-	// --very-verbose (request/response bodies). Normal mode has a report and a per-file summary.
-	httpMode := r.URL.Query().Get("mode") == "http"
-	verbose := r.URL.Query().Get("verbose") == "1"
-	current := httpMode || r.URL.Query().Get("reset") == "none"
-	if why := cannotReset(suites); why != "" && !current {
+	q := r.URL.Query()
+	run := &uiRun{
+		module:  m,
+		emit:    func(line string) { sse.Line(w, rc, line) },
+		plain:   q.Get("mode") == "http",
+		verbose: q.Get("verbose") == "1",
+	}
+	run.current = run.plain || q.Get("reset") == "none"
+	if why := cannotReset(suites); why != "" && !run.current {
 		sse.Message(w, rc, `<div class="alert alert-warning">did not start: `+html.EscapeString(why)+`</div>`)
-		q := r.URL.Query()
 		q.Set("reset", "none")
 		sse.Part(w, rc, "done", `<button class="btn btn-sm btn-outline" hx-get="/api/hurl/run?`+html.EscapeString(q.Encode())+
 			`" hx-target="closest [data-run]" hx-swap="outerHTML">Run on the current data</button>`)
 		return
 	}
-	dir := m.reportDir()
-	if !httpMode {
+	ctx := r.Context()
+	if !run.plain {
 		// a fresh report directory: hurl accumulates runs, so remove the old files.
-		// Except report/coverage: it holds the coverage report and, above all, the
-		// raw counters (covmeta is written at process start; deleting it under a
-		// live app loses the next flush too).
-		cleanReportDir(dir)
+		cleanReportDir(m.reportDir())
+		ctx = context.WithoutCancel(ctx)
 	}
 
-	emit := func(line string) { sse.Line(w, rc, line) }
-	runCtx := r.Context()
-	if !httpMode {
-		runCtx = context.WithoutCancel(runCtx)
+	files, total := run.plan(suites)
+	if !run.plain {
+		run.track = m.trackRun(r, files, total)
+		defer func() { run.track.end(run.stopped) }()
+	}
+	if run.current {
+		run.emit("on the current data: no resets")
+	}
+	var passed, failed int
+	for _, s := range suites {
+		if run.stopped {
+			break
+		}
+		p, f := run.suite(ctx, s)
+		passed += p
+		failed += f
 	}
 
-	// A suite with a matrix runs its files once per combination, with its values as
-	// --variable (on top of vars.env). The UI can't expand app-env keys (no docker
-	// access to restart the container), so they are left out of the UI matrix with a
-	// warning.
-	var files []string
-	total := 0 // file runs: files × matrix variants
+	// the passed/failed summary and the HTML report link go to the run header (next
+	// to the title) as separate events; the details (failed asserts, totals) go to
+	// done below the log. A run as plain HTTP has no report.
+	sse.Part(w, rc, "summary", renderSummary(passed, failed))
+	if run.plain {
+		sse.Part(w, rc, "done", `<p class="text-muted mt-2">HTTP mode: asserts ignored, responses shown</p>`)
+	} else {
+		sse.Part(w, rc, "report", m.reportLink())
+		sse.Part(w, rc, "done", renderDone(m.reportDir()))
+	}
+}
+
+// uiRun is a run of suites from the UI: a test run, or one as plain HTTP.
+type uiRun struct {
+	module *module
+	emit   func(line string) // writes a line of the run's log
+	// plain sends the requests without asserts or a report. Its output is terse;
+	// verbose adds the request and response bodies (--very-verbose).
+	plain, verbose bool
+	current        bool // on the current data: no resets
+	// track takes a test run to the live progress of the navigation, file by
+	// file; a run as plain HTTP is no test run and leaves it alone (nil).
+	track   *liveTrack
+	stopped bool // a reset failed: no file runs after it
+}
+
+// plan returns the files of suites and the number of file runs, files × matrix
+// variants. A suite with a matrix runs its files once per combination, with its
+// values as --variable (on top of vars.env). The UI can't expand app-env keys (no
+// docker access to restart the container), so plan leaves them out of the
+// matrices of suites with a warning.
+func (u *uiRun) plan(suites []hurlcore.Suite) (files []string, total int) {
 	for i, s := range suites {
 		var appEnvMatrix []hurlcore.MatrixVar
 		suites[i].Matrix, appEnvMatrix = hurlcore.FilterMatrix(s.Matrix, s.AppEnv)
@@ -471,132 +482,101 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 			for _, mv := range appEnvMatrix {
 				names = append(names, mv.Name)
 			}
-			emit("⚠ " + s.Name + ": the app-env matrix (" + strings.Join(names, ", ") + ") needs a container restart — run it via `stend suite` (CLI), not in the UI")
+			u.emit("⚠ " + s.Name + ": the app-env matrix (" + strings.Join(names, ", ") + ") needs a container restart — run it via `stend suite` (CLI), not in the UI")
 		}
 		variants, _ := hurlcore.ExpandMatrix(suites[i].Matrix)
 		files = append(files, s.Files...)
 		total += len(s.Files) * max(1, len(variants))
 	}
-
-	// A test run goes to the live progress of the navigation, file by file; a run
-	// as plain HTTP is no test run and leaves it alone (track is nil).
-	var track *liveTrack
-	stopped := false // a reset failed: no file runs after it
-	if !httpMode {
-		track = m.trackRun(r, files, total)
-		defer func() { track.end(stopped) }()
-	}
-
-	if current {
-		emit("on the current data: no resets")
-	}
-
-	// runSuite runs the files of s with its resets and the variant's extra
-	// variables (nil for a regular run) and returns the passed/failed counters.
-	runSuite := func(s hurlcore.Suite, extra []string) (int, int) {
-		var p, f int
-		for i, file := range s.Files {
-			if runCtx.Err() != nil {
-				break // the page of a run as plain HTTP has gone: no file to run for it
-			}
-			when, spec := "before", s.Before
-			if i > 0 {
-				when, spec = "between", s.Between
-			}
-			if !current && (i == 0 || spec != "none") {
-				emit("reset " + when + ": " + spec)
-				if _, err := hurlcore.ResetViaQuerier(runCtx, m.selfBase, spec); err != nil {
-					emit("error: " + err.Error() + ": the run stops")
-					stopped = true
-					return p, f + 1
-				}
-			}
-			vars := m.extraVars
-			if len(extra) > 0 {
-				vars = append(append([]string{}, m.extraVars...), extra...)
-			}
-			var opts hurlcore.Options
-			if httpMode {
-				flags := "--no-assert"
-				if verbose {
-					flags += " --very-verbose"
-				}
-				emit("$ hurl " + flags + " " + filepath.Base(file))
-				opts = hurlcore.Options{Mode: hurlcore.ModeTest, ExtraVars: vars, IgnoreAsserts: true, VeryVerbose: verbose}
-			} else {
-				emit("$ hurl --test " + filepath.Base(file))
-				opts = hurlcore.Options{Mode: hurlcore.ModeReport, ReportDir: dir, ExtraVars: vars}
-			}
-			track.running(file)
-			began := time.Now()
-			ok, err := hurlcore.Run(runCtx, file, opts, emit)
-			track.done(file, opts, ok && err == nil, time.Since(began))
-			if err != nil {
-				emit("error: " + err.Error())
-				f++
-				continue
-			}
-			if ok {
-				p++
-			} else {
-				f++
-			}
-		}
-		return p, f
-	}
-
-	var passed, failed int
-	for _, s := range suites {
-		if stopped {
-			break
-		}
-		variants, dropped := hurlcore.ExpandMatrix(s.Matrix)
-		if len(variants) == 0 {
-			p, f := runSuite(s, nil)
-			passed += p
-			failed += f
-			continue
-		}
-		if dropped > 0 {
-			emit(fmt.Sprintf("⚠ %s: matrix truncated to %d variants, %d dropped", s.Name, hurlcore.MaxMatrixVariants, dropped))
-		}
-		emit(fmt.Sprintf("%s: matrix, %d variant(s) — %s", s.Name, len(variants), hurlcore.MatrixSummary(s.Matrix)))
-		for _, v := range variants {
-			if stopped {
-				break
-			}
-			emit("── variant: " + v.Label + " ──")
-			p, f := runSuite(s, v.Vars)
-			passed += p
-			failed += f
-			emit(fmt.Sprintf("   variant %s: passed=%d failed=%d", v.Label, p, f))
-		}
-	}
-
-	// the passed/failed summary and the HTML report link go to the run header (next
-	// to the title) as separate events; the details (failed asserts, totals) go to
-	// done below the log. HTTP mode has no report (ModeTest without report).
-	sse.Part(w, rc, "summary", renderSummary(passed, failed))
-	if httpMode {
-		sse.Part(w, rc, "done", `<p class="text-muted mt-2">HTTP mode: asserts ignored, responses shown</p>`)
-	} else {
-		sse.Part(w, rc, "report", m.reportLink())
-		sse.Part(w, rc, "done", m.renderDone(dir))
-	}
+	return files, total
 }
 
-// cleanReportDir cleans the report directory before a run, keeping the coverage
-// subdirectory (see the call above).
-func cleanReportDir(dir string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
+// suite runs s once, or once for every variant of its matrix, and returns how
+// many of its file runs passed and failed.
+func (u *uiRun) suite(ctx context.Context, s hurlcore.Suite) (passed, failed int) {
+	variants, dropped := hurlcore.ExpandMatrix(s.Matrix)
+	if len(variants) == 0 {
+		return u.files(ctx, s, nil)
 	}
-	for _, e := range entries {
-		if e.Name() == coverageSubdir {
-			continue
+	if dropped > 0 {
+		u.emit(fmt.Sprintf("⚠ %s: matrix truncated to %d variants, %d dropped", s.Name, hurlcore.MaxMatrixVariants, dropped))
+	}
+	u.emit(fmt.Sprintf("%s: matrix, %d variant(s) — %s", s.Name, len(variants), hurlcore.MatrixSummary(s.Matrix)))
+	for _, v := range variants {
+		if u.stopped {
+			break
 		}
-		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		u.emit("── variant: " + v.Label + " ──")
+		p, f := u.files(ctx, s, v.Vars)
+		passed += p
+		failed += f
+		u.emit(fmt.Sprintf("   variant %s: passed=%d failed=%d", v.Label, p, f))
+	}
+	return passed, failed
+}
+
+// files runs the files of s with its resets and the variables of a variant, nil
+// without a matrix. A reset that fails counts as a failed file and stops the run.
+func (u *uiRun) files(ctx context.Context, s hurlcore.Suite, variant []string) (passed, failed int) {
+	vars := slices.Concat(u.module.extraVars, variant)
+	for i, file := range s.Files {
+		if ctx.Err() != nil {
+			break // the page of a run as plain HTTP has gone: no file to run for it
+		}
+		when, spec := "before", s.Before
+		if i > 0 {
+			when, spec = "between", s.Between
+		}
+		if !u.current && (i == 0 || spec != "none") {
+			u.emit("reset " + when + ": " + spec)
+			if _, err := hurlcore.ResetViaQuerier(ctx, u.module.selfBase, spec); err != nil {
+				u.emit("error: " + err.Error() + ": the run stops")
+				u.stopped = true
+				return passed, failed + 1
+			}
+		}
+		if u.file(ctx, file, vars) {
+			passed++
+		} else {
+			failed++
+		}
+	}
+	return passed, failed
+}
+
+// file runs one file and reports whether it passed.
+func (u *uiRun) file(ctx context.Context, file string, vars []string) bool {
+	flags := "--test"
+	opts := hurlcore.Options{Mode: hurlcore.ModeReport, ReportDir: u.module.reportDir(), ExtraVars: vars}
+	if u.plain {
+		flags = "--no-assert"
+		if u.verbose {
+			flags += " --very-verbose"
+		}
+		opts = hurlcore.Options{Mode: hurlcore.ModeTest, ExtraVars: vars, IgnoreAsserts: true, VeryVerbose: u.verbose}
+	}
+	u.emit("$ hurl " + flags + " " + filepath.Base(file))
+	u.track.running(file)
+	began := time.Now()
+	ok, err := hurlcore.Run(ctx, file, opts, u.emit)
+	ok = ok && err == nil
+	u.track.done(file, opts, ok, time.Since(began))
+	if err != nil {
+		u.emit("error: " + err.Error())
+	}
+	return ok
+}
+
+// cleanReportDir cleans the report directory before a run, except for its
+// coverage subdirectory: that has the coverage report and, above all, the raw
+// counters (covmeta is written at process start; deleting it under a live app
+// loses the next flush too).
+func cleanReportDir(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.Name() != coverageSubdir {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 
@@ -606,7 +586,7 @@ const coverageSubdir = "coverage"
 
 // reportLink returns the report links for the run header (the report event): the
 // hurl HTML report and, once built, the service code coverage report.
-func (m *Module) reportLink() string {
+func (m *module) reportLink() string {
 	ext := shell.IconHTML("external-link", false, "")
 	links := `<a class="btn btn-sm btn-outline" href="/api/hurl/report/" target="_blank" rel="noopener">` +
 		`HTML report` + ext + `</a>`
@@ -626,7 +606,7 @@ func (m *Module) reportLink() string {
 // failed, it is shown with a warning. Earlier steps really send their requests, so
 // the side effects (DB writes etc.) are the same as for a file run.
 // mode=http → no asserts (in all steps), responses shown.
-func (m *Module) eventsStep(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) {
+func (m *module) eventsStep(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) {
 	fail := func(msg string) {
 		sse.Message(w, rc, `<div class="alert alert-error">`+html.EscapeString(msg)+`</div>`)
 		sse.Part(w, rc, "summary", renderSummary(0, 1))
@@ -672,8 +652,7 @@ func (m *Module) eventsStep(w http.ResponseWriter, r *http.Request, rc *http.Res
 	}
 	flags += " --to-entry " + strconv.Itoa(toEntry)
 	// buffer the output (no line streaming) and parse it into sections at the end.
-	var lines []string
-	lines = append(lines, "$ hurl "+flags+" (step "+strconv.Itoa(idx)+": "+step.Title+")")
+	lines := []string{"$ hurl " + flags + " (step " + strconv.Itoa(idx) + ": " + step.Title + ")"}
 	collect := func(line string) { lines = append(lines, line) }
 	ok, runErr := hurlcore.Run(r.Context(), clean, opts, collect)
 	if runErr != nil {
@@ -719,7 +698,7 @@ func renderSummary(passed, failed int) string {
 		cls = "tag-error"
 	}
 	return fmt.Sprintf(`<span class="tag %s run-summary-tag">%s passed=%d failed=%d</span>`,
-		cls, statusIcon(failed == 0), passed, failed)
+		cls, shell.StatusIcon(failed == 0), passed, failed)
 }
 
 // renderDone builds the done event fragment (below the log): failed assert
@@ -727,14 +706,12 @@ func renderSummary(passed, failed int) string {
 // HTML report link (reportLink) go to the run header as separate events; the
 // per-file results go to the navigation through the live progress (trackRun).
 // Empty if report.json can't be read.
-func (m *Module) renderDone(dir string) string {
-	var b strings.Builder
+func renderDone(dir string) string {
 	rep, err := hurlcore.ParseReport(dir)
 	if err != nil {
-		return b.String()
+		return ""
 	}
-	s := rep.Summarize()
-
+	var b strings.Builder
 	// the right panel shows only failed assert details (passes are visible on the left).
 	for _, f := range rep {
 		fa := f.FailedAsserts()
@@ -742,23 +719,23 @@ func (m *Module) renderDone(dir string) string {
 			continue
 		}
 		fmt.Fprintf(&b, `<div class="mt-2"><div class="run-failure">%s <span class="code">%s</span></div>`,
-			statusIcon(false), html.EscapeString(filepath.Base(f.Filename)))
+			shell.StatusIcon(false), html.EscapeString(filepath.Base(f.Filename)))
 		for _, a := range fa {
 			fmt.Fprintf(&b, `<pre class="code-block">%s</pre>`, html.EscapeString(a.Message))
 		}
 		b.WriteString(`</div>`)
 	}
 
+	s := rep.Summarize()
 	fmt.Fprintf(&b, `<p class="text-muted mt-2">files %d/%d · entries %d · asserts %d (fail %d) · %dms</p>`,
 		s.FilesPassed, s.Files, s.Entries, s.Asserts, s.AssertsFailed, s.TimeMS)
-	// the HTML report link lives in the run header (report event → reportLink).
 	return b.String()
 }
 
 // fileView serves a file's entry view: the description (header) + a list of named
 // steps (GET /api/hurl/file?service=&path=). Parsing uses our own ParseSteps (no
 // hurlfmt), so syntax errors in the file don't break it. The path is validated.
-func (m *Module) fileView(w http.ResponseWriter, r *http.Request) {
+func (m *module) fileView(w http.ResponseWriter, r *http.Request) {
 	file := r.URL.Query().Get("path")
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(r)
@@ -777,7 +754,7 @@ func (m *Module) fileView(w http.ResponseWriter, r *http.Request) {
 // entryData builds a file's entry view model: action URLs + its test case + the
 // description header + named steps (ParseSteps). Used by fileView and by step
 // saving.
-func (m *Module) entryData(svc *hurlcore.Service, clean string) templates.EntryViewData {
+func (m *module) entryData(svc *hurlcore.Service, clean string) templates.EntryViewData {
 	esc := url.QueryEscape(svc.Name)
 	data := templates.EntryViewData{
 		Name:       filepath.Base(clean),
@@ -809,19 +786,21 @@ func (m *Module) entryData(svc *hurlcore.Service, clean string) templates.EntryV
 // reportDir is the HTML/JSON report directory (shared by the workspace: it shows
 // the latest run only, old files are removed before each run). In per-project
 // docker mode workspaceRoot is the project directory → /opt/stend/report (rw layer).
-func (m *Module) reportDir() string { return filepath.Join(m.workspaceRoot, "report") }
+func (m *module) reportDir() string {
+	return filepath.Join(m.workspaceRoot, "report")
+}
 
 // hostReportDir is the report of the runs made on the host (`make suite`): the
 // project's report/ mounted read-only, so a run from the UI, done as root in the
 // container, never writes into it and leaves the host nothing it cannot remove.
-func (m *Module) hostReportDir() string {
+func (m *module) hostReportDir() string {
 	return filepath.Join(m.workspaceRoot, "host-report")
 }
 
 // latestReportDir is the report directory of the latest run: the host's when its
 // index.html is newer than the UI's, the UI's otherwise (also when the host report
 // is not mounted). Both have coverage/: the same host directory is mounted there.
-func (m *Module) latestReportDir() string {
+func (m *module) latestReportDir() string {
 	modified := func(dir string) time.Time {
 		fi, err := os.Stat(filepath.Join(dir, "index.html"))
 		if err != nil {
@@ -837,7 +816,7 @@ func (m *Module) latestReportDir() string {
 
 // reportFiles serves the report of the latest run under /api/hurl/report/: the hurl
 // HTML report and coverage/, whether the run was made from the UI or on the host.
-func (m *Module) reportFiles() http.Handler {
+func (m *module) reportFiles() http.Handler {
 	return http.StripPrefix("/api/hurl/report/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.FileServer(http.Dir(m.latestReportDir())).ServeHTTP(w, r)
 	}))
@@ -846,7 +825,7 @@ func (m *Module) reportFiles() http.Handler {
 // resolveRun returns the suites to run, at least one and each with a file: the
 // one of ?suite=, all of them for suite=all, or that of ?file= with this file
 // alone, without its matrix. The file must be inside <serviceDir>/tests.
-func (m *Module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
+func (m *module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
 	svc, err := m.resolveService(r)
 	if err != nil {
 		return nil, err
@@ -888,9 +867,9 @@ func (m *Module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
 // validatePath cleans and checks a .hurl path: it must be inside
 // <serviceDir>/tests and end with .hurl (no existence check, so it works for
 // saving new files). Blocks path traversal (filepath.Clean + a strict prefix).
-func (m *Module) validatePath(serviceDir, file string) (string, error) {
+func (m *module) validatePath(serviceDir, file string) (string, error) {
 	if file == "" {
-		return "", fmt.Errorf("no file path given")
+		return "", errors.New("no file path given")
 	}
 	clean := filepath.Clean(file)
 	testsRoot := filepath.Join(serviceDir, "tests")
@@ -901,7 +880,7 @@ func (m *Module) validatePath(serviceDir, file string) (string, error) {
 }
 
 // validateFile is validatePath + an existence check (for running/viewing).
-func (m *Module) validateFile(serviceDir, file string) (string, error) {
+func (m *module) validateFile(serviceDir, file string) (string, error) {
 	clean, err := m.validatePath(serviceDir, file)
 	if err != nil {
 		return "", err

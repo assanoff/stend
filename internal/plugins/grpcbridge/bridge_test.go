@@ -369,7 +369,7 @@ func TestCall_Errors(t *testing.T) {
 }
 
 func TestPlugin(t *testing.T) {
-	var _ core.SkitModule = (*Plugin)(nil)
+	var _ core.Plugin = (*Plugin)(nil)
 	if err := New("", "").Initialize(core.PluginConfig{}); err == nil {
 		t.Error("a module without a target: no error")
 	}

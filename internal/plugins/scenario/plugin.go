@@ -17,20 +17,30 @@ import (
 
 // Plugin is the scenario bundles UI module.
 type Plugin struct {
-	module *Module
+	module *module
 }
 
 // New creates the module. workspaceRoot is the workspace root (as in hurl).
-func New(workspaceRoot string) *Plugin { return &Plugin{module: newModule(workspaceRoot)} }
+func New(workspaceRoot string) *Plugin {
+	return &Plugin{module: newModule(workspaceRoot)}
+}
 
-func (p *Plugin) Name() string        { return "scenario" }
+// Name returns the plugin name, the one of its routes.
+func (p *Plugin) Name() string { return "scenario" }
+
+// DisplayName returns the name shown to people.
 func (p *Plugin) DisplayName() string { return "Scenario" }
+
+// Description returns the plugin description.
 func (p *Plugin) Description() string {
 	return "Scenario bundles: a set of tests run back to back as one e2e run"
 }
+
+// Icon returns the plugin icon.
 func (p *Plugin) Icon() string { return "🧩" }
 
-func (p *Plugin) Initialize(_ core.PluginConfig) error { return nil }
+// Initialize has nothing to set up: New does it.
+func (p *Plugin) Initialize(core.PluginConfig) error { return nil }
 
 // Install registers the routes through the transport seam.
 func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
@@ -44,19 +54,26 @@ func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	handle("GET /api/scenario/events", http.HandlerFunc(p.module.events))
 }
 
-func (p *Plugin) HasUI() bool        { return true }
-func (p *Plugin) UIPath() string     { return "/api/scenario" }
-func (p *Plugin) HealthCheck() error { return nil }
-func (p *Plugin) Close() error       { return nil }
+// HasUI reports whether the plugin has a UI.
+func (p *Plugin) HasUI() bool { return true }
 
-// Module is the workspace-scoped state (like hurl.Module). extraVars are HURL_VAR_*
+// UIPath returns the UI path.
+func (p *Plugin) UIPath() string { return "/api/scenario" }
+
+// HealthCheck is always fine: the plugin needs only its files.
+func (p *Plugin) HealthCheck() error { return nil }
+
+// Close is a no-op: the plugin holds nothing open.
+func (p *Plugin) Close() error { return nil }
+
+// module is the workspace-scoped state (like hurl.module). extraVars are HURL_VAR_*
 // from the environment (container hosts) for runs.
-type Module struct {
+type module struct {
 	workspaceRoot string
 	extraVars     []string
 }
 
-func newModule(workspaceRoot string) *Module {
+func newModule(workspaceRoot string) *module {
 	if workspaceRoot == "" {
 		if wd, err := os.Getwd(); err == nil {
 			workspaceRoot = wd
@@ -64,7 +81,7 @@ func newModule(workspaceRoot string) *Module {
 			workspaceRoot = "."
 		}
 	}
-	return &Module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars()}
+	return &module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars()}
 }
 
 func collectHurlVars() []string {
@@ -78,7 +95,7 @@ func collectHurlVars() []string {
 }
 
 // resolveService returns a service by name (?service=); empty with a single service → that one.
-func (m *Module) resolveService(name string) (*hurlcore.Service, error) {
+func (m *module) resolveService(name string) (*hurlcore.Service, error) {
 	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	if err != nil {
 		return nil, err

@@ -1,7 +1,8 @@
 // Package apidocs holds the stend API docs data model and the interface that
 // modules implement to publish their routes (Route + doc metadata). The core
-// collects Groups from the registry and renders the /api/docs page (templ). The package is a leaf (no dependencies on
-// core/modules) so modules can import it without cycles.
+// collects Groups from its plugins and renders the /api/docs page (templ). The
+// package is a leaf (no dependencies on core/modules) so modules can import it
+// without cycles.
 package apidocs
 
 // Documented is implemented by modules that want to appear in /api/docs. It is

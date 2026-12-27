@@ -90,7 +90,7 @@ type caseTarget struct {
 // caseTarget finds the target of a case request to svc: the test file path,
 // or the suite named suite when no path is given. The path must be a .hurl
 // file in the tests of svc, the suite one of its suite directories.
-func (m *Module) caseTarget(svc *hurlcore.Service, path, suite string) (caseTarget, error) {
+func (m *module) caseTarget(svc *hurlcore.Service, path, suite string) (caseTarget, error) {
 	if path != "" || suite == "" {
 		clean, err := m.validateFile(svc.Dir, path)
 		return caseTarget{svc: svc, path: clean}, err
@@ -128,17 +128,17 @@ var leadingNumber = regexp.MustCompile(`^\d+\.`)
 // &path=<file.hurl> or &suite=<name> [&edit=1]): its card, or with edit=1 the
 // form that writes it. Both take the place of the card, #case for a test and
 // #suite-case for a suite.
-func (m *Module) caseView(w http.ResponseWriter, r *http.Request) {
+func (m *module) caseView(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	q := r.URL.Query()
 	svc, err := m.resolveService(r)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	t, err := m.caseTarget(svc, q.Get("path"), q.Get("suite"))
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	v := caseData(t)
@@ -155,7 +155,7 @@ func (m *Module) caseView(w http.ResponseWriter, r *http.Request) {
 // re-render (HX-Trigger: hurl-refresh-nav) to mark it. A case needs a step:
 // without one the form comes back saying so. An empty name is the file's (the
 // directory's for a suite) without its number.
-func (m *Module) caseSave(w http.ResponseWriter, r *http.Request) {
+func (m *module) caseSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Path    string `json:"path"`
@@ -167,17 +167,17 @@ func (m *Module) caseSave(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fmt.Fprint(w, `<div class="alert alert-error">malformed JSON</div>`)
+		alertError(w, "malformed JSON")
 		return
 	}
 	svc, err := m.serviceByName(req.Service)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	t, err := m.caseTarget(svc, req.Path, req.Suite)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	c := hurlcore.Case{
@@ -202,7 +202,7 @@ func (m *Module) caseSave(w http.ResponseWriter, r *http.Request) {
 		err = atomicWrite(t.file(), string(b))
 	}
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	v := caseData(t)
@@ -258,16 +258,16 @@ func caseData(t caseTarget) templates.CaseView {
 
 // overview serves the overview of a suite (GET /api/hurl/overview?service=
 // &suite=): its case, then its tests with theirs.
-func (m *Module) overview(w http.ResponseWriter, r *http.Request) {
+func (m *module) overview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(r)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	v, err := suiteOverview(svc, r.URL.Query().Get("suite"))
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	_ = templates.SuiteOverview(v).Render(r.Context(), w)

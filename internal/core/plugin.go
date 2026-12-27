@@ -1,52 +1,52 @@
 package core
 
+import "net/http"
+
 // Plugin is a stend module.
-//
-// Routes are registered through the SkitModule interface (see server.go): a
-// module implements Install and attaches its routes to skit rest/router (the
-// transport layer). The base Plugin does not depend on an HTTP framework.
 type Plugin interface {
-	// Name returns the plugin's unique name (used in URLs)
+	// Name returns the plugin's unique name (used in URLs).
 	Name() string
 
-	// DisplayName returns a human-readable name for the UI
+	// DisplayName returns a human-readable name for the UI.
 	DisplayName() string
 
-	// Description returns the plugin description
+	// Description returns the plugin description.
 	Description() string
 
-	// Icon returns the UI icon (a CSS class or an emoji)
+	// Icon returns the UI icon (a CSS class or an emoji).
 	Icon() string
 
-	// Initialize initializes the plugin with its configuration
+	// Initialize initializes the plugin with its configuration.
 	Initialize(config PluginConfig) error
 
-	// HasUI returns true if the plugin has a UI component
+	// Install registers the routes of an initialized plugin with their full
+	// paths (`/api/{name}/…`) through handle, which takes a "METHOD /pattern"
+	// and a plain http.Handler: a module depends on net/http, not on the
+	// router (skit rest/router).
+	Install(handle func(pattern string, h http.Handler))
+
+	// HasUI returns true if the plugin has a UI component.
 	HasUI() bool
 
-	// UIPath returns the path to the plugin's UI component for the frontend
-	// For example: "/plugins/mockserver"
+	// UIPath returns the path to the plugin's UI component for the frontend,
+	// such as "/plugins/mockserver".
 	UIPath() string
 
-	// HealthCheck checks the plugin's state
-	// Returns nil if the plugin works normally
+	// HealthCheck returns nil if the plugin works normally.
 	HealthCheck() error
 
-	// Close shuts the plugin down gracefully
+	// Close shuts the plugin down gracefully.
 	Close() error
 }
 
-// PluginConfig holds a plugin's configuration
+// PluginConfig holds a plugin's configuration.
 type PluginConfig struct {
-	// Enabled reports whether the plugin is active
-	Enabled bool
-
-	// Config holds plugin-specific settings
+	// Config holds plugin-specific settings.
 	Config map[string]any
 }
 
-// PluginMetadata holds plugin metadata for the API
-type PluginMetadata struct {
+// metadata is what the API tells of a plugin (GET /api/plugins, /api/health).
+type metadata struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"display_name"`
 	Description string `json:"description"`
@@ -57,10 +57,9 @@ type PluginMetadata struct {
 	Healthy     bool   `json:"healthy"`
 }
 
-// ToMetadata converts a plugin into API metadata
-func ToMetadata(plugin Plugin) PluginMetadata {
-	healthy := plugin.HealthCheck() == nil
-	return PluginMetadata{
+// metadataOf returns the metadata of plugin, asking for its health.
+func metadataOf(plugin Plugin) metadata {
+	return metadata{
 		Name:        plugin.Name(),
 		DisplayName: plugin.DisplayName(),
 		Description: plugin.Description(),
@@ -68,6 +67,6 @@ func ToMetadata(plugin Plugin) PluginMetadata {
 		Enabled:     true,
 		HasUI:       plugin.HasUI(),
 		UIPath:      plugin.UIPath(),
-		Healthy:     healthy,
+		Healthy:     plugin.HealthCheck() == nil,
 	}
 }

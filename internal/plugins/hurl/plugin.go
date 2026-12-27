@@ -11,7 +11,7 @@ import (
 
 // Plugin is the hurl UI module (implements core.Plugin plus the Install seam).
 type Plugin struct {
-	module *Module
+	module *module
 }
 
 // New creates the Hurl Runner module. workspaceRoot is the workspace root (the
@@ -22,12 +22,22 @@ func New(workspaceRoot, selfBase string) *Plugin {
 	return &Plugin{module: newModule(workspaceRoot, selfBase)}
 }
 
-func (p *Plugin) Name() string        { return "hurl" }
-func (p *Plugin) DisplayName() string { return "Hurl Runner" }
-func (p *Plugin) Description() string { return "Browse and run hurl suites with live progress (SSE)" }
-func (p *Plugin) Icon() string        { return "🧪" }
+// Name returns the plugin name, the one of its routes.
+func (p *Plugin) Name() string { return "hurl" }
 
-func (p *Plugin) Initialize(_ core.PluginConfig) error { return nil }
+// DisplayName returns the name shown to people.
+func (p *Plugin) DisplayName() string { return "Hurl Runner" }
+
+// Description returns the plugin description.
+func (p *Plugin) Description() string {
+	return "Browse and run hurl suites with live progress (SSE)"
+}
+
+// Icon returns the plugin icon.
+func (p *Plugin) Icon() string { return "🧪" }
+
+// Initialize has nothing to set up: New does it.
+func (p *Plugin) Initialize(core.PluginConfig) error { return nil }
 
 // Install registers the routes through the transport seam.
 func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
@@ -71,10 +81,17 @@ func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	handle("GET /api/hurl/report/", p.module.reportFiles())
 }
 
-func (p *Plugin) HasUI() bool        { return true }
-func (p *Plugin) UIPath() string     { return "/api/hurl" }
-func (p *Plugin) HealthCheck() error { return nil } // missing hurl is not fatal
-func (p *Plugin) Close() error       { return nil }
+// HasUI reports whether the plugin has a UI.
+func (p *Plugin) HasUI() bool { return true }
+
+// UIPath returns the UI path.
+func (p *Plugin) UIPath() string { return "/api/hurl" }
+
+// HealthCheck is always fine: a missing hurl is not fatal.
+func (p *Plugin) HealthCheck() error { return nil }
+
+// Close is a no-op: the plugin holds nothing open (see CloseStreams).
+func (p *Plugin) Close() error { return nil }
 
 // CloseStreams ends the live streams of the pages (core.StreamCloser), so a
 // stopping server does not wait on them.

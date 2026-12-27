@@ -1,9 +1,9 @@
 package core
 
 import (
-	"os"
-
+	"cmp"
 	"log/slog"
+	"os"
 
 	skitconfig "github.com/assanoff/skit/config"
 )
@@ -22,23 +22,23 @@ type Options struct {
 	Workspace    string `long:"workspace"     env:"STEND_WORKSPACE"     description:"workspace root: dir with per-service test bundles (default: cwd). Single dir with tests/ = one service."`
 }
 
-// Config holds the global application configuration
+// Config holds the global application configuration.
 type Config struct {
-	// Port is the HTTP server port (admin UI and API)
+	// Port is the HTTP server port (admin UI and API).
 	Port int
 
-	// LogLevel is the log level
+	// LogLevel is the log level.
 	LogLevel string
 
 	// Workspace is the workspace root: a directory with per-service test bundles
 	// (empty → cwd).
 	Workspace string
 
-	// Plugins is the plugin configuration
+	// Plugins is the plugin configuration.
 	Plugins PluginsConfig
 }
 
-// PluginsConfig holds the configuration of all plugins
+// PluginsConfig holds the configuration of all plugins.
 type PluginsConfig struct {
 	MockServer MockServerConfig
 	Querier    QuerierConfig
@@ -49,7 +49,7 @@ type PluginsConfig struct {
 	GRPC       GRPCConfig
 }
 
-// MockServerConfig is the MockServer plugin configuration
+// MockServerConfig is the MockServer plugin configuration.
 type MockServerConfig struct {
 	Enabled          bool
 	MockPort         int
@@ -58,7 +58,7 @@ type MockServerConfig struct {
 	InitialMocksFile string
 }
 
-// QuerierConfig is the Querier plugin configuration
+// QuerierConfig is the Querier plugin configuration.
 type QuerierConfig struct {
 	Enabled bool
 	Host    string
@@ -68,7 +68,7 @@ type QuerierConfig struct {
 	Name    string
 }
 
-// PublisherConfig is the Publisher plugin configuration
+// PublisherConfig is the Publisher plugin configuration.
 type PublisherConfig struct {
 	Enabled  bool
 	Host     string
@@ -77,7 +77,7 @@ type PublisherConfig struct {
 	Password string
 }
 
-// ConsumerConfig is the Consumer plugin configuration
+// ConsumerConfig is the Consumer plugin configuration.
 type ConsumerConfig struct {
 	Enabled    bool
 	Host       string
@@ -87,7 +87,7 @@ type ConsumerConfig struct {
 	ConfigFile string
 }
 
-// WebSocketConfig is the WebSocket plugin configuration
+// WebSocketConfig is the WebSocket plugin configuration.
 type WebSocketConfig struct {
 	Enabled            bool
 	WSURL              string
@@ -120,31 +120,23 @@ type GRPCConfig struct {
 // Flags and arguments are parsed by the CLI layer (internal/cli); this function
 // receives already resolved values.
 func LoadConfig(opts Options) (*Config, error) {
-	config := &Config{
+	return &Config{
 		Port:      opts.Port,
 		LogLevel:  opts.LogLevel,
 		Workspace: opts.Workspace,
-	}
-
-	// Load the plugin configuration
-	config.Plugins = loadPluginsConfig(opts)
-
-	return config, nil
+		Plugins:   loadPluginsConfig(opts),
+	}, nil
 }
 
 func loadPluginsConfig(opts Options) PluginsConfig {
 	plugins := PluginsConfig{}
 
 	// MockServer is always enabled
-	persistenceDir := "sessions"
-	if opts.MocksDir != "" {
-		persistenceDir = opts.MocksDir
-	}
 	plugins.MockServer = MockServerConfig{
 		Enabled:          true,
 		MockPort:         8080,
 		HistoryRetention: 0,
-		PersistenceDir:   persistenceDir,
+		PersistenceDir:   cmp.Or(opts.MocksDir, "sessions"),
 		InitialMocksFile: opts.InitialMocks,
 	}
 
@@ -211,10 +203,7 @@ func loadDockerConfig() DockerConfig {
 		slog.Debug("STEND_DOCKER_PROJECT not set, docker plugin disabled")
 		return DockerConfig{}
 	}
-	socket := os.Getenv("STEND_DOCKER_SOCKET")
-	if socket == "" {
-		socket = "/var/run/docker.sock"
-	}
+	socket := cmp.Or(os.Getenv("STEND_DOCKER_SOCKET"), "/var/run/docker.sock")
 	if _, err := os.Stat(socket); err != nil {
 		slog.Warn("Docker socket not mounted, docker plugin disabled", "socket", socket, "error", err)
 		return DockerConfig{}
@@ -227,20 +216,23 @@ func loadDockerConfig() DockerConfig {
 	}
 }
 
-// warnIncomplete logs msg with those of the variables keys that are not set,
-// when the module looks meant to be on: its envFile is there, or one of them
-// is set.
-func warnIncomplete(msg, envFile string, keys ...string) {
+// allSet reports whether the variables keys of a module are all set. If not, it
+// logs msg with the missing ones when the module looks meant to be on: its
+// envFile is there, or one of them is set.
+func allSet(msg, envFile string, keys ...string) bool {
 	var missing []string
 	for _, k := range keys {
 		if os.Getenv(k) == "" {
 			missing = append(missing, k)
 		}
 	}
-	if _, err := os.Stat(envFile); err != nil && len(missing) == len(keys) {
-		return
+	if len(missing) == 0 {
+		return true
 	}
-	slog.Warn(msg, "file", envFile, "missing", missing)
+	if _, err := os.Stat(envFile); err == nil || len(missing) < len(keys) {
+		slog.Warn(msg, "file", envFile, "missing", missing)
+	}
+	return false
 }
 
 // loadQuerierConfig enables the querier when all its variables are set, in
@@ -252,6 +244,11 @@ func loadQuerierConfig() *QuerierConfig {
 		return nil
 	}
 
+	if !allSet("Querier config incomplete, plugin disabled", envFile,
+		"DB_HOST", "DB_PORT", "DB_USER", "DB_PASS", "DB_NAME") {
+		return nil
+	}
+
 	cfg := &QuerierConfig{
 		Enabled: true,
 		Host:    os.Getenv("DB_HOST"),
@@ -259,12 +256,6 @@ func loadQuerierConfig() *QuerierConfig {
 		User:    os.Getenv("DB_USER"),
 		Pass:    os.Getenv("DB_PASS"),
 		Name:    os.Getenv("DB_NAME"),
-	}
-
-	if cfg.Host == "" || cfg.Port == "" || cfg.User == "" || cfg.Pass == "" || cfg.Name == "" {
-		warnIncomplete("Querier config incomplete, plugin disabled", envFile,
-			"DB_HOST", "DB_PORT", "DB_USER", "DB_PASS", "DB_NAME")
-		return nil
 	}
 
 	slog.Info("Querier plugin configuration loaded", "host", cfg.Host)
@@ -287,6 +278,12 @@ func loadRabbitMQConfig() *rabbitMQConfig {
 		return nil
 	}
 
+	if !allSet("RabbitMQ config incomplete, plugins disabled", envFile,
+		"EVENTSOURCE_HOST", "EVENTSOURCE_PORT", "EVENTSOURCE_USER",
+		"EVENTSOURCE_PASSWORD") {
+		return nil
+	}
+
 	cfg := &rabbitMQConfig{
 		Host:     os.Getenv("EVENTSOURCE_HOST"),
 		Port:     os.Getenv("EVENTSOURCE_PORT"),
@@ -294,19 +291,14 @@ func loadRabbitMQConfig() *rabbitMQConfig {
 		Password: os.Getenv("EVENTSOURCE_PASSWORD"),
 	}
 
-	if cfg.Host == "" || cfg.Port == "" || cfg.User == "" || cfg.Password == "" {
-		warnIncomplete("RabbitMQ config incomplete, plugins disabled", envFile,
-			"EVENTSOURCE_HOST", "EVENTSOURCE_PORT", "EVENTSOURCE_USER",
-			"EVENTSOURCE_PASSWORD")
-		return nil
-	}
-
 	slog.Info("RabbitMQ plugins configuration loaded", "host", cfg.Host)
 	return cfg
 }
 
+// loadCentrifugoConfig enables the WebSocket plugin when centrifugo.env is there
+// and all its variables are set.
 func loadCentrifugoConfig() *WebSocketConfig {
-	envFile := "centrifugo.env"
+	const envFile = "centrifugo.env"
 	if _, err := os.Stat(envFile); os.IsNotExist(err) {
 		slog.Debug("Centrifugo config file not found, plugin disabled", "file", envFile)
 		return nil

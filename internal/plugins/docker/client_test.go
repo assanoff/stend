@@ -176,14 +176,14 @@ func TestExec(t *testing.T) {
 				stdout:   tt.stdout,
 				stderr:   tt.stderr,
 			}
-			c := NewClient(serve(t, fake), "stand")
+			c := newClient(serve(t, fake), "stand")
 
 			got, err := c.Exec(t.Context(), "app", []string{"/usr/bin/orders-api", "cleanup"})
 
 			if err != nil {
 				t.Fatalf("Exec() error = %v", err)
 			}
-			want := Result{
+			want := execResult{
 				ExitCode: tt.exitCode,
 				Stdout:   tt.stdout,
 				Stderr:   tt.stderr,
@@ -202,11 +202,11 @@ func TestExec(t *testing.T) {
 // not among the one-off containers of `docker compose run`.
 func TestExecOtherProject(t *testing.T) {
 	fake := &fakeDocker{}
-	c := NewClient(serve(t, fake), "other")
+	c := newClient(serve(t, fake), "other")
 
 	_, err := c.Exec(t.Context(), "app", []string{"true"})
 
-	if !errors.Is(err, ErrNoService) {
+	if !errors.Is(err, errNoService) {
 		t.Errorf("Exec() error = %v, want ErrNoService", err)
 	}
 	if !strings.Contains(fake.filters, "com.docker.compose.project=other") ||
@@ -218,11 +218,11 @@ func TestExecOtherProject(t *testing.T) {
 // A command needs a running container: a stopped service is ErrNotRunning, not
 // a missing one.
 func TestExecNotRunning(t *testing.T) {
-	c := NewClient(serve(t, &fakeDocker{state: "exited"}), "stand")
+	c := newClient(serve(t, &fakeDocker{state: "exited"}), "stand")
 
 	_, err := c.Exec(t.Context(), "app", []string{"true"})
 
-	if !errors.Is(err, ErrNotRunning) {
+	if !errors.Is(err, errNotRunning) {
 		t.Errorf("Exec() error = %v, want ErrNotRunning", err)
 	}
 }
@@ -235,7 +235,7 @@ func TestLogs(t *testing.T) {
 		name      string
 		state     string
 		tty       bool
-		opts      LogsOptions
+		opts      logsOptions
 		wantSince string
 		wantTail  string
 	}{
@@ -244,7 +244,7 @@ func TestLogs(t *testing.T) {
 		{name: "stopped", state: "exited"},
 		{
 			name:      "since and tail",
-			opts:      LogsOptions{Since: since, Tail: 5},
+			opts:      logsOptions{Since: since, Tail: 5},
 			wantSince: "1767366245.500000000",
 			wantTail:  "5",
 		},
@@ -257,7 +257,7 @@ func TestLogs(t *testing.T) {
 				state:  tt.state,
 				tty:    tt.tty,
 			}
-			c := NewClient(serve(t, fake), "stand")
+			c := newClient(serve(t, fake), "stand")
 
 			got, err := c.Logs(t.Context(), "app", tt.opts)
 
@@ -280,7 +280,7 @@ func TestLogs(t *testing.T) {
 // to one already in that state: Docker's 304 for it is not an error.
 func TestStopStart(t *testing.T) {
 	fake := &fakeDocker{}
-	c := NewClient(serve(t, fake), "stand")
+	c := newClient(serve(t, fake), "stand")
 	steps := []struct {
 		name      string
 		action    func(context.Context, string) (int, error)

@@ -32,9 +32,9 @@ func Start(w http.ResponseWriter) *http.ResponseController {
 // flushes it.
 func Message(w http.ResponseWriter, rc *http.ResponseController, markup string) {
 	for line := range strings.SplitSeq(strings.TrimRight(markup, "\n"), "\n") {
-		fmt.Fprintf(w, "data: %s\n", line)
+		_, _ = fmt.Fprintf(w, "data: %s\n", line)
 	}
-	fmt.Fprint(w, "\n")
+	_, _ = fmt.Fprint(w, "\n")
 	_ = rc.Flush()
 }
 

@@ -4,88 +4,85 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/assanoff/stend/internal/core"
 )
 
-// Plugin is a Centrifugo WebSocket client plugin
+// Plugin is a client of Centrifugo: a connection for each user, which records
+// what the user's channel gets.
 type Plugin struct {
-	module *Module
+	wsURL              string
+	tokenSecret        string
+	subscriptionSecret string
+
+	mu          sync.RWMutex
+	connections map[int]*connectionInstance // by user id
 }
 
-// New creates a WebSocket plugin
+// New creates a WebSocket plugin.
 func New() *Plugin {
-	return &Plugin{}
+	return &Plugin{connections: map[int]*connectionInstance{}}
 }
 
-func (p *Plugin) Name() string {
-	return "websocket"
-}
+// Name returns the plugin name, the one of its routes.
+func (p *Plugin) Name() string { return "websocket" }
 
-func (p *Plugin) DisplayName() string {
-	return "WebSocket Client"
-}
+// DisplayName returns the name shown to people.
+func (p *Plugin) DisplayName() string { return "WebSocket Client" }
 
+// Description returns the plugin description.
 func (p *Plugin) Description() string {
 	return "Centrifugo WebSocket client for testing real-time messages"
 }
 
-func (p *Plugin) Icon() string {
-	return "🔌"
-}
+// Icon returns the plugin icon.
+func (p *Plugin) Icon() string { return "🔌" }
 
+// Initialize takes the address of Centrifugo and the secrets of its tokens from
+// config: ws_url, token_secret and subscription_secret, all required.
 func (p *Plugin) Initialize(config core.PluginConfig) error {
-	wsURL, ok := config.Config["ws_url"].(string)
-	if !ok || wsURL == "" {
-		return fmt.Errorf("ws_url is required in config")
+	for _, setting := range []struct {
+		key string
+		dst *string
+	}{
+		{"ws_url", &p.wsURL},
+		{"token_secret", &p.tokenSecret},
+		{"subscription_secret", &p.subscriptionSecret},
+	} {
+		*setting.dst, _ = config.Config[setting.key].(string)
+		if *setting.dst == "" {
+			return fmt.Errorf("%s is required in config", setting.key)
+		}
 	}
-
-	tokenSecret, ok := config.Config["token_secret"].(string)
-	if !ok || tokenSecret == "" {
-		return fmt.Errorf("token_secret is required in config")
-	}
-
-	subscriptionSecret, ok := config.Config["subscription_secret"].(string)
-	if !ok || subscriptionSecret == "" {
-		return fmt.Errorf("subscription_secret is required in config")
-	}
-
-	module, err := newModule(wsURL, tokenSecret, subscriptionSecret)
-	if err != nil {
-		return fmt.Errorf("failed to initialize websocket: %w", err)
-	}
-
-	p.module = module
 	slog.Info("WebSocket plugin initialized successfully")
 	return nil
 }
 
 // Install registers the routes with full paths through the transport seam (no router import).
 func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
-	handle("POST /api/websocket/connect", http.HandlerFunc(p.module.connectHandler))
-	handle("GET /api/websocket/messages", http.HandlerFunc(p.module.getMessagesHandler))
-	handle("DELETE /api/websocket/disconnect", http.HandlerFunc(p.module.disconnectHandler))
-	handle("GET /api/websocket/status", http.HandlerFunc(p.module.getStatusHandler))
+	handle("POST /api/websocket/connect", http.HandlerFunc(p.connectHandler))
+	handle("GET /api/websocket/messages", http.HandlerFunc(p.messagesHandler))
+	handle("DELETE /api/websocket/disconnect", http.HandlerFunc(p.disconnectHandler))
+	handle("GET /api/websocket/status", http.HandlerFunc(p.statusHandler))
 }
 
-func (p *Plugin) HasUI() bool {
-	return false
-}
+// HasUI reports whether the plugin has a UI.
+func (p *Plugin) HasUI() bool { return false }
 
-func (p *Plugin) UIPath() string {
-	return ""
-}
+// UIPath returns the UI path.
+func (p *Plugin) UIPath() string { return "" }
 
-func (p *Plugin) HealthCheck() error {
-	if p.module == nil {
-		return fmt.Errorf("websocket module not initialized")
-	}
-	return nil
-}
+// HealthCheck is always fine: the plugin connects when a test asks it to.
+func (p *Plugin) HealthCheck() error { return nil }
 
+// Close closes the connections of the users.
 func (p *Plugin) Close() error {
-	if p.module != nil {
-		return p.module.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for userID, conn := range p.connections {
+		conn.close()
+		slog.Info("WebSocket connection closed", "user_id", userID)
 	}
 	return nil
 }

@@ -1,7 +1,8 @@
 package templates
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -73,20 +74,9 @@ func ToEditView(service, path string, s *sc.Scenario, refOptions []string) EditV
 }
 
 func varsText(m map[string]string) string {
-	if len(m) == 0 {
-		return ""
+	lines := make([]string, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		lines = append(lines, k+"="+m[k])
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	for i, k := range keys {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(k + "=" + m[k])
-	}
-	return b.String()
+	return strings.Join(lines, "\n")
 }

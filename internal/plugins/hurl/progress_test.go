@@ -36,7 +36,7 @@ func newProject(t *testing.T, root string) (string, string) {
 }
 
 // postProgress posts p to /api/hurl/progress and returns the status.
-func postProgress(t *testing.T, m *Module, body string) int {
+func postProgress(t *testing.T, m *module, body string) int {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	m.progress(rec, httptest.NewRequest("POST", "/api/hurl/progress", strings.NewReader(body)))
@@ -76,6 +76,9 @@ func TestProgressRunOnHost(t *testing.T) {
 			t.Fatalf("POST %s: status %d, want 204", p.Type, code)
 		}
 		msgs = append(msgs, next(t, ch))
+	}
+	if len(msgs) != len(steps) {
+		t.Fatalf("got %d messages, want %d", len(msgs), len(steps))
 	}
 	service := filepath.Base(root)
 
@@ -183,7 +186,7 @@ func TestLiveStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
 	}

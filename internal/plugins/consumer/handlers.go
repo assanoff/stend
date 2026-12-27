@@ -1,13 +1,14 @@
 package consumer
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,32 +18,36 @@ import (
 	"github.com/assanoff/skit/rest"
 	"gopkg.in/yaml.v3"
 
-	"github.com/assanoff/stend/internal/verbatim"
+	"github.com/assanoff/stend/internal/core"
 )
 
+// The defaults of a consumer in the config file.
 const (
+	defaultConfigFile   = "consumer-config.yml"
 	defaultExchangeName = "exchange"
 	defaultRoutingKey   = "routing.key"
 	defaultQueueName    = "queue"
-	maxMessagesPerQueue = 1000
+	defaultExchangeType = "direct"
 )
 
-type Module struct {
-	conn      *rabbitmq.Conn
-	consumers map[string]*consumerInstance
-	mu        sync.RWMutex
-	ctx       context.Context
-	cancel    context.CancelFunc
-}
+// maxMessagesPerQueue bounds the history of a consumer; defaultLimit is the
+// number of messages in an answer without ?limit=.
+const (
+	maxMessagesPerQueue = 1000
+	defaultLimit        = 100
+)
 
+// consumerInstance is a running consumer with its history.
 type consumerInstance struct {
 	consumer *rabbitmq.Consumer
-	messages []Message
-	mu       sync.RWMutex
 	config   consumerConfig
+
+	mu       sync.RWMutex
+	messages []message
 }
 
-type Message struct {
+// message is a recorded message, as the API answers it.
+type message struct {
 	Exchange   string         `json:"exchange"`
 	Queue      string         `json:"queue"`
 	RoutingKey string         `json:"routing_key"`
@@ -64,97 +69,11 @@ type consumerConfig struct {
 }
 
 func (c *consumerConfig) applyDefaults() {
-	if c.Exchange == "" {
-		c.Exchange = defaultExchangeName
-	}
-	if c.RoutingKey == "" {
-		c.RoutingKey = defaultRoutingKey
-	}
-	if c.Queue == "" {
-		c.Queue = defaultQueueName
-	}
-	if c.Name == "" {
-		c.Name = fmt.Sprintf("%s:%s", c.Exchange, c.Queue)
-	}
-	if c.ExchangeType == "" {
-		c.ExchangeType = "direct"
-	}
-}
-
-// newModule builds the module on top of the shared RabbitMQ connection from
-// deps (skit broker/rabbitmq). The connection is NOT created or closed here:
-// deps/closer owns it.
-func newModule(conn *rabbitmq.Conn, configFile string) (*Module, error) {
-	consumerConfigs, err := loadConsumerConfigFromFile(configFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load consumer config: %w", err)
-	}
-
-	if len(consumerConfigs) == 0 {
-		return nil, fmt.Errorf("at least one consumer must be specified in consumer-config.yml")
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	module := &Module{
-		conn:      conn,
-		consumers: make(map[string]*consumerInstance),
-		ctx:       ctx,
-		cancel:    cancel,
-	}
-
-	for _, consumerCfg := range consumerConfigs {
-		if err := module.startConsumer(consumerCfg); err != nil {
-			module.Close()
-			return nil, fmt.Errorf("failed to start consumer %s: %w", consumerCfg.Name, err)
-		}
-	}
-
-	slog.Info("Consumer module initialized successfully")
-	return module, nil
-}
-
-// startConsumer starts a skit broker/rabbitmq consumer: it declares a durable
-// exchange of kind cfg.ExchangeType and a durable queue bound by the routing
-// key, and stores every message in history. Recording never fails, so the
-// message is acknowledged and leaves the queue at once, never retried: stend
-// only observes the flow. No handler timeout is set: recording does not wait.
-func (m *Module) startConsumer(cfg consumerConfig) error {
-	instance := &consumerInstance{
-		messages: make([]Message, 0, maxMessagesPerQueue),
-		config:   cfg,
-	}
-	consumer, err := rabbitmq.NewConsumer(slog.Default(), m.conn, rabbitmq.ConsumerConfig{
-		Queue:        cfg.Queue,
-		Exchange:     cfg.Exchange,
-		ExchangeKind: cfg.ExchangeType,
-		RoutingKeys:  []string{cfg.RoutingKey},
-		Name:         cfg.Name,
-	}, instance.record, rabbitmq.WithEnvelope(verbatim.Envelope{}))
-	if err != nil {
-		return err
-	}
-	instance.consumer = consumer
-
-	m.mu.Lock()
-	m.consumers[cfg.Name] = instance
-	m.mu.Unlock()
-
-	go func() {
-		slog.Info("Consumer started",
-			"name", cfg.Name,
-			"exchange", cfg.Exchange,
-			"queue", cfg.Queue,
-			"routing_key", cfg.RoutingKey,
-		)
-		if err := consumer.Start(m.ctx); err != nil {
-			slog.Error("Consumer stopped with error", "consumer", cfg.Name, "error", err)
-			return
-		}
-		slog.Info("Consumer stopped", "consumer", cfg.Name)
-	}()
-
-	return nil
+	c.Exchange = cmp.Or(c.Exchange, defaultExchangeName)
+	c.RoutingKey = cmp.Or(c.RoutingKey, defaultRoutingKey)
+	c.Queue = cmp.Or(c.Queue, defaultQueueName)
+	c.Name = cmp.Or(c.Name, c.Exchange+":"+c.Queue)
+	c.ExchangeType = cmp.Or(c.ExchangeType, defaultExchangeType)
 }
 
 // record stores the message in the consumer history; the oldest one is
@@ -162,7 +81,7 @@ func (m *Module) startConsumer(cfg consumerConfig) error {
 // queue.
 func (c *consumerInstance) record(_ context.Context, msg broker.Message) error {
 	c.mu.Lock()
-	c.messages = append(c.messages, Message{
+	c.messages = append(c.messages, message{
 		Exchange:   c.config.Exchange,
 		Queue:      c.config.Queue,
 		RoutingKey: msg.Headers[rabbitmq.RoutingKeyHeader],
@@ -184,157 +103,127 @@ func (c *consumerInstance) record(_ context.Context, msg broker.Message) error {
 	return nil
 }
 
-func (m *Module) Close() error {
-	m.cancel()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for name, instance := range m.consumers {
-		if instance.consumer != nil {
-			_ = instance.consumer.Stop(context.Background())
-			slog.Info("Consumer closed", "consumer", name)
-		}
-	}
-
-	// The connection is shared (deps/closer), so it is NOT closed here.
-	return nil
+// last returns the last n messages, an empty list when there are none.
+func (c *consumerInstance) last(n int) []message {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]message{}, c.messages[max(0, len(c.messages)-n):]...)
 }
 
-func (m *Module) getMessagesHandler(w http.ResponseWriter, r *http.Request) {
-	consumerName := r.URL.Query().Get("consumer")
-	limitStr := r.URL.Query().Get("limit")
+// count returns the number of messages in the history.
+func (c *consumerInstance) count() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.messages)
+}
 
-	limit := 100
-	if limitStr != "" {
-		var err error
-		limit, err = parseLimit(limitStr)
-		if err != nil {
-			_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": err.Error()}, http.StatusBadRequest))
-			return
-		}
+// clear drops the history.
+func (c *consumerInstance) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.messages = nil
+}
+
+// messagesHandler answers with the last messages of ?consumer=, or of every
+// consumer without it.
+func (p *Plugin) messagesHandler(w http.ResponseWriter, r *http.Request) {
+	limit, err := parseLimit(r.URL.Query().Get("limit"))
+	if err != nil {
+		core.RespondError(w, r, http.StatusBadRequest, err.Error())
+		return
 	}
 
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	if consumerName != "" {
-		instance, ok := m.consumers[consumerName]
+	if name := r.URL.Query().Get("consumer"); name != "" {
+		instance, ok := p.consumers[name]
 		if !ok {
-			_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": fmt.Sprintf("consumer %s not found", consumerName)}, http.StatusNotFound))
+			notFound(w, r, name)
 			return
 		}
-
-		instance.mu.RLock()
-		messages := getLastN(instance.messages, limit)
-		instance.mu.RUnlock()
-
+		messages := instance.last(limit)
 		_ = rest.Respond(r.Context(), w, rest.JSON(map[string]any{
-			"consumer": consumerName,
+			"consumer": name,
 			"messages": messages,
 			"count":    len(messages),
 		}))
 		return
 	}
 
-	allMessages := make(map[string]any)
-	for name, instance := range m.consumers {
-		instance.mu.RLock()
-		messages := getLastN(instance.messages, limit)
-		instance.mu.RUnlock()
-
-		allMessages[name] = map[string]any{
-			"messages": messages,
-			"count":    len(messages),
-		}
+	all := make(map[string]any, len(p.consumers))
+	for name, instance := range p.consumers {
+		messages := instance.last(limit)
+		all[name] = map[string]any{"messages": messages, "count": len(messages)}
 	}
-
-	_ = rest.Respond(r.Context(), w, rest.JSON(allMessages))
+	_ = rest.Respond(r.Context(), w, rest.JSON(all))
 }
 
-func (m *Module) getStatusHandler(w http.ResponseWriter, r *http.Request) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	status := make(map[string]any)
-	for name, instance := range m.consumers {
-		instance.mu.RLock()
-		messageCount := len(instance.messages)
-		instance.mu.RUnlock()
-
+// statusHandler answers with the settings of the consumers and the size of
+// their histories.
+func (p *Plugin) statusHandler(w http.ResponseWriter, r *http.Request) {
+	status := make(map[string]any, len(p.consumers))
+	for name, instance := range p.consumers {
 		status[name] = map[string]any{
 			"exchange":      instance.config.Exchange,
 			"queue":         instance.config.Queue,
 			"routing_key":   instance.config.RoutingKey,
-			"message_count": messageCount,
+			"message_count": instance.count(),
 		}
 	}
-
 	_ = rest.Respond(r.Context(), w, rest.JSON(status))
 }
 
-func (m *Module) clearMessagesHandler(w http.ResponseWriter, r *http.Request) {
-	consumerName := r.URL.Query().Get("consumer")
-
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	if consumerName != "" {
-		instance, ok := m.consumers[consumerName]
+// clearHandler drops the messages of ?consumer=, or of every consumer
+// without it.
+func (p *Plugin) clearHandler(w http.ResponseWriter, r *http.Request) {
+	if name := r.URL.Query().Get("consumer"); name != "" {
+		instance, ok := p.consumers[name]
 		if !ok {
-			_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": fmt.Sprintf("consumer %s not found", consumerName)}, http.StatusNotFound))
+			notFound(w, r, name)
 			return
 		}
-
-		instance.mu.Lock()
-		instance.messages = make([]Message, 0, maxMessagesPerQueue)
-		instance.mu.Unlock()
-
+		instance.clear()
 		_ = rest.Respond(r.Context(), w, rest.JSON(map[string]string{
 			"status":   "cleared",
-			"consumer": consumerName,
+			"consumer": name,
 		}))
 		return
 	}
 
-	for name, instance := range m.consumers {
-		instance.mu.Lock()
-		instance.messages = make([]Message, 0, maxMessagesPerQueue)
-		instance.mu.Unlock()
+	for name, instance := range p.consumers {
+		instance.clear()
 		slog.Info("Messages cleared", "consumer", name)
 	}
-
 	_ = rest.Respond(r.Context(), w, rest.JSON(map[string]string{"status": "all cleared"}))
 }
 
-func loadConsumerConfigFromFile(path string) ([]consumerConfig, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil, fmt.Errorf("config file %s not found", path)
-	}
+// notFound answers a request for a consumer the config does not have.
+func notFound(w http.ResponseWriter, r *http.Request, name string) {
+	core.RespondError(w, r, http.StatusNotFound, fmt.Sprintf("consumer %s not found", name))
+}
 
-	data, err := os.ReadFile(filepath.Clean(path))
+// loadConfig reads the consumers of the config file at path: one at least,
+// with different names.
+func loadConfig(path string) ([]consumerConfig, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read config file: %w", err)
+		return nil, fmt.Errorf("read consumer config: %w", err)
 	}
-
 	var cfg fileConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("parse config file: %w", err)
+		return nil, fmt.Errorf("parse consumer config %s: %w", path, err)
 	}
-
 	if len(cfg.Consumers) == 0 {
-		return nil, fmt.Errorf("consumers list is empty")
+		return nil, fmt.Errorf("no consumers in %s", path)
 	}
 
-	seenNames := make(map[string]struct{}, len(cfg.Consumers))
+	seen := make(map[string]bool, len(cfg.Consumers))
 	for i := range cfg.Consumers {
-		cfg.Consumers[i].applyDefaults()
-		if _, exists := seenNames[cfg.Consumers[i].Name]; exists {
-			return nil, fmt.Errorf("duplicate consumer name: %s", cfg.Consumers[i].Name)
+		c := &cfg.Consumers[i]
+		c.applyDefaults()
+		if seen[c.Name] {
+			return nil, fmt.Errorf("duplicate consumer name in %s: %s", path, c.Name)
 		}
-		seenNames[cfg.Consumers[i].Name] = struct{}{}
+		seen[c.Name] = true
 	}
-
 	return cfg.Consumers, nil
 }
 
@@ -342,36 +231,30 @@ func loadConsumerConfigFromFile(path string) ([]consumerConfig, error) {
 // routing-key, which skit adds from the delivery properties. skit returns only
 // string headers.
 func amqpHeaders(headers map[string]string) map[string]any {
-	result := make(map[string]any, len(headers))
+	var result map[string]any // nil, null in JSON, without headers
 	for key, value := range headers {
 		if key == "content-type" || key == rabbitmq.RoutingKeyHeader {
 			continue
 		}
+		if result == nil {
+			result = make(map[string]any, len(headers))
+		}
 		result[key] = value
-	}
-	if len(result) == 0 {
-		return nil
 	}
 	return result
 }
 
-func getLastN(messages []Message, n int) []Message {
-	if len(messages) <= n {
-		return messages
-	}
-	return messages[len(messages)-n:]
-}
-
+// parseLimit reads ?limit=, a positive number, capped at the history size.
 func parseLimit(s string) (int, error) {
+	if s == "" {
+		return defaultLimit, nil
+	}
 	var limit int
 	if err := json.Unmarshal([]byte(s), &limit); err != nil {
-		return 0, fmt.Errorf("invalid limit value")
+		return 0, errors.New("invalid limit value")
 	}
 	if limit <= 0 {
-		return 0, fmt.Errorf("limit must be positive")
+		return 0, errors.New("limit must be positive")
 	}
-	if limit > maxMessagesPerQueue {
-		limit = maxMessagesPerQueue
-	}
-	return limit, nil
+	return min(limit, maxMessagesPerQueue), nil
 }

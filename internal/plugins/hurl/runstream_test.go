@@ -139,6 +139,9 @@ func TestRunStreamError(t *testing.T) {
 	m.events(rec, httptest.NewRequest("GET", "/api/hurl/events?suite=99.none", nil))
 
 	msgs := messages(t, rec.Body.String())
+	if len(msgs) == 0 {
+		t.Fatal("no messages")
+	}
 	assertHas(t, "log", msgs[0], "alert-error", "suite not found: 99.none")
 	assertHas(t, "done", part(msgs, "done"), "run did not start")
 }

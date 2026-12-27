@@ -7,7 +7,7 @@ import (
 )
 
 func TestResolveConfigPath(t *testing.T) {
-	m := &Module{}
+	m := &module{}
 	dir := string(filepath.Separator) + "svc"
 
 	ok := map[string]string{
@@ -46,7 +46,10 @@ func TestWriteConfigFile_PreservesMode(t *testing.T) {
 	if err := writeConfigFile(env, "A=2\n"); err != nil {
 		t.Fatal(err)
 	}
-	fi, _ := os.Stat(env)
+	fi, err := os.Stat(env)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf(".env permissions not kept: %v", fi.Mode().Perm())
 	}
@@ -59,7 +62,10 @@ func TestWriteConfigFile_PreservesMode(t *testing.T) {
 	if err := writeConfigFile(nv, "X=1"); err != nil {
 		t.Fatal(err)
 	}
-	fi2, _ := os.Stat(nv)
+	fi2, err := os.Stat(nv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if fi2.Mode().Perm() != 0o644 {
 		t.Errorf("new file permissions: %v (want 0644)", fi2.Mode().Perm())
 	}

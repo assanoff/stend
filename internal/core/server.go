@@ -1,11 +1,12 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"time"
 
@@ -23,72 +24,51 @@ import (
 	"github.com/assanoff/stend/internal/version"
 )
 
-// SkitModule is a plugin built on skit rest/router: it registers its own routes
-// through the transport seam `handle func(string, http.Handler)` (a
-// "METHOD /pattern" pattern plus a plain http.Handler), using full paths
-// (`/api/{name}/…`). The seam is a plain function type, so the module depends
-// only on net/http and does not import router; the core wraps
-// `(*router.Router).Handle`. The name `Install` follows the skit convention
-// ("feature's Install owns its registration"). Every plugin is a SkitModule.
-type SkitModule interface {
-	Install(handle func(pattern string, h http.Handler))
-}
+// shutdownTimeout bounds a graceful stop.
+const shutdownTimeout = 10 * time.Second
 
 // Server is the main stend HTTP server.
 type Server struct {
-	registry    *Registry
-	config      *Config
-	log         *slog.Logger
-	skitModules []SkitModule
+	registry *registry
+	config   *Config
+	log      *slog.Logger
 }
 
 // NewServer creates a new server. log is the skit logger: main also sets it as
 // the default slog, and the transport middleware (recover/access log) uses it.
 func NewServer(config *Config, log *slog.Logger) *Server {
 	return &Server{
-		registry: NewRegistry(),
+		registry: newRegistry(),
 		config:   config,
 		log:      log,
 	}
 }
 
-// RegisterPlugin registers and initializes a plugin.
+// RegisterPlugin initializes plugin with config and adds it to the server,
+// which installs its routes when it runs. A plugin not enabled is left out.
 func (s *Server) RegisterPlugin(plugin Plugin, enabled bool, config map[string]any) error {
 	if !enabled {
-		slog.Info("Plugin is disabled", "plugin", plugin.DisplayName())
+		s.log.Info("Plugin is disabled", "plugin", plugin.DisplayName())
 		return nil
 	}
 
-	pluginConfig := PluginConfig{
-		Enabled: enabled,
-		Config:  config,
+	if err := plugin.Initialize(PluginConfig{Config: config}); err != nil {
+		return fmt.Errorf("initialize plugin %s: %w", plugin.Name(), err)
 	}
 
-	if err := plugin.Initialize(pluginConfig); err != nil {
-		return fmt.Errorf("failed to initialize plugin %s: %w", plugin.Name(), err)
-	}
-
-	if err := s.registry.Register(plugin); err != nil {
+	if err := s.registry.register(plugin); err != nil {
 		return err
 	}
-
-	// Plugins register their routes on the skit router (in buildHandler) via Install.
-	if sm, ok := plugin.(SkitModule); ok {
-		s.skitModules = append(s.skitModules, sm)
-		slog.Info("Plugin registered successfully",
-			"plugin", plugin.DisplayName(),
-			"routes", "/api/"+plugin.Name(),
-			"router", "skit",
-		)
-		return nil
-	}
-
-	slog.Warn("Plugin registers no HTTP routes", "plugin", plugin.DisplayName())
+	s.log.Info("Plugin registered successfully",
+		"plugin", plugin.DisplayName(),
+		"routes", "/api/"+plugin.Name(),
+		"router", "skit",
+	)
 	return nil
 }
 
 // buildHandler builds the root http.Handler entirely on skit rest/router:
-// service routes, embedded assets and all plugins (via Install). Unmatched
+// service routes, embedded assets and all plugins (Plugin.Install). Unmatched
 // paths are served by the standard ServeMux (404).
 func (s *Server) buildHandler() http.Handler {
 	r := router.New()
@@ -102,100 +82,100 @@ func (s *Server) buildHandler() http.Handler {
 	// own chain — a separate http.Server that this chain does not touch.
 	r.Use(middleware.AccessLog(s.log), middleware.Panics(s.log))
 
-	// Static files from the embedded (//go:embed) FS — single binary, no CDN.
-	// no-cache: the browser caches embedded files without Last-Modified/ETag
-	// heuristically, so after a stend rebuild it served stale JS/CSS ("nothing
-	// works" on a freshly built page). Force revalidation (a local tool —
-	// traffic is cheap, freshness matters more).
-	r.Handle("GET /assets/", http.StripPrefix("/assets/", noCacheAssets(assets.Handler())))
-
-	// Port root → the main UI: the first item of the shared navigation
-	// (shell.DefaultNav is the source of truth, MockServer). Falls back to the
-	// API docs page. `{$}` matches only "/".
-	r.HandleFunc("GET /{$}", func(w http.ResponseWriter, req *http.Request) {
-		target := "/api/docs"
-		if nav := shell.DefaultNav(); len(nav) > 0 {
-			target = nav[0].Href
-		}
-		http.Redirect(w, req, target, http.StatusFound)
-	})
-
-	// Plugin list
-	r.HandleFunc("GET /api/plugins", func(w http.ResponseWriter, req *http.Request) {
-		plugins := s.registry.List()
-		_ = rest.Respond(req.Context(), w, rest.JSON(map[string]any{
-			"plugins": plugins,
-			"count":   len(plugins),
-		}))
-	})
-
-	// Health check across all plugins
-	r.HandleFunc("GET /api/health", func(w http.ResponseWriter, req *http.Request) {
-		plugins := s.registry.List()
-		allHealthy := true
-		unhealthyPlugins := []string{}
-		for _, p := range plugins {
-			if !p.Healthy {
-				allHealthy = false
-				unhealthyPlugins = append(unhealthyPlugins, p.Name)
-			}
-		}
-		status := http.StatusOK
-		if !allHealthy {
-			status = http.StatusServiceUnavailable
-		}
-		_ = rest.Respond(req.Context(), w, rest.JSONStatus(map[string]any{
-			"status":            allHealthy,
-			"plugins":           plugins,
-			"unhealthy_plugins": unhealthyPlugins,
-		}, status))
-	})
-
-	// Server info
-	r.HandleFunc("GET /api/info", func(w http.ResponseWriter, req *http.Request) {
-		_ = rest.Respond(req.Context(), w, rest.JSON(map[string]any{
-			"name":          "stend",
-			"version":       version.String(),
-			"plugins_count": s.registry.Count(),
-		}))
-	})
-
-	// Sleep endpoint for pauses in tests
-	r.HandleFunc("GET /api/sleep", func(w http.ResponseWriter, req *http.Request) {
-		seconds, err := strconv.Atoi(req.URL.Query().Get("pause"))
-		if err != nil || seconds < 0 {
-			_ = rest.Respond(req.Context(), w, rest.JSONStatus(map[string]any{
-				"error": "invalid pause parameter, expected positive integer",
-			}, http.StatusBadRequest))
-			return
-		}
-		time.Sleep(time.Duration(seconds) * time.Second)
-		_ = rest.Respond(req.Context(), w, rest.JSON(map[string]any{
-			"slept_seconds": seconds,
-			"status":        "ok",
-		}))
-	})
-
-	// API docs page: collect doc metadata from registry modules that implement
-	// apidocs.Documented and render a single page (templ).
-	r.HandleFunc("GET /api/docs", func(w http.ResponseWriter, req *http.Request) {
-		var groups []apidocs.Group
-		for _, p := range s.registry.GetAll() {
-			if d, ok := p.(apidocs.Documented); ok {
-				groups = append(groups, d.APIDoc())
-			}
-		}
-		sort.Slice(groups, func(i, j int) bool { return groups[i].Title < groups[j].Title })
-		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
-		_ = apidocs.Page(groups, version.String(), ":"+strconv.Itoa(s.config.Port)).Render(req.Context(), w)
-	})
-
-	// Plugin routes (/api/{name}/…) via the transport seam.
-	for _, m := range s.skitModules {
-		m.Install(func(pattern string, h http.Handler) { r.Handle(pattern, h) })
+	r.Handle("GET /assets/", http.StripPrefix("/assets/", assets.Handler()))
+	r.HandleFunc("GET /{$}", redirectToUI)
+	r.HandleFunc("GET /api/plugins", s.pluginList)
+	r.HandleFunc("GET /api/health", s.health)
+	r.HandleFunc("GET /api/info", s.info)
+	r.HandleFunc("GET /api/sleep", sleep)
+	r.HandleFunc("GET /api/docs", s.docs)
+	for _, p := range s.registry.all() {
+		p.Install(func(pattern string, h http.Handler) { r.Handle(pattern, h) })
 	}
-
 	return r
+}
+
+// redirectToUI sends the root of the port to the main UI: the first item of
+// the shared navigation.
+func redirectToUI(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, shell.DefaultNav()[0].Href, http.StatusFound)
+}
+
+// pluginList answers with the plugins and their health.
+func (s *Server) pluginList(w http.ResponseWriter, r *http.Request) {
+	plugins := s.registry.list()
+	_ = rest.Respond(r.Context(), w, rest.JSON(map[string]any{
+		"plugins": plugins,
+		"count":   len(plugins),
+	}))
+}
+
+// health answers 200 when every plugin is healthy, else 503.
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	plugins := s.registry.list()
+	status := http.StatusOK
+	unhealthy := []string{} // an empty list is [] in the answer
+	for _, p := range plugins {
+		if !p.Healthy {
+			status = http.StatusServiceUnavailable
+			unhealthy = append(unhealthy, p.Name)
+		}
+	}
+	_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]any{
+		"status":            len(unhealthy) == 0,
+		"plugins":           plugins,
+		"unhealthy_plugins": unhealthy,
+	}, status))
+}
+
+// info answers with the version of stend.
+func (s *Server) info(w http.ResponseWriter, r *http.Request) {
+	_ = rest.Respond(r.Context(), w, rest.JSON(map[string]any{
+		"name":          "stend",
+		"version":       version.String(),
+		"plugins_count": len(s.registry.all()),
+	}))
+}
+
+// sleep answers after ?pause= seconds: a pause in a test.
+func sleep(w http.ResponseWriter, r *http.Request) {
+	seconds, err := strconv.Atoi(r.URL.Query().Get("pause"))
+	if err != nil || seconds < 0 {
+		RespondError(w, r, http.StatusBadRequest,
+			"invalid pause parameter, expected positive integer")
+		return
+	}
+	select {
+	case <-time.After(time.Duration(seconds) * time.Second):
+	case <-r.Context().Done():
+		return
+	}
+	_ = rest.Respond(r.Context(), w, rest.JSON(map[string]any{
+		"slept_seconds": seconds,
+		"status":        "ok",
+	}))
+}
+
+// docs renders the API docs page: the routes of the plugins that document
+// them (apidocs.Documented).
+func (s *Server) docs(w http.ResponseWriter, r *http.Request) {
+	var groups []apidocs.Group
+	for _, p := range s.registry.all() {
+		if d, ok := p.(apidocs.Documented); ok {
+			groups = append(groups, d.APIDoc())
+		}
+	}
+	slices.SortFunc(groups, func(a, b apidocs.Group) int {
+		return cmp.Compare(a.Title, b.Title)
+	})
+	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+	_ = apidocs.Page(groups, version.String(), ":"+strconv.Itoa(s.config.Port)).Render(r.Context(), w)
+}
+
+// RespondError answers with status and {"error": msg}, the error answer of the
+// core and of the plugins.
+func RespondError(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": msg}, status))
 }
 
 // Run starts the server on skit: an HTTP server (skit rest/router as the
@@ -203,14 +183,11 @@ func (s *Server) buildHandler() http.Handler {
 // graceful shutdown). Plugins are closed via closer (LIFO). Blocks until a
 // signal.
 func (s *Server) Run(ctx context.Context) error {
-	slogger := s.log
+	closer.AddNamed("plugins", s.registry.closeAll)
 
-	// Plugin resources are released on graceful shutdown (LIFO via closer).
-	closer.AddNamed("plugins", func() error { return s.registry.CloseAll() })
-
-	// Log the registered plugins
-	for _, plugin := range s.registry.List() {
-		slog.Info("Plugin loaded",
+	plugins := s.registry.list()
+	for _, plugin := range plugins {
+		s.log.Info("Plugin loaded",
 			"name", plugin.DisplayName,
 			"api", "/api/"+plugin.Name,
 			"has_ui", plugin.HasUI,
@@ -218,21 +195,21 @@ func (s *Server) Run(ctx context.Context) error {
 		)
 	}
 
-	slog.Info("Starting stend server",
+	s.log.Info("Starting stend server",
 		"port", s.config.Port,
-		"plugins", s.registry.Count(),
+		"plugins", len(plugins),
 	)
 
 	srv := httpserver.New(httpserver.Config{
 		Name:            "stend",
 		Addr:            ":" + strconv.Itoa(s.config.Port),
-		Logger:          slogger,
-		ShutdownTimeout: 10 * time.Second,
+		Logger:          s.log,
+		ShutdownTimeout: shutdownTimeout,
 	}, s.buildHandler())
 
 	return app.Run(ctx, app.RunConfig{
-		Logger:          slogger,
-		ShutdownTimeout: 10 * time.Second,
+		Logger:          s.log,
+		ShutdownTimeout: shutdownTimeout,
 	}, s.runnables(srv)...)
 }
 
@@ -252,7 +229,7 @@ type StreamCloser interface {
 
 // streams ends the streams of the plugins on shutdown (StreamCloser).
 type streams struct {
-	registry *Registry
+	registry *registry
 }
 
 func (streams) Name() string { return "streams" }
@@ -265,20 +242,10 @@ func (streams) Start(ctx context.Context) error {
 
 // Stop ends the streams of every plugin holding some.
 func (s streams) Stop(context.Context) error {
-	for _, p := range s.registry.GetAll() {
+	for _, p := range s.registry.all() {
 		if c, ok := p.(StreamCloser); ok {
 			c.CloseStreams()
 		}
 	}
 	return nil
-}
-
-// noCacheAssets forces the browser to revalidate static files (embedded files
-// without Last-Modified/ETag are otherwise cached heuristically → stale JS/CSS
-// after a stend rebuild).
-func noCacheAssets(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		h.ServeHTTP(w, r)
-	})
 }

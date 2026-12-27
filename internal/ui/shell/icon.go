@@ -2,7 +2,6 @@ package shell
 
 import (
 	"html"
-	"strings"
 
 	"github.com/a-h/templ"
 )
@@ -28,42 +27,39 @@ func Icon(name string, filled bool, extra string) templ.Component {
 // tests check that every name used in templates exists.
 func IconHTML(name string, filled bool, extra string) string {
 	inner, ok := icons[name]
-	cls := "icon"
+	cls, missing := "icon", ""
 	if filled {
 		cls += " icon-filled"
 	}
 	if extra != "" {
 		cls += " " + extra
 	}
-	var b strings.Builder
-	b.WriteString(`<svg class="`)
-	b.WriteString(html.EscapeString(cls))
-	b.WriteString(`" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"`)
-	b.WriteString(` fill="none" stroke="currentColor" stroke-width="2"`)
-	b.WriteString(` stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`)
 	if !ok {
-		b.WriteString(` data-icon-missing="`)
-		b.WriteString(html.EscapeString(name))
-		b.WriteString(`"`)
+		missing = ` data-icon-missing="` + html.EscapeString(name) + `"`
 	}
-	b.WriteString(`>`)
-	b.WriteString(inner)
-	b.WriteString(`</svg>`)
-	return b.String()
+	return `<svg class="` + html.EscapeString(cls) + `"` +
+		` xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"` +
+		` fill="none" stroke="currentColor" stroke-width="2"` +
+		` stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"` +
+		missing + `>` + inner + `</svg>`
+}
+
+// StatusIcon returns the markup of the icon of a run that passed (ok) or
+// failed: a filled circle-check or circle-x in the color of the status.
+func StatusIcon(ok bool) string {
+	label, icon := "passed", IconHTML("circle-check", true, "text-success")
+	if !ok {
+		label, icon = "failed", IconHTML("circle-x", true, "text-danger")
+	}
+	return `<span role="img" aria-label="` + label + `">` + icon + `</span>`
 }
 
 // icons holds the inner markup of the icons the UI uses, copied from
 // lucide-static v1.69.0 (https://lucide.dev, ISC license; check, chevron-down,
 // chevron-right, code, download, external-link, lock, moon, plus, trash-2,
-// upload and x derive from Feather, MIT). Only icons in use are embedded; to add one, copy the elements
-// inside <svg> of icons/<name>.svg from the same package version (see
-// internal/ui/assets/README.md).
-//
-// Former Material Symbols names → Lucide: science → flask-conical, play_arrow → play,
-// add → plus, article → book-open, description → file-text, edit → pencil,
-// playlist_add → list-plus, expand_more → chevron-down, http → globe,
-// delete → trash-2, check_circle → circle-check, cancel → circle-x,
-// dark_mode → moon, light_mode → sun.
+// upload and x derive from Feather, MIT). Only icons in use are embedded; to add
+// one, copy the elements inside <svg> of icons/<name>.svg from the same package
+// version (see internal/ui/assets/README.md).
 var icons = map[string]string{
 	"book-open": `<path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 ` +
 		`00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 ` +

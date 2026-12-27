@@ -77,7 +77,7 @@ func newResetProject(t *testing.T, base string, suites map[string]string) string
 }
 
 // runEvents runs the query of GET /api/hurl/events and returns its messages.
-func runEvents(t *testing.T, m *Module, query string) []string {
+func runEvents(t *testing.T, m *module, query string) []string {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	m.events(rec, httptest.NewRequest("GET", "/api/hurl/events?"+query, nil))

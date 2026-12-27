@@ -31,44 +31,35 @@ const controlTimeout = time.Minute
 type Plugin struct {
 	socket  string
 	project string
-	client  *Client
+	client  *client
 }
 
 // New creates a plugin that uses the Docker socket at socket for the compose
 // project project.
 func New(socket, project string) *Plugin {
-	return &Plugin{
-		socket:  socket,
-		project: project,
-	}
+	return &Plugin{socket: socket, project: project}
 }
 
-// Name returns the plugin name
-func (p *Plugin) Name() string {
-	return "docker"
-}
+// Name returns the plugin name, the one of its routes.
+func (p *Plugin) Name() string { return "docker" }
 
-// DisplayName returns the display name
-func (p *Plugin) DisplayName() string {
-	return "Docker"
-}
+// DisplayName returns the name shown to people.
+func (p *Plugin) DisplayName() string { return "Docker" }
 
-// Description returns the plugin description
+// Description returns the plugin description.
 func (p *Plugin) Description() string {
 	return "Commands, logs, stop and start for the containers of the compose project"
 }
 
-// Icon returns the plugin icon
-func (p *Plugin) Icon() string {
-	return "🐳"
-}
+// Icon returns the plugin icon.
+func (p *Plugin) Icon() string { return "🐳" }
 
 // Initialize checks that the Docker socket is mounted and creates the client.
-func (p *Plugin) Initialize(_ core.PluginConfig) error {
+func (p *Plugin) Initialize(core.PluginConfig) error {
 	if _, err := os.Stat(p.socket); err != nil {
 		return fmt.Errorf("docker socket %s: %w", p.socket, err)
 	}
-	p.client = NewClient(p.socket, p.project)
+	p.client = newClient(p.socket, p.project)
 	slog.Info("Docker plugin initialized", "project", p.project)
 	return nil
 }
@@ -81,28 +72,17 @@ func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	handle("POST /api/docker/start", http.HandlerFunc(p.startHandler))
 }
 
-// HasUI returns true if the plugin has a UI
-func (p *Plugin) HasUI() bool {
-	return false
-}
+// HasUI reports whether the plugin has a UI.
+func (p *Plugin) HasUI() bool { return false }
 
-// UIPath returns the UI path
-func (p *Plugin) UIPath() string {
-	return ""
-}
+// UIPath returns the UI path.
+func (p *Plugin) UIPath() string { return "" }
 
-// HealthCheck checks the plugin's state
-func (p *Plugin) HealthCheck() error {
-	if p.client == nil {
-		return errors.New("docker client not initialized")
-	}
-	return nil
-}
+// HealthCheck is always fine: the plugin registers with a mounted socket only.
+func (p *Plugin) HealthCheck() error { return nil }
 
 // Close is a no-op: the plugin holds nothing open.
-func (p *Plugin) Close() error {
-	return nil
-}
+func (p *Plugin) Close() error { return nil }
 
 type execRequest struct {
 	Service string   `json:"service"`
@@ -115,11 +95,11 @@ type execRequest struct {
 func (p *Plugin) execHandler(w http.ResponseWriter, r *http.Request) {
 	var req execRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondError(w, r, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		core.RespondError(w, r, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Service) == "" || len(req.Cmd) == 0 {
-		respondError(w, r, http.StatusBadRequest, "service and cmd must be provided")
+		core.RespondError(w, r, http.StatusBadRequest, "service and cmd must be provided")
 		return
 	}
 
@@ -139,23 +119,23 @@ func (p *Plugin) logsHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	service := strings.TrimSpace(query.Get("service"))
 	if service == "" {
-		respondError(w, r, http.StatusBadRequest, "service must be provided")
+		core.RespondError(w, r, http.StatusBadRequest, "service must be provided")
 		return
 	}
 	since, err := parseSince(query.Get("since"), time.Now())
 	if err != nil {
-		respondError(w, r, http.StatusBadRequest, err.Error())
+		core.RespondError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	tail, err := parseTail(query.Get("tail"))
 	if err != nil {
-		respondError(w, r, http.StatusBadRequest, err.Error())
+		core.RespondError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), controlTimeout)
 	defer cancel()
-	log, err := p.client.Logs(ctx, service, LogsOptions{Since: since, Tail: tail})
+	log, err := p.client.Logs(ctx, service, logsOptions{Since: since, Tail: tail})
 	if err != nil {
 		respondClientError(w, r, "Docker logs failed", service, err)
 		return
@@ -188,11 +168,11 @@ func (p *Plugin) control(w http.ResponseWriter, r *http.Request, name string,
 	action func(context.Context, string) (int, error)) {
 	var req controlRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondError(w, r, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		core.RespondError(w, r, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Service) == "" {
-		respondError(w, r, http.StatusBadRequest, "service must be provided")
+		core.RespondError(w, r, http.StatusBadRequest, "service must be provided")
 		return
 	}
 
@@ -207,6 +187,9 @@ func (p *Plugin) control(w http.ResponseWriter, r *http.Request, name string,
 	_ = rest.Respond(r.Context(), w, rest.JSON(controlResponse{Status: "ok", Containers: n}))
 }
 
+// maxUnixTime is past the year 5000: a bigger number, NaN or Inf is a mistake.
+const maxUnixTime = 1e11
+
 // parseSince reads the since parameter of the logs the way `docker logs --since`
 // does: an RFC 3339 time, a Unix time in seconds, or a duration back from now.
 // Empty means the whole log.
@@ -217,8 +200,7 @@ func parseSince(s string, now time.Time) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t, nil
 	}
-	// 1e11 s is past the year 5000: a bigger number, NaN or Inf is a mistake.
-	if sec, err := strconv.ParseFloat(s, 64); err == nil && sec >= 0 && sec < 1e11 {
+	if sec, err := strconv.ParseFloat(s, 64); err == nil && sec >= 0 && sec < maxUnixTime {
 		whole, frac := math.Modf(sec)
 		return time.Unix(int64(whole), int64(math.Round(frac*1e9))), nil
 	}
@@ -245,18 +227,14 @@ func parseTail(s string) (int, error) {
 // no such service, 409 when the service is not running, 500 otherwise.
 func respondClientError(w http.ResponseWriter, r *http.Request, msg, service string, err error) {
 	switch {
-	case errors.Is(err, ErrNoService):
-		respondError(w, r, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrNotRunning):
-		respondError(w, r, http.StatusConflict, err.Error())
+	case errors.Is(err, errNoService):
+		core.RespondError(w, r, http.StatusNotFound, err.Error())
+	case errors.Is(err, errNotRunning):
+		core.RespondError(w, r, http.StatusConflict, err.Error())
 	default:
 		slog.Error(msg, "service", service, "error", err)
-		respondError(w, r, http.StatusInternalServerError, err.Error())
+		core.RespondError(w, r, http.StatusInternalServerError, err.Error())
 	}
-}
-
-func respondError(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	_ = rest.Respond(r.Context(), w, rest.JSONStatus(map[string]string{"error": msg}, status))
 }
 
 // text is a plain-text response body.

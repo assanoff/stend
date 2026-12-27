@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	hurlcore "github.com/assanoff/stend/internal/hurl"
@@ -17,11 +16,11 @@ import (
 // configList serves the service config management fragment (GET
 // /api/hurl/config?service=): service-level .env files + tests/<suite>/vars.env.
 // It is swapped into #hurl-main (like fileView), so configs are edited in place.
-func (m *Module) configList(w http.ResponseWriter, r *http.Request) {
+func (m *module) configList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(r)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	q := r.URL.Query()
@@ -32,7 +31,7 @@ func (m *Module) configList(w http.ResponseWriter, r *http.Request) {
 		// button at bundle level). Shown even if missing (it gets created).
 		name := q.Get("file")
 		if _, err := m.resolveConfigPath(svc.Dir, name); err != nil {
-			fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+			alertError(w, err.Error())
 			return
 		}
 		files = []templates.ConfigFile{readConfigFile(svc.Dir, name, name)}
@@ -53,7 +52,7 @@ func (m *Module) configList(w http.ResponseWriter, r *http.Request) {
 
 // configFileSave writes a config (POST /api/hurl/config/file, JSON {service, name,
 // content}), keeping the permissions of an existing file. Returns an alert fragment.
-func (m *Module) configFileSave(w http.ResponseWriter, r *http.Request) {
+func (m *module) configFileSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Name    string `json:"name"`
@@ -61,42 +60,37 @@ func (m *Module) configFileSave(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		fmt.Fprint(w, `<div class="alert alert-error">malformed JSON</div>`)
+		alertError(w, "malformed JSON")
 		return
 	}
 	dir, err := m.serviceDir(req.Service)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	path, err := m.resolveConfigPath(dir, req.Name)
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	if err := writeConfigFile(path, req.Content); err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
-	fmt.Fprintf(w, `<div class="alert alert-success alert-transient">✓ saved: %s</div>`, html.EscapeString(req.Name))
+	_, _ = fmt.Fprintf(w, `<div class="alert alert-success alert-transient">✓ saved: %s</div>`, html.EscapeString(req.Name))
 }
 
 // configFiles collects the service's editable configs: service-level .env files
 // (sorted by name) + every suite's vars.env (even missing ones, which saving
 // creates).
-func (m *Module) configFiles(svc *hurlcore.Service) []templates.ConfigFile {
+func (m *module) configFiles(svc *hurlcore.Service) []templates.ConfigFile {
 	var out []templates.ConfigFile
 
-	entries, _ := os.ReadDir(svc.Dir)
-	var names []string
+	entries, _ := os.ReadDir(svc.Dir) // sorted by name
 	for _, e := range entries {
 		if !e.IsDir() && isEnvFileName(e.Name()) {
-			names = append(names, e.Name())
+			out = append(out, readConfigFile(svc.Dir, e.Name(), e.Name()))
 		}
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		out = append(out, readConfigFile(svc.Dir, n, n))
 	}
 
 	if svc.Collection != nil {
@@ -132,7 +126,7 @@ func isEnvFileName(n string) bool {
 // resolveConfigPath validates relpath and returns the absolute path within the
 // service. Only an env file directly in the service dir or tests/<suite>/vars.env
 // is allowed. Blocks path traversal and editing arbitrary files.
-func (m *Module) resolveConfigPath(serviceDir, name string) (string, error) {
+func (m *module) resolveConfigPath(serviceDir, name string) (string, error) {
 	clean := filepath.Clean(name)
 	if clean == "." || clean == "" || filepath.IsAbs(clean) || strings.Contains(clean, "..") {
 		return "", fmt.Errorf("invalid path: %s", name)
@@ -168,9 +162,9 @@ func writeConfigFile(path, content string) error {
 		return os.WriteFile(path, []byte(content), mode)
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.WriteString(content); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

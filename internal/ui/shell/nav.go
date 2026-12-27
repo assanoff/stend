@@ -20,8 +20,7 @@ type NavItem struct {
 }
 
 // DefaultNav is the single list of navigation items for the UI modules of the
-// sidecar (stend serve). One source of truth: both the shared shell (querier
-// etc.) and the mockserver navbar render it.
+// sidecar (stend serve).
 func DefaultNav() []NavItem {
 	return []NavItem{
 		{Label: "MockServer", Href: "/api/mockserver/history", Slug: "mockserver"},
@@ -39,7 +38,6 @@ func DefaultNav() []NavItem {
 // BoostAttrs returns the hx-boost attributes for a navigation item: enabled by
 // default, except for NoBoost items (see NavItem.NoBoost). The attribute sits
 // on the <a> itself, so htmx 4 needs no :inherited modifier for it.
-// Exported because mockserver renders DefaultNav() with its own navbar.
 func BoostAttrs(it NavItem) templ.Attributes {
 	if it.NoBoost {
 		return nil

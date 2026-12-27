@@ -21,7 +21,7 @@ import (
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // listPage lists bundles by service (GET /api/scenario).
-func (m *Module) listPage(w http.ResponseWriter, r *http.Request) {
+func (m *module) listPage(w http.ResponseWriter, r *http.Request) {
 	ws, _ := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	var v templates.ListView
 	if ws != nil {
@@ -43,7 +43,7 @@ func (m *Module) listPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // editPage is the bundle editor (GET /api/scenario/edit?service=[&path=|&new=1]).
-func (m *Module) editPage(w http.ResponseWriter, r *http.Request) {
+func (m *module) editPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(r.URL.Query().Get("service"))
 	if err != nil {
@@ -68,7 +68,7 @@ func (m *Module) editPage(w http.ResponseWriter, r *http.Request) {
 
 // importPage is "To scenario" from hurl: a .hurl test → a bundle with one ref step
 // (GET /api/scenario/import?service=&path=<abs .hurl>).
-func (m *Module) importPage(w http.ResponseWriter, r *http.Request) {
+func (m *module) importPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(r.URL.Query().Get("service"))
 	if err != nil {
@@ -86,7 +86,7 @@ func (m *Module) importPage(w http.ResponseWriter, r *http.Request) {
 
 // mutate applies an operation (add_ref/add_hurl/remove/up/down/reorder) to the steps
 // parsed from the form and re-renders the form (POST /api/scenario/mutate?op=&i=).
-func (m *Module) mutate(w http.ResponseWriter, r *http.Request) {
+func (m *module) mutate(w http.ResponseWriter, r *http.Request) {
 	fd := parseForm(r.FormValue)
 	svc, _ := m.resolveService(fd.Service)
 	q := r.URL.Query()
@@ -141,7 +141,7 @@ func reorderSteps(steps []templates.StepView, order string) []templates.StepView
 }
 
 // preview compiles the form into .hurl (POST /api/scenario/preview).
-func (m *Module) preview(w http.ResponseWriter, r *http.Request) {
+func (m *module) preview(w http.ResponseWriter, r *http.Request) {
 	fd := parseForm(r.FormValue)
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(fd.Service)
@@ -162,7 +162,7 @@ func (m *Module) preview(w http.ResponseWriter, r *http.Request) {
 }
 
 // save serializes the form to YAML and writes it to <service>/scenarios (POST /api/scenario/save).
-func (m *Module) save(w http.ResponseWriter, r *http.Request) {
+func (m *module) save(w http.ResponseWriter, r *http.Request) {
 	fd := parseForm(r.FormValue)
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(fd.Service)
@@ -189,7 +189,7 @@ func (m *Module) save(w http.ResponseWriter, r *http.Request) {
 }
 
 // run saves the bundle and serves the SSE run fragment (POST /api/scenario/run).
-func (m *Module) run(w http.ResponseWriter, r *http.Request) {
+func (m *module) run(w http.ResponseWriter, r *http.Request) {
 	fd := parseForm(r.FormValue)
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(fd.Service)
@@ -213,7 +213,7 @@ func (m *Module) run(w http.ResponseWriter, r *http.Request) {
 }
 
 // events compiles the saved bundle into ONE .hurl and streams the run line by line (SSE).
-func (m *Module) events(w http.ResponseWriter, r *http.Request) {
+func (m *module) events(w http.ResponseWriter, r *http.Request) {
 	rc := sse.Start(w)
 
 	svc, err := m.resolveService(r.URL.Query().Get("service"))
@@ -241,7 +241,7 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	hurlPath := filepath.Join(dir, "scenario.hurl")
 	_ = os.WriteFile(hurlPath, []byte(out.Hurl), 0o644)
 	var varFiles []string
@@ -254,17 +254,17 @@ func (m *Module) events(w http.ResponseWriter, r *http.Request) {
 	emit := func(line string) { sse.Line(w, rc, line) }
 	ok, rerr := hurlcore.Run(r.Context(), hurlPath,
 		hurlcore.Options{Mode: hurlcore.ModeTest, VarFiles: varFiles, ExtraVars: m.extraVars}, emit)
-	cls, msg := "alert-success", statusIcon(true)+" bundle passed"
+	cls, msg := "alert-success", shell.StatusIcon(true)+" bundle passed"
 	if rerr != nil {
-		cls, msg = "alert-error", statusIcon(false)+" run error: "+html.EscapeString(rerr.Error())
+		cls, msg = "alert-error", shell.StatusIcon(false)+" run error: "+html.EscapeString(rerr.Error())
 	} else if !ok {
-		cls, msg = "alert-error", statusIcon(false)+" bundle failed"
+		cls, msg = "alert-error", shell.StatusIcon(false)+" bundle failed"
 	}
 	sse.Part(w, rc, "done", fmt.Sprintf(`<div class="alert %s">%s</div>`, cls, msg))
 }
 
 // formView builds an EditView from the parsed form + the service's ref options.
-func (m *Module) formView(svc *hurlcore.Service, fd formData) templates.EditView {
+func (m *module) formView(svc *hurlcore.Service, fd formData) templates.EditView {
 	var opts []string
 	if svc != nil {
 		opts = m.refOptions(svc)
@@ -276,7 +276,7 @@ func (m *Module) formView(svc *hurlcore.Service, fd formData) templates.EditView
 }
 
 // refOptions returns relative paths of all the service's .hurl tests (for the ref step select).
-func (m *Module) refOptions(svc *hurlcore.Service) []string {
+func (m *module) refOptions(svc *hurlcore.Service) []string {
 	var out []string
 	if svc.Collection != nil {
 		for _, s := range svc.Collection.Suites {
@@ -289,7 +289,7 @@ func (m *Module) refOptions(svc *hurlcore.Service) []string {
 }
 
 // relRef makes a path relative to the service directory (otherwise returns it as is).
-func (m *Module) relRef(serviceDir, p string) string {
+func (m *module) relRef(serviceDir, p string) string {
 	if rel, err := filepath.Rel(serviceDir, filepath.Clean(p)); err == nil && !strings.HasPrefix(rel, "..") {
 		return rel
 	}
@@ -297,7 +297,7 @@ func (m *Module) relRef(serviceDir, p string) string {
 }
 
 // resolver reads a ref step's .hurl relative to the service directory.
-func (m *Module) resolver(serviceDir string) sc.RefResolver {
+func (m *module) resolver(serviceDir string) sc.RefResolver {
 	return func(ref string) (string, error) {
 		b, err := os.ReadFile(filepath.Join(serviceDir, ref))
 		return string(b), err
@@ -305,7 +305,7 @@ func (m *Module) resolver(serviceDir string) sc.RefResolver {
 }
 
 // validateScenarioPath checks the path is inside <service>/scenarios with the .scenario.yaml suffix.
-func (m *Module) validateScenarioPath(serviceDir, path string) (string, error) {
+func (m *module) validateScenarioPath(serviceDir, path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("no path given")
 	}
@@ -318,7 +318,7 @@ func (m *Module) validateScenarioPath(serviceDir, path string) (string, error) {
 }
 
 // resolveSavePath returns the given path or <service>/scenarios/<name>.scenario.yaml.
-func (m *Module) resolveSavePath(serviceDir, path, name string) (string, error) {
+func (m *module) resolveSavePath(serviceDir, path, name string) (string, error) {
 	if path != "" {
 		return m.validateScenarioPath(serviceDir, path)
 	}
@@ -326,17 +326,6 @@ func (m *Module) resolveSavePath(serviceDir, path, name string) (string, error) 
 		return "", fmt.Errorf("give a valid bundle name (letters/digits/._-)")
 	}
 	return filepath.Join(serviceDir, "scenarios", name+".scenario.yaml"), nil
-}
-
-// statusIcon returns the run status icon (as in the hurl module): a filled
-// circle-check or circle-x in the status color.
-func statusIcon(ok bool) string {
-	if ok {
-		return `<span role="img" aria-label="passed">` +
-			shell.IconHTML("circle-check", true, "text-success") + `</span>`
-	}
-	return `<span role="img" aria-label="failed">` +
-		shell.IconHTML("circle-x", true, "text-danger") + `</span>`
 }
 
 // atomicWrite writes a file atomically (temp+rename), creating the directory.
@@ -349,9 +338,9 @@ func atomicWrite(path string, data []byte) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

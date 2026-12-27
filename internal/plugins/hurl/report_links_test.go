@@ -11,7 +11,7 @@ import (
 // once the report is built, and always next to the hurl HTML report link.
 func TestReportLinkCoverage(t *testing.T) {
 	root := t.TempDir()
-	m := &Module{workspaceRoot: root}
+	m := &module{workspaceRoot: root}
 
 	if got := m.reportLink(); strings.Contains(got, "Coverage") {
 		t.Error("no coverage report, yet the link is shown")

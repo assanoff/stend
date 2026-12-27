@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,9 +27,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// alertError writes msg as the error alert of a fragment.
+func alertError(w io.Writer, msg string) {
+	_, _ = fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(msg))
+}
+
 // save validates the path (inside <serviceDir>/tests, .hurl), runs hurlfmt
 // --check and writes the file atomically (POST /api/hurl/save, JSON {service, path, content}).
-func (m *Module) save(w http.ResponseWriter, r *http.Request) {
+func (m *module) save(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Path    string `json:"path"`
@@ -68,7 +74,7 @@ func (m *Module) save(w http.ResponseWriter, r *http.Request) {
 // index, content}): it rereads the file, finds the step's line range via
 // ParseSteps, splices the new text in and writes atomically. Returns the
 // updated entry-view fragment (htmx swap of #hurl-main).
-func (m *Module) stepSave(w http.ResponseWriter, r *http.Request) {
+func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Path    string `json:"path"`
@@ -129,7 +135,7 @@ func (m *Module) stepSave(w http.ResponseWriter, r *http.Request) {
 }
 
 // check runs hurlfmt --check on the content (POST /api/hurl/check, JSON {content}).
-func (m *Module) check(w http.ResponseWriter, r *http.Request) {
+func (m *module) check(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Content string `json:"content"`
 	}
@@ -146,7 +152,7 @@ func (m *Module) check(w http.ResponseWriter, r *http.Request) {
 }
 
 // format canonicalizes the content via hurlfmt (POST /api/hurl/format, JSON {content}).
-func (m *Module) format(w http.ResponseWriter, r *http.Request) {
+func (m *module) format(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Content string `json:"content"`
 	}
@@ -167,7 +173,7 @@ func (m *Module) format(w http.ResponseWriter, r *http.Request) {
 }
 
 // editPage renders the file editor page (GET /api/hurl/edit?service=&path=).
-func (m *Module) editPage(w http.ResponseWriter, r *http.Request) {
+func (m *module) editPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.resolveService(r)
 	if err != nil {
@@ -226,58 +232,58 @@ func promptAnswer(r *http.Request) string {
 // (POST /api/hurl/suite?service=<name>, the name comes from the HX-Prompt header).
 // Returns an HTML fragment for #hurl-main and HX-Trigger:hurl-refresh-nav (the
 // navigation re-renders itself from a fresh /api/hurl/nav fragment).
-func (m *Module) createSuite(w http.ResponseWriter, r *http.Request) {
+func (m *module) createSuite(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	name := promptAnswer(r)
 	if !suiteNameRE.MatchString(name) {
-		fmt.Fprint(w, `<div class="alert alert-error">invalid suite name (letters/digits/._-, e.g. 10.my-suite)</div>`)
+		alertError(w, "invalid suite name (letters/digits/._-, e.g. 10.my-suite)")
 		return
 	}
 	sd, err := m.serviceDir(r.URL.Query().Get("service"))
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	dir := filepath.Join(sd, "tests", name)
 	if _, err := os.Stat(dir); err == nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">suite already exists: %s</div>`, html.EscapeString(name))
+		alertError(w, "suite already exists: "+name)
 		return
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	w.Header().Set("HX-Trigger", "hurl-refresh-nav")
-	fmt.Fprintf(w, `<div class="empty-state"><div class="empty-state-text">suite <b>%s</b> created — pick it on the left and add a test file with the + button of its panel</div></div>`, html.EscapeString(name))
+	_, _ = fmt.Fprintf(w, `<div class="empty-state"><div class="empty-state-text">suite <b>%s</b> created — pick it on the left and add a test file with the + button of its panel</div></div>`, html.EscapeString(name))
 }
 
 // createFile creates the test file tests/<suite>/<name>.hurl from the template
 // (POST /api/hurl/file?service=&suite=, the name comes from the HX-Prompt header).
 // Opens the new file in the editor (#hurl-main) and sends HX-Trigger:hurl-refresh-nav.
-func (m *Module) createFile(w http.ResponseWriter, r *http.Request) {
+func (m *module) createFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	svc, err := m.serviceByName(r.URL.Query().Get("service"))
 	if err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	suite := r.URL.Query().Get("suite")
 	if !suiteNameRE.MatchString(suite) {
-		fmt.Fprint(w, `<div class="alert alert-error">invalid suite name</div>`)
+		alertError(w, "invalid suite name")
 		return
 	}
 	name := strings.TrimSuffix(promptAnswer(r), ".hurl")
 	if !fileNameRE.MatchString(name) {
-		fmt.Fprint(w, `<div class="alert alert-error">invalid file name (letters/digits/._-, e.g. 01.my-test)</div>`)
+		alertError(w, "invalid file name (letters/digits/._-, e.g. 01.my-test)")
 		return
 	}
 	path := filepath.Join(svc.Dir, "tests", suite, name+".hurl")
 	if _, err := os.Stat(path); err == nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">file already exists: %s.hurl</div>`, html.EscapeString(name))
+		alertError(w, "file already exists: "+name+".hurl")
 		return
 	}
 	if err := atomicWrite(path, newFileSkeleton); err != nil {
-		fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(err.Error()))
+		alertError(w, err.Error())
 		return
 	}
 	w.Header().Set("HX-Trigger", "hurl-refresh-nav")
@@ -286,7 +292,7 @@ func (m *Module) createFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // varsFile returns the path of a suite's vars.env in the service, validating the name.
-func (m *Module) varsFile(serviceDir, suite string) (string, error) {
+func (m *module) varsFile(serviceDir, suite string) (string, error) {
 	if !suiteNameRE.MatchString(suite) {
 		return "", fmt.Errorf("invalid suite name")
 	}
@@ -294,7 +300,7 @@ func (m *Module) varsFile(serviceDir, suite string) (string, error) {
 }
 
 // getVars reads a suite's vars.env (GET /api/hurl/vars?service=&suite=<name>).
-func (m *Module) getVars(w http.ResponseWriter, r *http.Request) {
+func (m *module) getVars(w http.ResponseWriter, r *http.Request) {
 	sd, err := m.serviceDir(r.URL.Query().Get("service"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -318,7 +324,7 @@ func (m *Module) getVars(w http.ResponseWriter, r *http.Request) {
 }
 
 // saveVars writes a suite's vars.env (POST /api/hurl/vars, JSON {service, suite, content}).
-func (m *Module) saveVars(w http.ResponseWriter, r *http.Request) {
+func (m *module) saveVars(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Suite   string `json:"suite"`
@@ -360,9 +366,9 @@ func atomicWrite(path, content string) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	defer func() { _ = os.Remove(tmpName) }()
 	if _, err := tmp.WriteString(content); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

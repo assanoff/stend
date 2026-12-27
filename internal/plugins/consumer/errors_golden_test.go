@@ -10,10 +10,10 @@ import (
 // The error answers of the consumer's API stay as they are: the test suites of
 // the projects assert on them (testdata/golden).
 func TestErrorAnswers(t *testing.T) {
-	m := &Module{consumers: map[string]*consumerInstance{
+	p := &Plugin{consumers: map[string]*consumerInstance{
 		"orders": {config: consumerConfig{Name: "orders"}},
 	}}
-	r := golden.Routes((&Plugin{module: m}).Install)
+	r := golden.Routes(p.Install)
 
 	golden.Answers(t, r, []golden.Case{
 		{Name: "messages-unknown-consumer", Method: http.MethodGet,

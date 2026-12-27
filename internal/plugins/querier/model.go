@@ -8,12 +8,24 @@ package querier
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
-// QuerierRequest is the unified JSON request model for all operations.
+// The number of rows of a select: without a limit, and at most.
+const (
+	defaultQueryLimit = 100
+	hardQueryLimit    = 2000
+)
+
+// QuerierRequest is the unified JSON request model for all operations. Its name
+// is a part of the API: the error of a field of a wrong type tells it.
 type QuerierRequest struct {
 	Operation string `json:"operation"`
 
@@ -57,7 +69,7 @@ type OrderField struct {
 	Nulls  string `json:"nulls"` // first | last | "" (database default)
 }
 
-// operations
+// The operations of a request.
 const (
 	opSelect   = "select"
 	opInsert   = "insert"
@@ -66,8 +78,53 @@ const (
 	opRaw      = "raw"
 )
 
-// resolveSQL returns the SQL text for operation:"raw", honouring encoding.
+var identifierRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+func isValidIdentifier(identifier string) bool {
+	return identifierRE.MatchString(identifier)
+}
+
+func quoteIdentifier(identifier string) string { return `"` + identifier + `"` }
+
+// quoteIdentifiers returns the quoted identifiers as a comma list.
+func quoteIdentifiers(identifiers []string) string {
+	quoted := make([]string, 0, len(identifiers))
+	for _, id := range identifiers {
+		quoted = append(quoted, quoteIdentifier(id))
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// sortedKeys returns the keys of m in order, so the generated SQL is the same
+// in every run.
+func sortedKeys(m map[string]any) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
+// normaliseArg adapts a JSON-decoded value to the pgx driver: an object or an
+// array is JSON text again, so callers can write JSONB columns such as
+// orders.metadata straight from the request body.
+func normaliseArg(v any) any {
+	switch v.(type) {
+	case []any, map[string]any:
+		if b, err := json.Marshal(v); err == nil {
+			return string(b)
+		}
+	}
+	return v
+}
+
+// resolveSQL returns the SQL text for operation:"raw", honouring encoding. A
+// blank text is an error.
 func (q *QuerierRequest) resolveSQL() (string, error) {
+	text, err := q.decodeSQL()
+	if err == nil && strings.TrimSpace(text) == "" {
+		return "", errors.New("sql must not be empty")
+	}
+	return text, err
+}
+
+func (q *QuerierRequest) decodeSQL() (string, error) {
 	switch strings.ToLower(strings.TrimSpace(q.Encoding)) {
 	case "", "plain":
 		return q.SQL, nil
@@ -108,7 +165,7 @@ func validateTruncateTables(tables []string) ([]string, error) {
 		trimmed = append(trimmed, t)
 	}
 	if len(trimmed) == 0 {
-		return nil, fmt.Errorf("no valid tables supplied")
+		return nil, errors.New("no valid tables supplied")
 	}
 	return trimmed, nil
 }
@@ -123,18 +180,11 @@ func validateTruncateTables(tables []string) ([]string, error) {
 // alternative to re-running migrations). Identifiers must already be
 // validated (validateTruncateTables).
 func buildTruncateSQL(tables []string, restartIdentity bool) string {
-	quoted := make([]string, 0, len(tables))
-	for _, t := range tables {
-		quoted = append(quoted, quoteIdentifier(t))
-	}
-	var b strings.Builder
-	b.WriteString("TRUNCATE TABLE ")
-	b.WriteString(strings.Join(quoted, ", "))
+	restart := ""
 	if restartIdentity {
-		b.WriteString(" RESTART IDENTITY")
+		restart = " RESTART IDENTITY"
 	}
-	b.WriteString(" CASCADE")
-	return b.String()
+	return "TRUNCATE TABLE " + quoteIdentifiers(tables) + restart + " CASCADE"
 }
 
 // buildSelect builds SELECT … from the model. It returns the SQL and positional args.
@@ -145,21 +195,16 @@ func buildSelect(q *QuerierRequest) (string, []any, error) {
 
 	cols := "*"
 	if len(q.Columns) > 0 {
-		quoted := make([]string, 0, len(q.Columns))
 		for _, c := range q.Columns {
 			if !isValidIdentifier(c) {
 				return "", nil, fmt.Errorf("invalid column name: %q", c)
 			}
-			quoted = append(quoted, quoteIdentifier(c))
 		}
-		cols = strings.Join(quoted, ", ")
+		cols = quoteIdentifiers(q.Columns)
 	}
 
 	var b strings.Builder
-	b.WriteString("SELECT ")
-	b.WriteString(cols)
-	b.WriteString(" FROM ")
-	b.WriteString(quoteIdentifier(q.Table))
+	fmt.Fprintf(&b, "SELECT %s FROM %s", cols, quoteIdentifier(q.Table))
 
 	where, args, err := buildWhere(q.Where, q.Match, 0)
 	if err != nil {
@@ -221,9 +266,11 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 
 	args := make([]any, 0, len(preds))
 	frags := make([]string, 0, len(preds))
-	ph := argOffset // number of the last placeholder issued
-
-	next := func() int { ph++; return ph }
+	// bind adds the parameter v and returns its placeholder.
+	bind := func(v any) string {
+		args = append(args, normaliseArg(v))
+		return "$" + strconv.Itoa(argOffset+len(args))
+	}
 
 	for _, p := range preds {
 		if !isValidIdentifier(p.Column) {
@@ -231,31 +278,16 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 		}
 		col := quoteIdentifier(p.Column)
 		op := strings.ToLower(strings.TrimSpace(p.Op))
-		if op == "" {
-			op = "eq"
+		if sign := comparison(op); sign != "" {
+			frags = append(frags, col+" "+sign+" "+bind(p.Value))
+			continue
 		}
 
 		switch op {
-		case "eq":
-			args = append(args, normaliseArg(p.Value))
-			frags = append(frags, fmt.Sprintf("%s = $%d", col, next()))
-		case "neq":
-			args = append(args, normaliseArg(p.Value))
-			frags = append(frags, fmt.Sprintf("%s <> $%d", col, next()))
-		case "lt", "lte", "gt", "gte":
-			sym := map[string]string{"lt": "<", "lte": "<=", "gt": ">", "gte": ">="}[op]
-			args = append(args, normaliseArg(p.Value))
-			frags = append(frags, fmt.Sprintf("%s %s $%d", col, sym, next()))
 		case "isnull":
-			frags = append(frags, fmt.Sprintf("%s IS NULL", col))
+			frags = append(frags, col+" IS NULL")
 		case "isnotnull":
-			frags = append(frags, fmt.Sprintf("%s IS NOT NULL", col))
-		case "like":
-			args = append(args, normaliseArg(p.Value))
-			frags = append(frags, fmt.Sprintf("%s LIKE $%d", col, next()))
-		case "ilike":
-			args = append(args, normaliseArg(p.Value))
-			frags = append(frags, fmt.Sprintf("%s ILIKE $%d", col, next()))
+			frags = append(frags, col+" IS NOT NULL")
 		case "in", "notin":
 			// Classic IN (…) with one parameter per element works reliably through
 			// database/sql (unlike `= ANY($1)`, which needs a PG array as driver.Value).
@@ -268,8 +300,7 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 			}
 			placeholders := make([]string, 0, len(vals))
 			for _, v := range vals {
-				args = append(args, normaliseArg(v))
-				placeholders = append(placeholders, fmt.Sprintf("$%d", next()))
+				placeholders = append(placeholders, bind(v))
 			}
 			kw := "IN"
 			if op == "notin" {
@@ -281,16 +312,37 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 			if !ok || len(vals) != 2 {
 				return "", nil, fmt.Errorf("where op %q on column %q requires a [lo, hi] pair", op, p.Column)
 			}
-			args = append(args, normaliseArg(vals[0]), normaliseArg(vals[1]))
-			lo := next()
-			hi := next()
-			frags = append(frags, fmt.Sprintf("%s BETWEEN $%d AND $%d", col, lo, hi))
+			frags = append(frags, col+" BETWEEN "+bind(vals[0])+" AND "+bind(vals[1]))
 		default:
 			return "", nil, fmt.Errorf("unsupported where op: %q on column %q", p.Op, p.Column)
 		}
 	}
 
 	return strings.Join(frags, joiner), args, nil
+}
+
+// comparison returns the SQL operator of a where op with one value, "" for the
+// other ops. Without an op a predicate is eq.
+func comparison(op string) string {
+	switch op {
+	case "", "eq":
+		return "="
+	case "neq":
+		return "<>"
+	case "lt":
+		return "<"
+	case "lte":
+		return "<="
+	case "gt":
+		return ">"
+	case "gte":
+		return ">="
+	case "like":
+		return "LIKE"
+	case "ilike":
+		return "ILIKE"
+	}
+	return ""
 }
 
 // buildOrderBy builds the ORDER BY fragment (without the leading ORDER BY).
@@ -349,19 +401,10 @@ func buildInsert(q *QuerierRequest) (string, []any, error) {
 	}
 
 	var b strings.Builder
-	b.WriteString("INSERT INTO ")
-	b.WriteString(quoteIdentifier(q.Table))
-	b.WriteString(" (")
-	for i, col := range columns {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(quoteIdentifier(col))
-	}
-	b.WriteString(") VALUES ")
+	fmt.Fprintf(&b, "INSERT INTO %s (%s) VALUES ",
+		quoteIdentifier(q.Table), quoteIdentifiers(columns))
 
 	args := make([]any, 0, len(q.Rows)*len(columns))
-	ph := 0
 	for rowIdx, row := range q.Rows {
 		if rowIdx > 0 {
 			b.WriteString(", ")
@@ -375,9 +418,8 @@ func buildInsert(q *QuerierRequest) (string, []any, error) {
 			if colIdx > 0 {
 				b.WriteString(", ")
 			}
-			ph++
-			fmt.Fprintf(&b, "$%d", ph)
 			args = append(args, normaliseArg(val))
+			fmt.Fprintf(&b, "$%d", len(args))
 		}
 		b.WriteString(")")
 	}
@@ -411,22 +453,17 @@ func buildUpdate(q *QuerierRequest) (string, []any, error) {
 	}
 
 	var b strings.Builder
-	b.WriteString("UPDATE ")
-	b.WriteString(quoteIdentifier(q.Table))
-	b.WriteString(" SET ")
-
+	fmt.Fprintf(&b, "UPDATE %s SET ", quoteIdentifier(q.Table))
 	args := make([]any, 0, len(setCols)+len(q.Where))
-	ph := 0
 	for i, col := range setCols {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		ph++
-		fmt.Fprintf(&b, "%s = $%d", quoteIdentifier(col), ph)
 		args = append(args, normaliseArg(q.Set[col]))
+		fmt.Fprintf(&b, "%s = $%d", quoteIdentifier(col), len(args))
 	}
 
-	where, whereArgs, err := buildWhere(q.Where, q.Match, ph)
+	where, whereArgs, err := buildWhere(q.Where, q.Match, len(args))
 	if err != nil {
 		return "", nil, err
 	}
