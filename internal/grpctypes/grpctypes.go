@@ -5,7 +5,6 @@ package grpctypes
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -15,11 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	_ "google.golang.org/genproto/googleapis/rpc/errdetails" // the standard details of a status
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	_ "google.golang.org/grpc/health/grpc_health_v1" // the standard health service
-	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -28,6 +24,14 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+
+	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1"
+
+	// FromDir and Types promise the types linked into stend: the standard
+	// details of a status and the standard health service. Importing them is
+	// what links them, in the tests of this package too.
+	_ "google.golang.org/genproto/googleapis/rpc/errdetails"
+	_ "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 // maxReflection bounds an answer of the reflection service, which may hold a
@@ -38,27 +42,28 @@ const maxReflection = 64 << 20
 var ErrNotFound = errors.New("not found")
 
 // Finder returns the files that describe the symbol name, a service or a
-// message, with all their imports; ErrNotFound when there are none.
+// message, with all their imports. A Finder that looks for the name returns
+// ErrNotFound when no file describes it; the one of FromSet does not look, so
+// the files it returns may lack the name.
 type Finder func(name string) (*protoregistry.Files, error)
 
 // FromSet finds symbols in the descriptor set in the file path, as buf build
-// and protoc --include_imports write it. The file is read every time, so a set
-// built again needs no restart.
+// and protoc --include_imports write it: it returns the whole set for any name.
+// The file is read every time, so a set built again needs no restart.
 func FromSet(path string) Finder {
 	return func(string) (*protoregistry.Files, error) {
-		set := &descriptorpb.FileDescriptorSet{}
 		data, err := os.ReadFile(path)
-		if err == nil {
-			err = proto.Unmarshal(data, set)
-		}
 		if err != nil {
+			return nil, fmt.Errorf("read descriptor set %s: %w", path, err)
+		}
+		set := &descriptorpb.FileDescriptorSet{}
+		if err := proto.Unmarshal(data, set); err != nil {
 			return nil, fmt.Errorf("read descriptor set %s: %w", path, err)
 		}
 		files, err := protodesc.NewFiles(set)
 		if err != nil {
-			return nil, fmt.Errorf("link descriptor set %s: %w (it must hold "+
-				"every import, as protoc --include_imports writes it)", path,
-				err)
+			return nil, fmt.Errorf("link descriptor set %s (it must hold every import, as protoc --include_imports writes it): %w",
+				path, err)
 		}
 		return files, nil
 	}
@@ -91,8 +96,8 @@ func FromDir(dir string) Finder {
 
 // describes reports whether files describe the symbol name.
 func describes(files *protoregistry.Files, name string) bool {
-	d, _ := files.FindDescriptorByName(protoreflect.FullName(name))
-	return d != nil
+	_, err := files.FindDescriptorByName(protoreflect.FullName(name))
+	return err == nil
 }
 
 // FromReflection finds symbols by the reflection service of the server at the
@@ -121,8 +126,7 @@ func FromReflection(ctx context.Context, conn *grpc.ClientConn) Finder {
 
 // reflectFiles asks the reflection service of version for the files that
 // describe the symbol name and for their imports.
-func reflectFiles(ctx context.Context, conn *grpc.ClientConn, version,
-	name string) (*descriptorpb.FileDescriptorSet, error) {
+func reflectFiles(ctx context.Context, conn *grpc.ClientConn, version, name string) (*descriptorpb.FileDescriptorSet, error) {
 	ctx, cancel := context.WithCancel(ctx) // ends the stream
 	defer cancel()
 	stream, err := conn.NewStream(ctx,
@@ -135,7 +139,7 @@ func reflectFiles(ctx context.Context, conn *grpc.ClientConn, version,
 	set := &descriptorpb.FileDescriptorSet{}
 	have := map[string]bool{} // the files of set, and those the server lacks
 	ask := func(req *reflectionpb.ServerReflectionRequest) error {
-		// a failed send is told by the receive
+		// A send that fails ends the stream, and the receive tells why.
 		_ = stream.SendMsg(req)
 		resp := &reflectionpb.ServerReflectionResponse{}
 		if err := stream.RecvMsg(resp); err != nil {
@@ -156,7 +160,8 @@ func reflectFiles(ctx context.Context, conn *grpc.ClientConn, version,
 	}
 
 	bySymbol := &reflectionpb.ServerReflectionRequest_FileContainingSymbol{
-		FileContainingSymbol: name}
+		FileContainingSymbol: name,
+	}
 	err = ask(&reflectionpb.ServerReflectionRequest{MessageRequest: bySymbol})
 	if err != nil {
 		return nil, err
@@ -172,7 +177,8 @@ func reflectFiles(ctx context.Context, conn *grpc.ClientConn, version,
 				continue
 			}
 			byName := &reflectionpb.ServerReflectionRequest_FileByFilename{
-				FileByFilename: dep}
+				FileByFilename: dep,
+			}
 			err := ask(&reflectionpb.ServerReflectionRequest{
 				MessageRequest: byName})
 			if err != nil {
@@ -186,18 +192,19 @@ func reflectFiles(ctx context.Context, conn *grpc.ClientConn, version,
 
 // FindMethod returns the method name of service and the files that describe
 // it. An error that is ErrNotFound names what is not there.
-func FindMethod(find Finder, service, name string) (
-	protoreflect.MethodDescriptor, *protoregistry.Files, error) {
+func FindMethod(find Finder, service, name string) (protoreflect.MethodDescriptor, *protoregistry.Files, error) {
 	files, err := find(service)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil, fmt.Errorf("service %s: %w", service, err)
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("descriptors of %s: %w", service, err)
 	}
-	// a nil files has no descriptors
-	d, _ := files.FindDescriptorByName(protoreflect.FullName(service))
+	// The one error of the lookup is that the files lack the name.
+	d, err := files.FindDescriptorByName(protoreflect.FullName(service))
 	sd, ok := d.(protoreflect.ServiceDescriptor)
-	if !ok {
-		return nil, nil, fmt.Errorf("service %s: %w", service,
-			cmp.Or(err, ErrNotFound))
+	if err != nil || !ok {
+		return nil, nil, fmt.Errorf("service %s: %w", service, ErrNotFound)
 	}
 	if md := sd.Methods().ByName(protoreflect.Name(name)); md != nil {
 		return md, files, nil
@@ -215,12 +222,12 @@ func FindMethod(find Finder, service, name string) (
 // then by one more question to the source of the descriptors.
 type Types struct {
 	*dynamicpb.Types // of the files of the service
-	Find             Finder
+
+	Find Finder
 }
 
 // FindMessageByURL returns the type of an Any with the type URL url.
-func (t Types) FindMessageByURL(url string) (protoreflect.MessageType,
-	error) {
+func (t Types) FindMessageByURL(url string) (protoreflect.MessageType, error) {
 	if mt, err := t.Types.FindMessageByURL(url); err == nil {
 		return mt, nil
 	}

@@ -106,13 +106,14 @@ func (m *module) configFiles(svc *hurlcore.Service) []templates.ConfigFile {
 func readConfigFile(serviceDir, rel, label string) templates.ConfigFile {
 	cf := templates.ConfigFile{Name: label, RelPath: rel, Mode: "new"}
 	abs := filepath.Join(serviceDir, rel)
-	if fi, err := os.Stat(abs); err == nil {
-		cf.Mode = fi.Mode().String()
-		if b, err := os.ReadFile(abs); err == nil {
-			cf.Content = string(b)
-		}
-	} else {
+	fi, err := os.Stat(abs)
+	if err != nil {
 		cf.Missing = true
+		return cf
+	}
+	cf.Mode = fi.Mode().String()
+	if b, err := os.ReadFile(abs); err == nil {
+		cf.Content = string(b)
 	}
 	return cf
 }
@@ -158,7 +159,7 @@ func writeConfigFile(path, content string) error {
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".cfg-*.tmp")
 	if err != nil {
-		// read-only directory: try writing in place.
+		// A read-only directory: try writing in place.
 		return os.WriteFile(path, []byte(content), mode)
 	}
 	tmpName := tmp.Name()
@@ -174,7 +175,7 @@ func writeConfigFile(path, content string) error {
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		// a single-file bind mount (e.g. .env.project in a container): rename over
+		// A single-file bind mount (e.g. .env.project in a container): rename over
 		// a mount point fails, so write in place with truncation. os.WriteFile
 		// keeps an existing file's permissions (perm applies only on create).
 		return os.WriteFile(path, []byte(content), mode)

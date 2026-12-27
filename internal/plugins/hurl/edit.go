@@ -27,7 +27,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// alertError writes msg as the error alert of a fragment.
+// jsonError answers with status and {"ok": false, "error": msg}.
+func jsonError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
+}
+
+// alertError writes msg as the error alert of a fragment. Here and in the other
+// fragments the error of the write is dropped: it says that the client has gone,
+// and nobody is left to tell.
 func alertError(w io.Writer, msg string) {
 	_, _ = fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(msg))
 }
@@ -41,22 +48,22 @@ func (m *module) save(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "malformed JSON"})
+		jsonError(w, http.StatusBadRequest, "malformed JSON")
 		return
 	}
 	dir, err := m.serviceDir(req.Service)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	clean, err := m.validatePath(dir, req.Path)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	ok, diag, err := hurlcore.CheckContent(r.Context(), req.Content)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if !ok {
@@ -64,7 +71,7 @@ func (m *module) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := atomicWrite(clean, req.Content); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": clean})
@@ -82,43 +89,45 @@ func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "malformed JSON"})
+		jsonError(w, http.StatusBadRequest, "malformed JSON")
 		return
 	}
 	svc, err := m.serviceByName(req.Service)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	clean, err := m.validateFile(svc.Dir, req.Path)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// validate the step's hurl before writing (a pure syntax check via hurlfmt,
+	// Validate the step's hurl before writing (a pure syntax check via hurlfmt,
 	// tolerant to formatting). Invalid input is not written: otherwise, e.g.,
 	// unbalanced braces break the split into steps. diag holds the error's line:column.
-	if _, diag, err := hurlcore.FormatContent(r.Context(), req.Content); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+	_, diag, err := hurlcore.FormatContent(r.Context(), req.Content)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
-	} else if diag != "" {
+	}
+	if diag != "" {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "invalid hurl", "diag": diag})
 		return
 	}
 	orig, err := os.ReadFile(clean)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	pf := hurlcore.ParseSteps(string(orig))
 	if req.Index < 0 || req.Index >= len(pf.Steps) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "step not found"})
+		jsonError(w, http.StatusBadRequest, "step not found")
 		return
 	}
 	st := pf.Steps[req.Index]
 	lines := strings.Split(string(orig), "\n")
 	if st.StartLine < 1 || st.EndLine > len(lines) {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "step range is stale, reload the page"})
+		jsonError(w, http.StatusConflict, "step range is stale, reload the page")
 		return
 	}
 	out := make([]string, 0, len(lines))
@@ -126,10 +135,10 @@ func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 	out = append(out, strings.Split(req.Content, "\n")...)
 	out = append(out, lines[st.EndLine:]...)
 	if err := atomicWrite(clean, strings.Join(out, "\n")); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// re-render the entry view with fresh steps (ranges/indexes recomputed).
+	// Re-render the entry view with fresh steps (ranges/indexes recomputed).
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	_ = templates.EntryView(m.entryData(svc, clean)).Render(r.Context(), w)
 }
@@ -140,12 +149,12 @@ func (m *module) check(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "malformed JSON"})
+		jsonError(w, http.StatusBadRequest, "malformed JSON")
 		return
 	}
 	ok, diag, err := hurlcore.CheckContent(r.Context(), req.Content)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "diag": diag})
@@ -157,12 +166,12 @@ func (m *module) format(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "malformed JSON"})
+		jsonError(w, http.StatusBadRequest, "malformed JSON")
 		return
 	}
 	formatted, diag, err := hurlcore.FormatContent(r.Context(), req.Content)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if diag != "" {
@@ -191,7 +200,7 @@ func (m *module) editPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := templates.EditView{Service: svc.Name, Path: clean, Name: filepath.Base(clean), Content: string(content)}
-	// an htmx request from the entry view gets a fragment for #hurl-main (the
+	// An htmx request from the entry view gets a fragment for #hurl-main (the
 	// tree stays); a direct link gets the whole page.
 	if r.Header.Get("HX-Request") != "" {
 		_ = templates.EditPane(view).Render(r.Context(), w)
@@ -299,16 +308,16 @@ func (m *module) varsFile(serviceDir, suite string) (string, error) {
 	return filepath.Join(serviceDir, "tests", suite, "vars.env"), nil
 }
 
-// getVars reads a suite's vars.env (GET /api/hurl/vars?service=&suite=<name>).
-func (m *module) getVars(w http.ResponseWriter, r *http.Request) {
+// varsView reads a suite's vars.env (GET /api/hurl/vars?service=&suite=<name>).
+func (m *module) varsView(w http.ResponseWriter, r *http.Request) {
 	sd, err := m.serviceDir(r.URL.Query().Get("service"))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	path, err := m.varsFile(sd, r.URL.Query().Get("suite"))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	content, err := os.ReadFile(path)
@@ -317,39 +326,35 @@ func (m *module) getVars(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "content": ""})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "content": string(content)})
 }
 
-// saveVars writes a suite's vars.env (POST /api/hurl/vars, JSON {service, suite, content}).
-func (m *module) saveVars(w http.ResponseWriter, r *http.Request) {
+// varsSave writes a suite's vars.env (POST /api/hurl/vars, JSON {service, suite, content}).
+func (m *module) varsSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Suite   string `json:"suite"`
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "malformed JSON"})
+		jsonError(w, http.StatusBadRequest, "malformed JSON")
 		return
 	}
 	sd, err := m.serviceDir(req.Service)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	path, err := m.varsFile(sd, req.Suite)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := atomicWrite(path, req.Content); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})

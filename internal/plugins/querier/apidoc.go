@@ -2,8 +2,9 @@ package querier
 
 import "github.com/assanoff/stend/internal/ui/apidocs"
 
-// APIDoc returns the doc metadata of the querier routes for the /api/docs page
-// (implements apidocs.Documented). The core collects Groups from the module registry.
+var _ apidocs.Documented = (*Plugin)(nil)
+
+// APIDoc returns the doc metadata of the querier routes for the /api/docs page.
 func (p *Plugin) APIDoc() apidocs.Group {
 	return apidocs.Group{
 		Module: "querier",

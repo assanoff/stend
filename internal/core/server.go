@@ -38,7 +38,7 @@ type Server struct {
 // the default slog, and the transport middleware (recover/access log) uses it.
 func NewServer(config *Config, log *slog.Logger) *Server {
 	return &Server{
-		registry: newRegistry(),
+		registry: newRegistry(log),
 		config:   config,
 		log:      log,
 	}

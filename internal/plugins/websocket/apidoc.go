@@ -2,6 +2,8 @@ package websocket
 
 import "github.com/assanoff/stend/internal/ui/apidocs"
 
+var _ apidocs.Documented = (*Plugin)(nil)
+
 // APIDoc returns the websocket module docs metadata for the /api/docs page.
 func (p *Plugin) APIDoc() apidocs.Group {
 	return apidocs.Group{

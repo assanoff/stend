@@ -57,7 +57,7 @@ func (p *Plugin) Icon() string { return "🐳" }
 // Initialize checks that the Docker socket is mounted and creates the client.
 func (p *Plugin) Initialize(core.PluginConfig) error {
 	if _, err := os.Stat(p.socket); err != nil {
-		return fmt.Errorf("docker socket %s: %w", p.socket, err)
+		return fmt.Errorf("find docker socket: %w", err)
 	}
 	p.client = newClient(p.socket, p.project)
 	slog.Info("Docker plugin initialized", "project", p.project)
@@ -162,10 +162,13 @@ type controlResponse struct {
 	Containers int    `json:"containers"`
 }
 
+// controlFunc is the Stop or the Start of the client: it returns the number of
+// the containers of service.
+type controlFunc func(ctx context.Context, service string) (int, error)
+
 // control applies action, the client's Stop or Start, to the service from the
 // request body and responds with the number of its containers.
-func (p *Plugin) control(w http.ResponseWriter, r *http.Request, name string,
-	action func(context.Context, string) (int, error)) {
+func (p *Plugin) control(w http.ResponseWriter, r *http.Request, name string, action controlFunc) {
 	var req controlRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		core.RespondError(w, r, http.StatusBadRequest, "invalid JSON body: "+err.Error())

@@ -1,3 +1,5 @@
+// Package querier is the module of the sidecar that runs SQL on the Postgres of
+// the stand, for the tests and for its own UI page.
 package querier
 
 import (

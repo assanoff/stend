@@ -11,12 +11,13 @@ import (
 
 // registry holds the initialized plugins by name.
 type registry struct {
+	log     *slog.Logger
 	plugins map[string]Plugin
 	mu      sync.RWMutex
 }
 
-func newRegistry() *registry {
-	return &registry{plugins: map[string]Plugin{}}
+func newRegistry(log *slog.Logger) *registry {
+	return &registry{log: log, plugins: map[string]Plugin{}}
 }
 
 // register adds a plugin; its name must be new.
@@ -30,7 +31,6 @@ func (r *registry) register(plugin Plugin) error {
 	}
 
 	r.plugins[name] = plugin
-	slog.Info("Plugin registered", "plugin", plugin.DisplayName())
 	return nil
 }
 
@@ -58,7 +58,7 @@ func (r *registry) closeAll() error {
 			errs = append(errs, fmt.Errorf("plugin %s: %w", plugin.Name(), err))
 			continue
 		}
-		slog.Info("Plugin closed", "plugin", plugin.DisplayName())
+		r.log.Info("Plugin closed", "plugin", plugin.DisplayName())
 	}
 	return errors.Join(errs...)
 }

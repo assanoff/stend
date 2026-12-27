@@ -72,7 +72,8 @@ func (fd formData) toScenario() *sc.Scenario {
 	return s
 }
 
-// parseVars: key=value lines → map (empty → nil).
+// parseVars returns the variables of the key=value lines of s, nil when there
+// are none. Blank lines, # comments and lines without = are skipped.
 func parseVars(s string) map[string]string {
 	out := map[string]string{}
 	for line := range strings.SplitSeq(s, "\n") {

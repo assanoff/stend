@@ -57,8 +57,7 @@ func (p *Plugin) callHandler(w http.ResponseWriter, r *http.Request) {
 
 // call makes the call r asks for. When there is no answer, it returns the
 // reason and the HTTP status for it.
-func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int,
-	error) {
+func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int, error) {
 	ctx := r.Context()
 	timeout, md, err := readHeaders(r.Header)
 	if err != nil {
@@ -90,9 +89,8 @@ func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int,
 	case err != nil:
 		return nil, http.StatusBadGateway, err
 	case method.IsStreamingClient() || method.IsStreamingServer():
-		return nil, http.StatusBadRequest, fmt.Errorf("%s/%s is a streaming "+
-			"method: the bridge makes unary calls", method.Parent().FullName(),
-			method.Name())
+		return nil, http.StatusBadRequest, fmt.Errorf("%s/%s is a streaming method: the bridge makes unary calls",
+			method.Parent().FullName(), method.Name())
 	}
 	types := grpctypes.Types{Types: dynamicpb.NewTypes(files), Find: find}
 	in := dynamicpb.NewMessage(method.Input())
@@ -120,8 +118,7 @@ func (p *Plugin) call(w http.ResponseWriter, r *http.Request) (*answer, int,
 // finder returns the source of the descriptors: the descriptor set when there
 // is one, else the reflection of the server at the other end of conn, asked
 // until ctx ends.
-func (p *Plugin) finder(ctx context.Context,
-	conn *grpc.ClientConn) grpctypes.Finder {
+func (p *Plugin) finder(ctx context.Context, conn *grpc.ClientConn) grpctypes.Finder {
 	if p.descriptors != "" {
 		return grpctypes.FromSet(p.descriptors)
 	}
@@ -154,13 +151,11 @@ func readHeaders(h http.Header) (time.Duration, metadata.MD, error) {
 		case key == timeoutHeader:
 			d, err := time.ParseDuration(h.Get(key))
 			if err != nil || d <= 0 || d > maxTimeout {
-				return 0, nil, fmt.Errorf("%s: want a duration up to 1m, "+
-					"such as 500ms", header)
+				return 0, nil, fmt.Errorf("%s: want a duration up to 1m, such as 500ms", header)
 			}
 			timeout = d
 		case strings.HasPrefix(key, headerPrefix):
-			return 0, nil, fmt.Errorf("unknown header %s: want "+
-				"x-grpc-timeout or x-grpc-meta-<name>", header)
+			return 0, nil, fmt.Errorf("unknown header %s: want x-grpc-timeout or x-grpc-meta-<name>", header)
 		}
 	}
 	return timeout, md, nil

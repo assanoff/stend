@@ -2,6 +2,8 @@ package publisher
 
 import "github.com/assanoff/stend/internal/ui/apidocs"
 
+var _ apidocs.Documented = (*Plugin)(nil)
+
 // APIDoc returns the publisher docs metadata for the /api/docs page.
 func (p *Plugin) APIDoc() apidocs.Group {
 	return apidocs.Group{
@@ -36,7 +38,7 @@ func (p *Plugin) APIDoc() apidocs.Group {
 				Method:      "GET",
 				Path:        "/api/publisher/health",
 				Anchor:      "publisher-health",
-				Desc:        "Broker connection check.",
+				Desc:        "Answers ok when the publisher module is on; it does not check the broker.",
 				RespType:    "{status}",
 				ReqExample:  `curl http://localhost:8081/api/publisher/health`,
 				RespExample: `{ "status": "ok" }`,

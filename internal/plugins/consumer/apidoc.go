@@ -2,6 +2,8 @@ package consumer
 
 import "github.com/assanoff/stend/internal/ui/apidocs"
 
+var _ apidocs.Documented = (*Plugin)(nil)
+
 // APIDoc returns the consumer docs metadata for the /api/docs page.
 func (p *Plugin) APIDoc() apidocs.Group {
 	return apidocs.Group{

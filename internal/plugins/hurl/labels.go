@@ -37,7 +37,8 @@ func cannotReset(suites []hurlcore.Suite) string {
 	var needs []string
 	for _, s := range suites {
 		var what []string
-		if !hurlcore.QuerierResets(s.Before) || len(s.Files) > 1 && !hurlcore.QuerierResets(s.Between) {
+		between := len(s.Files) > 1 // a single file has nothing between
+		if !hurlcore.QuerierResets(s.Before) || (between && !hurlcore.QuerierResets(s.Between)) {
 			what = append(what, "remigrate")
 		}
 		if len(s.Seed) > 0 {

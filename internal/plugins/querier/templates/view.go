@@ -1,3 +1,5 @@
+// Package templates holds the templ components of the querier page and the
+// results they render.
 package templates
 
 import "strconv"

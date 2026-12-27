@@ -23,9 +23,9 @@ func TestLoad_SidecarEnvFiles(t *testing.T) {
 	t.Chdir(filepath.Join("..", "environ", "compose", "testdata", "sidecar",
 		"default"))
 
-	q := &QuerierConfig{Enabled: true, Host: "postgres", Port: "5432",
+	q := QuerierConfig{Enabled: true, Host: "postgres", Port: "5432",
 		User: "orders", Pass: `s3cr$t #1 'x' "y" \z`, Name: "orders"}
-	if got := loadQuerierConfig(); !reflect.DeepEqual(got, q) {
+	if got := loadQuerierConfig(); got != q {
 		t.Errorf("querier: %+v, want %+v", got, q)
 	}
 	r := &rabbitMQConfig{Host: "rabbitmq", Port: "5672", User: "guest",
@@ -33,11 +33,11 @@ func TestLoad_SidecarEnvFiles(t *testing.T) {
 	if got := loadRabbitMQConfig(); !reflect.DeepEqual(got, r) {
 		t.Errorf("rabbitmq: %+v, want %+v", got, r)
 	}
-	c := &WebSocketConfig{Enabled: true,
+	c := WebSocketConfig{Enabled: true,
 		WSURL:              "ws://centrifugo:8000/connection/websocket",
 		TokenSecret:        "token-secret",
 		SubscriptionSecret: `ends-in\`}
-	if got := loadCentrifugoConfig(); !reflect.DeepEqual(got, c) {
+	if got := loadCentrifugoConfig(); got != c {
 		t.Errorf("centrifugo: %+v, want %+v", got, c)
 	}
 	g := GRPCConfig{Enabled: true, Target: "app:9090",
@@ -91,6 +91,35 @@ func TestLoadGRPCConfig(t *testing.T) {
 	}
 }
 
+// A centrifugo.env that lacks a variable leaves the module off, and the log
+// names what is missing.
+func TestLoadCentrifugoConfig_Incomplete(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, k := range []string{"CENTRIFUGO_WS_URL", "CENTRIFUGO_TOKEN_SECRET",
+		"CENTRIFUGO_SUBSCRIPTION_SECRET"} {
+		unsetenv(t, k)
+	}
+	err := os.WriteFile("centrifugo.env", []byte("CENTRIFUGO_WS_URL=ws://c\n"),
+		0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	orig := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+
+	if got := loadCentrifugoConfig(); got != (WebSocketConfig{}) {
+		t.Errorf("config = %+v, want none", got)
+	}
+	for _, want := range []string{"file=centrifugo.env",
+		"CENTRIFUGO_TOKEN_SECRET", "CENTRIFUGO_SUBSCRIPTION_SECRET"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log %q, want %q in it", log.String(), want)
+		}
+	}
+}
+
 // The querier, the publisher and the consumer need all their variables, from
 // the env file or from the environment, and the log names the host they use.
 func TestLoadModuleConfig(t *testing.T) {
@@ -104,9 +133,6 @@ func TestLoadModuleConfig(t *testing.T) {
 			keys: []string{"DB_PORT", "DB_USER", "DB_PASS", "DB_NAME"},
 			load: func() (string, bool) {
 				c := loadQuerierConfig()
-				if c == nil {
-					return "", false
-				}
 				return c.Host, c.Enabled
 			},
 		},

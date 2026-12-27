@@ -2,6 +2,8 @@ package grpcbridge
 
 import "github.com/assanoff/stend/internal/ui/apidocs"
 
+var _ apidocs.Documented = (*Plugin)(nil)
+
 // APIDoc returns the docs metadata of the bridge for the /api/docs page.
 func (p *Plugin) APIDoc() apidocs.Group {
 	return apidocs.Group{Module: "grpc", Title: "gRPC Bridge — calls with JSON", Routes: []apidocs.Route{{

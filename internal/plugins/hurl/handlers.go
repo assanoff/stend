@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,7 +40,7 @@ type module struct {
 
 func newModule(workspaceRoot, selfBase string) *module {
 	if workspaceRoot == "" {
-		wd, _ := os.Getwd()
+		wd, _ := os.Getwd() // empty when it fails
 		workspaceRoot = cmp.Or(wd, ".")
 	}
 	return &module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars(), selfBase: selfBase, live: newLive()}
@@ -105,27 +106,35 @@ func (m *module) serviceDir(name string) (string, error) {
 // to what is gone just opens the page with nothing selected. The page is also
 // what htmx fetches to restore the history (back, forward).
 func (m *module) treePage(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	var view templates.PageView
-	if suite := q.Get("suite"); suite != "" {
-		if svc, err := m.resolveService(r); err == nil {
-			if panel, err := m.suitePanel(svc, suite, q.Get("file")); err == nil {
-				view = m.buildPageView(panel.Key)
-				view.Suite = &panel
-				if f, ok := selectedFile(panel); ok {
-					entry := m.entryData(svc, f.Path)
-					view.Entry = &entry
-				} else if ov, err := suiteOverview(svc, panel.Name); err == nil {
-					view.Overview = &ov
-				}
-			}
-		}
-	}
-	if view.Suite == nil {
-		view = m.buildPageView("")
-	}
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
-	_ = templates.Page(view).Render(r.Context(), w)
+	_ = templates.Page(m.linkedView(r)).Render(r.Context(), w)
+}
+
+// linkedView is the page with the suite and the file the link of r selects, or
+// with nothing selected when it names no suite or one that is gone.
+func (m *module) linkedView(r *http.Request) templates.PageView {
+	q := r.URL.Query()
+	suite := q.Get("suite")
+	if suite == "" {
+		return m.buildPageView("")
+	}
+	svc, err := m.resolveService(r)
+	if err != nil {
+		return m.buildPageView("")
+	}
+	panel, err := m.suitePanel(svc, suite, q.Get("file"))
+	if err != nil {
+		return m.buildPageView("")
+	}
+	view := m.buildPageView(panel.Key)
+	view.Suite = &panel
+	if f, ok := selectedFile(panel); ok {
+		entry := m.entryData(svc, f.Path)
+		view.Entry = &entry
+	} else if ov, err := suiteOverview(svc, panel.Name); err == nil {
+		view.Overview = &ov
+	}
+	return view
 }
 
 // selectedFile is the file of panel marked selected.
@@ -183,15 +192,22 @@ func (m *module) navFragment(w http.ResponseWriter, r *http.Request) {
 	_ = templates.NavAside(m.buildPageView("")).Render(r.Context(), w)
 }
 
+// services returns the services the navigation shows. A workspace that cannot be
+// read is logged and has none: the page still opens.
+func (m *module) services() []hurlcore.Service {
+	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
+	if err != nil {
+		slog.Warn("Hurl workspace not read", "root", m.workspaceRoot, "error", err)
+		return nil
+	}
+	return ws.Services
+}
+
 // buildPageView builds the navigation model from the workspace: every service
 // with the flat list of its suites; the suite of key (suiteKey) is selected.
 func (m *module) buildPageView(selected string) templates.PageView {
-	ws, _ := hurlcore.DiscoverWorkspace(m.workspaceRoot)
 	view := templates.PageView{Root: m.workspaceRoot}
-	if ws == nil {
-		return view
-	}
-	for _, s := range ws.Services {
+	for _, s := range m.services() {
 		esc := url.QueryEscape(s.Name)
 		sv := templates.ServiceView{
 			Name:          s.Name,
@@ -304,7 +320,7 @@ func (m *module) suitePanel(svc *hurlcore.Service, name, file string) (templates
 		if fv.Case {
 			panel.Cases++
 		}
-		if src, err := os.ReadFile(f); err == nil {
+		if src, err := os.ReadFile(f); err == nil { // else listed without details
 			pf := hurlcore.ParseSteps(string(src))
 			fv.Desc, _, _ = strings.Cut(strings.TrimSpace(pf.Header), "\n")
 			fv.Steps = len(pf.Steps)
@@ -339,9 +355,7 @@ func (m *module) treeJSON(w http.ResponseWriter, r *http.Request) {
 // reset=none on the current data.
 func (m *module) runFragment(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	svc := q.Get("service")
-	esc := url.QueryEscape(svc)
-	suite := q.Get("suite")
+	svc, suite, file, index := q.Get("service"), q.Get("suite"), q.Get("file"), q.Get("index")
 	httpMode := q.Get("mode") == "http"
 	modeQS, prefix := "", "RUN"
 	if httpMode {
@@ -350,23 +364,24 @@ func (m *module) runFragment(w http.ResponseWriter, r *http.Request) {
 	if q.Get("reset") == "none" {
 		modeQS += "&reset=none"
 	}
-	var events, title string
+	events, title := "/api/hurl/events?service="+url.QueryEscape(svc), prefix
+	if suite != "" {
+		events += "&suite=" + url.QueryEscape(suite)
+	} else {
+		events += "&file=" + url.QueryEscape(file)
+	}
 	switch {
 	case suite == "all":
-		events = "/api/hurl/events?suite=all&service=" + esc + modeQS
-		title = prefix + " ALL — " + svc
+		title += " ALL — " + svc
 	case suite != "":
-		events = "/api/hurl/events?service=" + esc + "&suite=" + url.QueryEscape(suite) + modeQS
-		title = prefix + " — " + suite
-	case q.Get("index") != "":
-		file := q.Get("file")
-		events = "/api/hurl/events?service=" + esc + "&file=" + url.QueryEscape(file) + "&index=" + url.QueryEscape(q.Get("index")) + modeQS
-		title = prefix + " · step " + q.Get("index") + " — " + filepath.Base(file)
+		title += " — " + suite
+	case index != "":
+		events += "&index=" + url.QueryEscape(index)
+		title += " · step " + index + " — " + filepath.Base(file)
 	default:
-		file := q.Get("file")
-		events = "/api/hurl/events?service=" + esc + "&file=" + url.QueryEscape(file) + modeQS
-		title = prefix + " — " + filepath.Base(file)
+		title += " — " + filepath.Base(file)
 	}
+	events += modeQS
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
 	_ = templates.RunView(title, events).Render(r.Context(), w)
 }
@@ -389,7 +404,7 @@ func (m *module) runFragment(w http.ResponseWriter, r *http.Request) {
 func (m *module) events(w http.ResponseWriter, r *http.Request) {
 	rc := sse.Start(w)
 
-	// a single step (?index=): run just one request from the file.
+	// A single step (?index=): run just one request from the file.
 	if r.URL.Query().Get("index") != "" {
 		m.eventsStep(w, r, rc)
 		return
@@ -419,7 +434,7 @@ func (m *module) events(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if !run.plain {
-		// a fresh report directory: hurl accumulates runs, so remove the old files.
+		// A fresh report directory: hurl accumulates runs, so remove the old files.
 		cleanReportDir(m.reportDir())
 		ctx = context.WithoutCancel(ctx)
 	}
@@ -442,7 +457,7 @@ func (m *module) events(w http.ResponseWriter, r *http.Request) {
 		failed += f
 	}
 
-	// the passed/failed summary and the HTML report link go to the run header (next
+	// The passed/failed summary and the HTML report link go to the run header (next
 	// to the title) as separate events; the details (failed asserts, totals) go to
 	// done below the log. A run as plain HTTP has no report.
 	sse.Part(w, rc, "summary", renderSummary(passed, failed))
@@ -572,7 +587,7 @@ func (u *uiRun) file(ctx context.Context, file string, vars []string) bool {
 // counters (covmeta is written at process start; deleting it under a live app
 // loses the next flush too).
 func cleanReportDir(dir string) {
-	entries, _ := os.ReadDir(dir)
+	entries, _ := os.ReadDir(dir) // none before the first run
 	for _, e := range entries {
 		if e.Name() != coverageSubdir {
 			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
@@ -651,8 +666,8 @@ func (m *module) eventsStep(w http.ResponseWriter, r *http.Request, rc *http.Res
 		flags = "--no-assert --very-verbose"
 	}
 	flags += " --to-entry " + strconv.Itoa(toEntry)
-	// buffer the output (no line streaming) and parse it into sections at the end.
-	lines := []string{"$ hurl " + flags + " (step " + strconv.Itoa(idx) + ": " + step.Title + ")"}
+	// Buffer the output (no line streaming) and parse it into sections at the end.
+	lines := []string{fmt.Sprintf("$ hurl %s (step %d: %s)", flags, idx, step.Title)}
 	collect := func(line string) { lines = append(lines, line) }
 	ok, runErr := hurlcore.Run(r.Context(), clean, opts, collect)
 	if runErr != nil {
@@ -712,7 +727,7 @@ func renderDone(dir string) string {
 		return ""
 	}
 	var b strings.Builder
-	// the right panel shows only failed assert details (passes are visible on the left).
+	// The right panel shows only failed assert details (passes are visible on the left).
 	for _, f := range rep {
 		fa := f.FailedAsserts()
 		if len(fa) == 0 {

@@ -1,3 +1,5 @@
+// Package templates holds the templ components of the Hurl Runner pages, the
+// data they render and the DOM ids that the live progress swaps.
 package templates
 
 import (

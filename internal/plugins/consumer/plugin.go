@@ -1,3 +1,5 @@
+// Package consumer is the module of the sidecar that consumes RabbitMQ queues
+// and keeps their last messages for the tests to read.
 package consumer
 
 import (

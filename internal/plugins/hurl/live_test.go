@@ -131,7 +131,7 @@ func TestLiveRun(t *testing.T) {
 	assertHas(t, "slot a at the start", slot(t, msg, fileA), "is-queued")
 	assertHas(t, "slot b at the start", slot(t, msg, fileB), "is-queued")
 
-	l.running("svc", "r1", fileA)
+	l.running("r1", fileA)
 	assertHas(t, "slot a running", slot(t, next(t, ch), fileA), "is-running")
 
 	l.done("svc", "r1", fileA, passed)
@@ -140,7 +140,7 @@ func TestLiveRun(t *testing.T) {
 		`title="asserts 65/65 · requests 5 · 13ms"`)
 	assertHas(t, "status after a", status(t, msg, "svc"), "1/2")
 
-	l.running("svc", "r1", fileB)
+	l.running("r1", fileB)
 	next(t, ch)
 	l.done("svc", "r1", fileB, failed)
 	msg = next(t, ch)
@@ -198,7 +198,7 @@ func TestLiveAbort(t *testing.T) {
 	next(t, ch)
 	l.done("svc", "r1", fileA, passed)
 	next(t, ch)
-	l.running("svc", "r1", fileB)
+	l.running("r1", fileB)
 	next(t, ch)
 
 	l.end("svc", "r1", true)
@@ -243,7 +243,7 @@ func TestLiveSlowPage(t *testing.T) {
 	defer cancel()
 
 	for range liveBuffer + 1 {
-		l.running("svc", "r1", fileA)
+		l.running("r1", fileA)
 	}
 
 	n := 0
@@ -313,7 +313,7 @@ func TestLiveSuiteStatus(t *testing.T) {
 		t.Errorf("start of 01.s touches 02.t: %s", msg)
 	}
 
-	l.running("svc", "r1", fileA)
+	l.running("r1", fileA)
 	assertHas(t, "suite with a running file", suiteStatus(t, next(t, ch), s1), "is-running", "0/2", "spin")
 
 	l.done("svc", "r1", fileA, passed)
@@ -378,7 +378,7 @@ func TestLiveSuiteDetail(t *testing.T) {
 		t.Errorf("panel at the start = %s: spins while its files only wait", got)
 	}
 
-	l.running("svc", "r1", fileA)
+	l.running("r1", fileA)
 	assertHas(t, "panel with a running file", divPart(t, next(t, ch), id), "running", "spin")
 
 	l.done("svc", "r1", fileA, passed)
@@ -413,7 +413,7 @@ func TestLiveTotal(t *testing.T) {
 	assertHas(t, "at the start", divPart(t, next(t, ch), templates.TotalID),
 		"<b>2</b> left", "0 running", "2 queued")
 
-	l.running("svc", "r1", fileA)
+	l.running("r1", fileA)
 	assertHas(t, "a running", divPart(t, next(t, ch), templates.TotalID),
 		"<b>2</b> left", "1 running", "1 queued")
 

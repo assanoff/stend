@@ -1,3 +1,5 @@
+// Package templates holds the templ components of the scenario pages and the
+// data they render.
 package templates
 
 import (
@@ -6,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	sc "github.com/assanoff/stend/internal/scenario"
+	"github.com/assanoff/stend/internal/scenario"
 )
 
 // ListView is the list of bundles grouped by service (the /api/scenario page).
@@ -54,7 +56,7 @@ func f(i int, suffix string) string {
 }
 
 // ToEditView builds the editor view from the bundle model.
-func ToEditView(service, path string, s *sc.Scenario, refOptions []string) EditView {
+func ToEditView(service, path string, s *scenario.Scenario, refOptions []string) EditView {
 	v := EditView{
 		Service:     service,
 		Path:        path,

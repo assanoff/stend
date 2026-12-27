@@ -22,23 +22,29 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // listPage lists bundles by service (GET /api/scenario).
 func (m *module) listPage(w http.ResponseWriter, r *http.Request) {
-	ws, _ := hurlcore.DiscoverWorkspace(m.workspaceRoot)
-	var v templates.ListView
-	if ws != nil {
-		for _, svc := range ws.Services {
-			esc := url.QueryEscape(svc.Name)
-			ss := templates.ServiceScenarios{Service: svc.Name, NewURL: "/api/scenario/edit?service=" + esc + "&new=1"}
-			paths, _ := sc.Discover(svc.Dir)
-			for _, p := range paths {
-				name := strings.TrimSuffix(filepath.Base(p), ".scenario.yaml")
-				ss.Scenarios = append(ss.Scenarios, templates.ScenarioLink{
-					Name: name, EditURL: "/api/scenario/edit?service=" + esc + "&path=" + url.QueryEscape(p),
-				})
-			}
-			v.Services = append(v.Services, ss)
-		}
-	}
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
+	if err != nil {
+		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+		return
+	}
+	var v templates.ListView
+	for _, svc := range ws.Services {
+		esc := url.QueryEscape(svc.Name)
+		ss := templates.ServiceScenarios{Service: svc.Name, NewURL: "/api/scenario/edit?service=" + esc + "&new=1"}
+		paths, err := sc.Discover(svc.Dir)
+		if err != nil {
+			_ = templates.Status(false, "list the scenarios of "+svc.Name+": "+err.Error()).Render(r.Context(), w)
+			return
+		}
+		for _, p := range paths {
+			name := strings.TrimSuffix(filepath.Base(p), ".scenario.yaml")
+			ss.Scenarios = append(ss.Scenarios, templates.ScenarioLink{
+				Name: name, EditURL: "/api/scenario/edit?service=" + esc + "&path=" + url.QueryEscape(p),
+			})
+		}
+		v.Services = append(v.Services, ss)
+	}
 	_ = templates.ListPage(v).Render(r.Context(), w)
 }
 
@@ -88,9 +94,15 @@ func (m *module) importPage(w http.ResponseWriter, r *http.Request) {
 // parsed from the form and re-renders the form (POST /api/scenario/mutate?op=&i=).
 func (m *module) mutate(w http.ResponseWriter, r *http.Request) {
 	fd := parseForm(r.FormValue)
-	svc, _ := m.resolveService(fd.Service)
+	var refs []string // none to offer without a service: the form keeps its steps
+	if svc, err := m.resolveService(fd.Service); err == nil {
+		refs = m.refOptions(svc)
+	}
 	q := r.URL.Query()
-	i, _ := strconv.Atoi(q.Get("i"))
+	i, err := strconv.Atoi(q.Get("i"))
+	if err != nil {
+		i = -1 // no step
+	}
 	switch q.Get("op") {
 	case "add_ref":
 		fd.Steps = append(fd.Steps, templates.StepView{Kind: "ref"})
@@ -113,7 +125,7 @@ func (m *module) mutate(w http.ResponseWriter, r *http.Request) {
 	}
 	reindex(fd.Steps)
 	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
-	_ = templates.FormFragment(m.formView(svc, fd)).Render(r.Context(), w)
+	_ = templates.FormFragment(formView(fd, refs)).Render(r.Context(), w)
 }
 
 // reorderSteps reorders steps by a list of original indexes "2,0,1" (drag-drop);
@@ -203,7 +215,11 @@ func (m *module) run(w http.ResponseWriter, r *http.Request) {
 		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
 		return
 	}
-	data, _ := sc.Marshal(s)
+	data, err := sc.Marshal(s)
+	if err != nil {
+		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+		return
+	}
 	if err := atomicWrite(clean, data); err != nil {
 		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
 		return
@@ -215,39 +231,48 @@ func (m *module) run(w http.ResponseWriter, r *http.Request) {
 // events compiles the saved bundle into ONE .hurl and streams the run line by line (SSE).
 func (m *module) events(w http.ResponseWriter, r *http.Request) {
 	rc := sse.Start(w)
+	fail := func(err error) {
+		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+	}
 
 	svc, err := m.resolveService(r.URL.Query().Get("service"))
 	if err != nil {
-		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		fail(err)
 		return
 	}
 	clean, err := m.validateScenarioPath(svc.Dir, r.URL.Query().Get("path"))
 	if err != nil {
-		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		fail(err)
 		return
 	}
 	s, err := sc.Load(clean)
 	if err != nil {
-		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		fail(err)
 		return
 	}
 	out, err := sc.Compile(s, m.resolver(svc.Dir))
 	if err != nil {
-		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		fail(err)
 		return
 	}
 	dir, err := os.MkdirTemp("", "scenario-run-*")
 	if err != nil {
-		sse.Part(w, rc, "done", `<div class="alert alert-error">`+html.EscapeString(err.Error())+`</div>`)
+		fail(err)
 		return
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	hurlPath := filepath.Join(dir, "scenario.hurl")
-	_ = os.WriteFile(hurlPath, []byte(out.Hurl), 0o644)
+	if err := os.WriteFile(hurlPath, []byte(out.Hurl), 0o644); err != nil {
+		fail(err)
+		return
+	}
 	var varFiles []string
 	if out.Vars != "" {
 		varsPath := filepath.Join(dir, "vars.env")
-		_ = os.WriteFile(varsPath, []byte(out.Vars), 0o644)
+		if err := os.WriteFile(varsPath, []byte(out.Vars), 0o644); err != nil {
+			fail(err)
+			return
+		}
 		varFiles = []string{varsPath}
 	}
 
@@ -264,14 +289,10 @@ func (m *module) events(w http.ResponseWriter, r *http.Request) {
 }
 
 // formView builds an EditView from the parsed form + the service's ref options.
-func (m *module) formView(svc *hurlcore.Service, fd formData) templates.EditView {
-	var opts []string
-	if svc != nil {
-		opts = m.refOptions(svc)
-	}
+func formView(fd formData, refs []string) templates.EditView {
 	return templates.EditView{
 		Service: fd.Service, Path: fd.Path, Name: fd.Name,
-		Description: fd.Description, Vars: fd.Vars, Steps: fd.Steps, RefOptions: opts,
+		Description: fd.Description, Vars: fd.Vars, Steps: fd.Steps, RefOptions: refs,
 	}
 }
 
@@ -290,10 +311,11 @@ func (m *module) refOptions(svc *hurlcore.Service) []string {
 
 // relRef makes a path relative to the service directory (otherwise returns it as is).
 func (m *module) relRef(serviceDir, p string) string {
-	if rel, err := filepath.Rel(serviceDir, filepath.Clean(p)); err == nil && !strings.HasPrefix(rel, "..") {
-		return rel
+	rel, err := filepath.Rel(serviceDir, filepath.Clean(p))
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return p
 	}
-	return p
+	return rel
 }
 
 // resolver reads a ref step's .hurl relative to the service directory.

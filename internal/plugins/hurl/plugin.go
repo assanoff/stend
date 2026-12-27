@@ -59,8 +59,8 @@ func (p *Plugin) Install(handle func(pattern string, h http.Handler)) {
 	handle("POST /api/hurl/format", http.HandlerFunc(p.module.format))
 	handle("GET /api/hurl/suite", http.HandlerFunc(p.module.suiteView))
 	handle("POST /api/hurl/suite", http.HandlerFunc(p.module.createSuite))
-	handle("GET /api/hurl/vars", http.HandlerFunc(p.module.getVars))
-	handle("POST /api/hurl/vars", http.HandlerFunc(p.module.saveVars))
+	handle("GET /api/hurl/vars", http.HandlerFunc(p.module.varsView))
+	handle("POST /api/hurl/vars", http.HandlerFunc(p.module.varsSave))
 	// env management: service configs (.env* + tests/<suite>/vars.env) from the UI.
 	handle("GET /api/hurl/config", http.HandlerFunc(p.module.configList))
 	handle("POST /api/hurl/config/file", http.HandlerFunc(p.module.configFileSave))
@@ -92,6 +92,8 @@ func (p *Plugin) HealthCheck() error { return nil }
 
 // Close is a no-op: the plugin holds nothing open (see CloseStreams).
 func (p *Plugin) Close() error { return nil }
+
+var _ core.StreamCloser = (*Plugin)(nil)
 
 // CloseStreams ends the live streams of the pages (core.StreamCloser), so a
 // stopping server does not wait on them.

@@ -81,7 +81,8 @@ func newClient(socket, project string) *client {
 }
 
 // Exec runs cmd in a running container of the service service and waits for it
-// to finish. A non-zero exit code is not an error: it is in the result.
+// to finish. A non-zero exit code is not an error: it is in the result. When ctx
+// ends, Exec returns its error, but the command goes on in the container.
 func (c *client) Exec(ctx context.Context, service string, cmd []string) (execResult, error) {
 	id, err := c.running(ctx, service)
 	if err != nil {
@@ -249,7 +250,7 @@ func (c *client) exitCode(ctx context.Context, execID string) (int, error) {
 		}
 		select {
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return 0, fmt.Errorf("wait for exec to finish: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -301,7 +302,7 @@ func (c *client) send(ctx context.Context, method, path string, in any) (*http.R
 const maxErrorText = 4096
 
 // statusError turns a Docker API error response into an error: the status and
-// its text.
+// its text, or what could be read of it.
 func statusError(resp *http.Response) error {
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorText))
 	return fmt.Errorf("docker api %s: %s", resp.Status, bytes.TrimSpace(msg))

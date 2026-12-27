@@ -114,7 +114,7 @@ func (p *Plugin) writeHandler(w http.ResponseWriter, r *http.Request) {
 		args = req.Args
 		sqlText, err = req.resolveSQL()
 	case opSelect:
-		err = errors.New("operation \"select\" is read-only — use QUERY /api/querier, not POST")
+		err = errors.New(`operation "select" is read-only — use QUERY /api/querier, not POST`)
 	default:
 		err = fmt.Errorf("unknown operation: %q", req.Operation)
 	}
@@ -169,13 +169,13 @@ func (p *Plugin) query(ctx context.Context, sqlText string, args []any) ([]strin
 
 	rows, err := p.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("query execution failed: %w", err)
+		return nil, nil, fmt.Errorf("run the query: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	columns, err := rows.Columns()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to read columns: %w", err)
+		return nil, nil, fmt.Errorf("read the columns: %w", err)
 	}
 	var result [][]any
 	for rows.Next() {
@@ -185,12 +185,12 @@ func (p *Plugin) query(ctx context.Context, sqlText string, args []any) ([]strin
 			pointers[i] = &values[i]
 		}
 		if err := rows.Scan(pointers...); err != nil {
-			return nil, nil, fmt.Errorf("failed to scan row: %w", err)
+			return nil, nil, fmt.Errorf("scan a row: %w", err)
 		}
 		result = append(result, values)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("rows iteration failed: %w", err)
+		return nil, nil, fmt.Errorf("read the rows: %w", err)
 	}
 	return columns, result, nil
 }
@@ -202,9 +202,12 @@ func (p *Plugin) exec(ctx context.Context, sqlText string, args []any) (int64, e
 
 	res, err := p.db.ExecContext(ctx, sqlText, args...)
 	if err != nil {
-		return 0, fmt.Errorf("exec failed: %w", err)
+		return 0, fmt.Errorf("run the statement: %w", err)
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count the affected rows: %w", err)
+	}
 	return n, nil
 }
 
@@ -221,7 +224,7 @@ func (p *Plugin) truncate(ctx context.Context, tables []string, restartIdentity 
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("failed to truncate: %w", err)
+		return fmt.Errorf("truncate the tables: %w", err)
 	}
 	return nil
 }

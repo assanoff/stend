@@ -32,7 +32,7 @@ func renderMarkdown(src string) (string, error) {
 // docPath returns the service's tests/<suite>/doc.md path, validating the suite name.
 func (m *module) docPath(serviceDir, suite string) (string, error) {
 	if !suiteNameRE.MatchString(suite) {
-		return "", fmt.Errorf("invalid suite name")
+		return "", fmt.Errorf("invalid suite name: %q", suite)
 	}
 	return filepath.Join(serviceDir, "tests", suite, "doc.md"), nil
 }
@@ -57,13 +57,13 @@ func (m *module) docView(w http.ResponseWriter, r *http.Request) {
 	if b, err := os.ReadFile(path); err == nil {
 		content, exists = string(b), true
 	}
-	esc, sEsc := url.QueryEscape(svc.Name), url.QueryEscape(suite)
+	serviceQuery, suiteQuery := url.QueryEscape(svc.Name), url.QueryEscape(suite)
 	edit := r.URL.Query().Get("edit") == "1"
 
-	m.docHead(w, suite, esc, sEsc, exists, edit)
+	m.docHead(w, suite, serviceQuery, suiteQuery, exists, edit)
 	switch {
 	case edit || !exists:
-		m.docEditor(w, esc, sEsc, content, exists)
+		m.docEditor(w, serviceQuery, suiteQuery, content, exists)
 	default:
 		htmlOut, err := renderMarkdown(content)
 		if err != nil {
@@ -75,19 +75,19 @@ func (m *module) docView(w http.ResponseWriter, r *http.Request) {
 }
 
 // docHead writes the description panel header: the title plus an "Edit" button
-// (when viewing an existing doc.md).
-func (m *module) docHead(w http.ResponseWriter, suite, esc, sEsc string, exists, edit bool) {
+// (when viewing an existing doc.md). serviceQuery and suiteQuery are the names
+// escaped for a URL query, here and in docEditor.
+func (m *module) docHead(w http.ResponseWriter, suite, serviceQuery, suiteQuery string, exists, edit bool) {
 	_, _ = fmt.Fprintf(w, `<div class="entry-head"><h2 class="entry-title">Description · %s</h2>`, html.EscapeString(suite))
 	if exists && !edit {
-		_, _ = fmt.Fprintf(w, `<div class="entry-actions"><button class="btn btn-sm btn-outline" `+
-			`hx-get="/api/hurl/doc?service=%s&suite=%s&edit=1" hx-target="#hurl-main" hx-swap="innerHTML">`+
-			`%sEdit</button></div>`, esc, sEsc, shell.IconHTML("pencil", false, ""))
+		_, _ = fmt.Fprintf(w, `<div class="entry-actions"><button class="btn btn-sm btn-outline" hx-get="/api/hurl/doc?service=%s&suite=%s&edit=1" hx-target="#hurl-main" hx-swap="innerHTML">%sEdit</button></div>`,
+			serviceQuery, suiteQuery, shell.IconHTML("pencil", false, ""))
 	}
 	_, _ = fmt.Fprint(w, `</div>`)
 }
 
 // docEditor writes the doc.md edit form (creating the file if it doesn't exist yet).
-func (m *module) docEditor(w http.ResponseWriter, esc, sEsc, content string, exists bool) {
+func (m *module) docEditor(w http.ResponseWriter, serviceQuery, suiteQuery, content string, exists bool) {
 	if !exists {
 		_, _ = fmt.Fprint(w, `<div class="empty-state"><div class="empty-state-text">This suite has no doc.md yet — describe the scenario and save</div></div>`)
 	}
@@ -98,9 +98,9 @@ func (m *module) docEditor(w http.ResponseWriter, esc, sEsc, content string, exi
 		`<textarea class="code-editor" name="content" spellcheck="false" placeholder="# Suite description&#10;&#10;markdown…">%s</textarea>`+
 		`<div class="mt-1 btn-group">`+
 		`<button type="submit" class="btn btn-sm btn-primary">%sSave</button>`,
-		esc, sEsc, html.EscapeString(content), shell.IconHTML("save", false, ""))
+		serviceQuery, suiteQuery, html.EscapeString(content), shell.IconHTML("save", false, ""))
 	if exists {
-		_, _ = fmt.Fprintf(w, `<button type="button" class="btn btn-sm btn-outline" hx-get="/api/hurl/doc?service=%s&suite=%s" hx-target="#hurl-main" hx-swap="innerHTML">Cancel</button>`, esc, sEsc)
+		_, _ = fmt.Fprintf(w, `<button type="button" class="btn btn-sm btn-outline" hx-get="/api/hurl/doc?service=%s&suite=%s" hx-target="#hurl-main" hx-swap="innerHTML">Cancel</button>`, serviceQuery, suiteQuery)
 	}
 	_, _ = fmt.Fprint(w, `</div></form>`)
 }
@@ -132,12 +132,12 @@ func (m *module) docSave(w http.ResponseWriter, r *http.Request) {
 		alertError(w, err.Error())
 		return
 	}
-	esc, sEsc := url.QueryEscape(svc.Name), url.QueryEscape(req.Suite)
+	serviceQuery, suiteQuery := url.QueryEscape(svc.Name), url.QueryEscape(req.Suite)
 	htmlOut, err := renderMarkdown(req.Content)
 	if err != nil {
 		alertError(w, "markdown: "+err.Error())
 		return
 	}
-	m.docHead(w, req.Suite, esc, sEsc, true, false)
+	m.docHead(w, req.Suite, serviceQuery, suiteQuery, true, false)
 	_, _ = fmt.Fprintf(w, `<div class="alert alert-success alert-transient">✓ saved: doc.md</div><div class="md-body">%s</div>`, htmlOut)
 }

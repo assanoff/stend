@@ -1,3 +1,5 @@
+// Package websocket is the module of the sidecar that connects to Centrifugo as
+// the users of a test and keeps the messages they get.
 package websocket
 
 import (

@@ -114,7 +114,7 @@ func decodePublishRequest(body io.Reader) (publishRequest, error) {
 		return publishRequest{}, err
 	}
 
-	payload, ok := firstField(raw, "payload", "PAYLOAD")
+	_, payload, ok := firstField(raw, "payload", "PAYLOAD")
 	if !ok {
 		return publishRequest{}, errors.New("payload field is required")
 	}
@@ -125,24 +125,23 @@ func decodePublishRequest(body io.Reader) (publishRequest, error) {
 // extractStringField returns the string of the first of keys in raw, trimmed;
 // "" when it has none of them.
 func extractStringField(raw map[string]json.RawMessage, keys ...string) (string, error) {
-	for _, key := range keys {
-		if value, ok := raw[key]; ok {
-			var out string
-			if err := json.Unmarshal(value, &out); err != nil {
-				return "", fmt.Errorf("field %s must be a string", key)
-			}
-			return strings.TrimSpace(out), nil
-		}
+	key, value, ok := firstField(raw, keys...)
+	if !ok {
+		return "", nil
 	}
-	return "", nil
+	var out string
+	if err := json.Unmarshal(value, &out); err != nil {
+		return "", fmt.Errorf("field %s must be a string", key)
+	}
+	return strings.TrimSpace(out), nil
 }
 
-// firstField returns the value of the first of keys in raw.
-func firstField(raw map[string]json.RawMessage, keys ...string) (json.RawMessage, bool) {
+// firstField returns the first of keys that raw has, with its value.
+func firstField(raw map[string]json.RawMessage, keys ...string) (key string, value json.RawMessage, ok bool) {
 	for _, key := range keys {
 		if value, ok := raw[key]; ok {
-			return value, true
+			return key, value, true
 		}
 	}
-	return nil, false
+	return "", nil, false
 }

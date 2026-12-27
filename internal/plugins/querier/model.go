@@ -118,10 +118,13 @@ func normaliseArg(v any) any {
 // blank text is an error.
 func (q *QuerierRequest) resolveSQL() (string, error) {
 	text, err := q.decodeSQL()
-	if err == nil && strings.TrimSpace(text) == "" {
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(text) == "" {
 		return "", errors.New("sql must not be empty")
 	}
-	return text, err
+	return text, nil
 }
 
 func (q *QuerierRequest) decodeSQL() (string, error) {
@@ -278,7 +281,7 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 		}
 		col := quoteIdentifier(p.Column)
 		op := strings.ToLower(strings.TrimSpace(p.Op))
-		if sign := comparison(op); sign != "" {
+		if sign, ok := comparison(op); ok {
 			frags = append(frags, col+" "+sign+" "+bind(p.Value))
 			continue
 		}
@@ -321,28 +324,28 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 	return strings.Join(frags, joiner), args, nil
 }
 
-// comparison returns the SQL operator of a where op with one value, "" for the
-// other ops. Without an op a predicate is eq.
-func comparison(op string) string {
+// comparison returns the SQL operator of a where op with one value; ok is false
+// for the other ops. Without an op a predicate is eq.
+func comparison(op string) (sign string, ok bool) {
 	switch op {
 	case "", "eq":
-		return "="
+		return "=", true
 	case "neq":
-		return "<>"
+		return "<>", true
 	case "lt":
-		return "<"
+		return "<", true
 	case "lte":
-		return "<="
+		return "<=", true
 	case "gt":
-		return ">"
+		return ">", true
 	case "gte":
-		return ">="
+		return ">=", true
 	case "like":
-		return "LIKE"
+		return "LIKE", true
 	case "ilike":
-		return "ILIKE"
+		return "ILIKE", true
 	}
-	return ""
+	return "", false
 }
 
 // buildOrderBy builds the ORDER BY fragment (without the leading ORDER BY).
@@ -364,7 +367,7 @@ func buildOrderBy(fields []OrderField) (string, error) {
 		default:
 			return "", fmt.Errorf("invalid order_by dir for %q: %q (expected asc|desc)", f.Column, f.Dir)
 		}
-		frag := fmt.Sprintf("%s %s", quoteIdentifier(f.Column), dir)
+		frag := quoteIdentifier(f.Column) + " " + dir
 		switch strings.ToLower(strings.TrimSpace(f.Nulls)) {
 		case "":
 			// database default
@@ -429,7 +432,7 @@ func buildInsert(q *QuerierRequest) (string, []any, error) {
 	case "do_nothing":
 		b.WriteString(" ON CONFLICT DO NOTHING")
 	default:
-		return "", nil, fmt.Errorf("unsupported on_conflict: %q (expected \"do_nothing\")", q.OnConflict)
+		return "", nil, fmt.Errorf(`unsupported on_conflict: %q (expected "do_nothing")`, q.OnConflict)
 	}
 
 	return b.String(), args, nil

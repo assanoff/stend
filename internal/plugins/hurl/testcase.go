@@ -95,8 +95,11 @@ func (m *module) caseTarget(svc *hurlcore.Service, path, suite string) (caseTarg
 		clean, err := m.validateFile(svc.Dir, path)
 		return caseTarget{svc: svc, path: clean}, err
 	}
-	dir := filepath.Join(svc.Dir, "tests", suite)
-	if fi, err := os.Stat(dir); !suiteNameRE.MatchString(suite) || err != nil || !fi.IsDir() {
+	if !suiteNameRE.MatchString(suite) {
+		return caseTarget{}, fmt.Errorf("suite not found: %s", suite)
+	}
+	fi, err := os.Stat(filepath.Join(svc.Dir, "tests", suite))
+	if err != nil || !fi.IsDir() {
 		return caseTarget{}, fmt.Errorf("suite not found: %s", suite)
 	}
 	return caseTarget{svc: svc, suite: suite}, nil
@@ -198,16 +201,17 @@ func (m *module) caseSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, err := hurlcore.EncodeCase(c)
-	if err == nil {
-		err = atomicWrite(t.file(), string(b))
-	}
 	if err != nil {
+		alertError(w, err.Error())
+		return
+	}
+	if err := atomicWrite(t.file(), string(b)); err != nil {
 		alertError(w, err.Error())
 		return
 	}
 	v := caseData(t)
 	v.Saved = true
-	// the navigation and the suite panel mark the suites and tests with a case
+	// The navigation and the suite panel mark the suites and tests with a case
 	w.Header().Set("HX-Trigger", "hurl-refresh-nav")
 	_ = templates.CaseCard(v).Render(r.Context(), w)
 }
@@ -233,7 +237,7 @@ func caseData(t caseTarget) templates.CaseView {
 	v.URL, v.EditURL = "/api/hurl/case?"+q, "/api/hurl/case?"+q+"&edit=1"
 	c, ok, err := hurlcore.ReadCaseFile(t.file())
 	if err != nil {
-		raw, _ := os.ReadFile(t.file())
+		raw, _ := os.ReadFile(t.file()) // when it cannot be read, err says so
 		v.Exists, v.Error, v.Raw = true, err.Error(), string(raw)
 		return v
 	}

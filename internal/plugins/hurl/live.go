@@ -94,7 +94,7 @@ func (l *live) start(service, run string, files []string, total int) {
 }
 
 // running marks file as running in run.
-func (l *live) running(_, run, file string) {
+func (l *live) running(run, file string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.files[file] = fileState{run: run, phase: phaseRunning}

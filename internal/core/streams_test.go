@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -33,7 +34,7 @@ func (p *streamPlugin) CloseStreams() { p.closed++ }
 // TestStreamsStop: the streams runnable waits for the shutdown, then ends the
 // streams of every plugin holding some.
 func TestStreamsStop(t *testing.T) {
-	r := newRegistry()
+	r := newRegistry(slog.New(slog.DiscardHandler))
 	hurl := &streamPlugin{name: "hurl"}
 	for _, p := range []Plugin{hurl, &fakePlugin{name: "querier"}} {
 		if err := r.register(p); err != nil {

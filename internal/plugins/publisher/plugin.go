@@ -1,3 +1,5 @@
+// Package publisher is the module of the sidecar that publishes the messages of
+// the tests to RabbitMQ.
 package publisher
 
 import (

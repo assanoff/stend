@@ -64,7 +64,7 @@ func (m *module) applyProgress(svc *hurlcore.Service, p hurlcore.Progress) error
 		if err != nil {
 			return err
 		}
-		m.live.running(svc.Name, p.Run, f)
+		m.live.running(p.Run, f)
 	case hurlcore.ProgressDone:
 		f, err := m.serviceFile(svc.Dir, p.File)
 		if err != nil {
@@ -110,12 +110,8 @@ func (m *module) serviceFile(dir, rel string) (string, error) {
 // navServices is the navigation of the page: every service with the files of
 // its suites, as buildPageView lists them.
 func (m *module) navServices() []navService {
-	ws, err := hurlcore.DiscoverWorkspace(m.workspaceRoot)
-	if err != nil {
-		return nil
-	}
-	out := make([]navService, 0, len(ws.Services))
-	for _, s := range ws.Services {
+	var out []navService
+	for _, s := range m.services() {
 		ns := navService{name: s.Name}
 		if s.Collection != nil {
 			for _, suite := range s.Collection.Suites {
@@ -178,7 +174,7 @@ func (m *module) trackRun(r *http.Request, files []string, total int) *liveTrack
 // running marks file as running.
 func (t *liveTrack) running(file string) {
 	if t != nil {
-		t.live.running(t.service, t.run, file)
+		t.live.running(t.run, file)
 	}
 }
 

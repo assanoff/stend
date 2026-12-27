@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -221,7 +222,8 @@ func userIDParam(w http.ResponseWriter, r *http.Request) (userID int, ok bool) {
 		core.RespondError(w, r, http.StatusBadRequest, "user_id is required")
 		return 0, false
 	}
-	if _, err := fmt.Sscanf(text, "%d", &userID); err != nil {
+	userID, err := strconv.Atoi(text)
+	if err != nil {
 		core.RespondError(w, r, http.StatusBadRequest, "invalid user_id")
 		return 0, false
 	}

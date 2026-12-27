@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"google.golang.org/genproto/googleapis/rpc/code"
+	codepb "google.golang.org/genproto/googleapis/rpc/code"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
@@ -22,7 +22,7 @@ import (
 )
 
 // connect returns a connection to target, over plaintext HTTP/2, that is ready
-// for calls. Its error is the reason why there is none.
+// for calls; the caller closes it. Its error is the reason why there is none.
 //
 // The target is passed through to the dialer, which looks the name up now: the
 // resolver of grpc-go would keep the address for 30 seconds. Without
@@ -61,8 +61,7 @@ type outcome struct {
 }
 
 // invoke makes the unary call method with the request in.
-func invoke(ctx context.Context, conn *grpc.ClientConn,
-	method protoreflect.MethodDescriptor, in proto.Message) *outcome {
+func invoke(ctx context.Context, conn *grpc.ClientConn, method protoreflect.MethodDescriptor, in proto.Message) *outcome {
 	o := &outcome{body: dynamicpb.NewMessage(method.Output())}
 	path := fmt.Sprintf("/%s/%s", method.Parent().FullName(), method.Name())
 	o.err = conn.Invoke(ctx, path, in, o.body, grpc.Header(&o.header),
@@ -85,7 +84,7 @@ type answer struct {
 func (o *outcome) answer(types grpctypes.Types) (*answer, error) {
 	st := status.Convert(o.err).Proto()
 	a := &answer{
-		Code:     code.Code(st.GetCode()).String(),
+		Code:     codepb.Code(st.GetCode()).String(),
 		Message:  st.GetMessage(),
 		Details:  []json.RawMessage{},
 		Headers:  values(o.header),
@@ -94,8 +93,10 @@ func (o *outcome) answer(types grpctypes.Types) (*answer, error) {
 	for _, d := range st.GetDetails() {
 		data, err := types.Marshal(d)
 		if err != nil { // a type nobody knows
-			data, err = json.Marshal(map[string]any{"@type": d.GetTypeUrl(),
-				"value": d.GetValue()})
+			data, err = json.Marshal(map[string]any{
+				"@type": d.GetTypeUrl(),
+				"value": d.GetValue(),
+			})
 		}
 		if err != nil {
 			return nil, err

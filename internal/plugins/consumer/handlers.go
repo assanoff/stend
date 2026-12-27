@@ -3,12 +3,12 @@ package consumer
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -249,8 +249,8 @@ func parseLimit(s string) (int, error) {
 	if s == "" {
 		return defaultLimit, nil
 	}
-	var limit int
-	if err := json.Unmarshal([]byte(s), &limit); err != nil {
+	limit, err := strconv.Atoi(s)
+	if err != nil {
 		return 0, errors.New("invalid limit value")
 	}
 	if limit <= 0 {

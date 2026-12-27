@@ -8,6 +8,9 @@
 // stream of the sidecar's run view is never reconnected: a run is not started
 // again. The run page of stend server connects with hx-sse:connect and takes
 // parts only (internal/server, events.go).
+//
+// The errors of the writes are dropped: they say that the page has gone, which
+// ends the context of its request, and that is what stops the caller.
 package sse
 
 import (

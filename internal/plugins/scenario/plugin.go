@@ -6,6 +6,7 @@
 package scenario
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"os"
@@ -75,11 +76,8 @@ type module struct {
 
 func newModule(workspaceRoot string) *module {
 	if workspaceRoot == "" {
-		if wd, err := os.Getwd(); err == nil {
-			workspaceRoot = wd
-		} else {
-			workspaceRoot = "."
-		}
+		wd, _ := os.Getwd() // empty when it fails
+		workspaceRoot = cmp.Or(wd, ".")
 	}
 	return &module{workspaceRoot: workspaceRoot, extraVars: collectHurlVars()}
 }

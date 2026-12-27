@@ -1,3 +1,6 @@
+// Package core is the server of the sidecar (stend serve): its configuration,
+// the registry of its modules (Plugin) and the HTTP server that serves their
+// routes.
 package core
 
 import (
@@ -51,7 +54,6 @@ type PluginsConfig struct {
 
 // MockServerConfig is the MockServer plugin configuration.
 type MockServerConfig struct {
-	Enabled          bool
 	MockPort         int
 	HistoryRetention int
 	PersistenceDir   string
@@ -129,20 +131,15 @@ func LoadConfig(opts Options) (*Config, error) {
 }
 
 func loadPluginsConfig(opts Options) PluginsConfig {
-	plugins := PluginsConfig{}
-
-	// MockServer is always enabled
-	plugins.MockServer = MockServerConfig{
-		Enabled:          true,
-		MockPort:         8080,
-		HistoryRetention: 0,
-		PersistenceDir:   cmp.Or(opts.MocksDir, "sessions"),
-		InitialMocksFile: opts.InitialMocks,
-	}
-
-	// Querier - loaded from postgres.env or the environment
-	if querierCfg := loadQuerierConfig(); querierCfg != nil {
-		plugins.Querier = *querierCfg
+	plugins := PluginsConfig{
+		// The mock server is always on.
+		MockServer: MockServerConfig{
+			MockPort:         8080,
+			HistoryRetention: 0,
+			PersistenceDir:   cmp.Or(opts.MocksDir, "sessions"),
+			InitialMocksFile: opts.InitialMocks,
+		},
+		Querier: loadQuerierConfig(),
 	}
 
 	// Publisher and Consumer - loaded from rabbitmq.env or the environment
@@ -164,11 +161,7 @@ func loadPluginsConfig(opts Options) PluginsConfig {
 		}
 	}
 
-	// WebSocket - loaded from centrifugo.env
-	if wsCfg := loadCentrifugoConfig(); wsCfg != nil {
-		plugins.WebSocket = *wsCfg
-	}
-
+	plugins.WebSocket = loadCentrifugoConfig()
 	plugins.Docker = loadDockerConfig()
 	plugins.GRPC = loadGRPCConfig()
 
@@ -191,8 +184,11 @@ func loadGRPCConfig() GRPCConfig {
 		return GRPCConfig{}
 	}
 	slog.Info("gRPC plugin configuration loaded", "target", target)
-	return GRPCConfig{Enabled: true, Target: target,
-		Descriptors: os.Getenv("GRPC_DESCRIPTORS")}
+	return GRPCConfig{
+		Enabled:     true,
+		Target:      target,
+		Descriptors: os.Getenv("GRPC_DESCRIPTORS"),
+	}
 }
 
 // loadDockerConfig enables the Docker plugin only if the test environment gave
@@ -237,19 +233,19 @@ func allSet(msg, envFile string, keys ...string) bool {
 
 // loadQuerierConfig enables the querier when all its variables are set, in
 // postgres.env or in the environment.
-func loadQuerierConfig() *QuerierConfig {
+func loadQuerierConfig() QuerierConfig {
 	const envFile = "postgres.env"
 	if err := skitconfig.LoadDotenv(envFile); err != nil {
 		slog.Warn("Failed to load querier config", "file", envFile, "error", err)
-		return nil
+		return QuerierConfig{}
 	}
 
 	if !allSet("Querier config incomplete, plugin disabled", envFile,
 		"DB_HOST", "DB_PORT", "DB_USER", "DB_PASS", "DB_NAME") {
-		return nil
+		return QuerierConfig{}
 	}
 
-	cfg := &QuerierConfig{
+	cfg := QuerierConfig{
 		Enabled: true,
 		Host:    os.Getenv("DB_HOST"),
 		Port:    os.Getenv("DB_PORT"),
@@ -297,30 +293,29 @@ func loadRabbitMQConfig() *rabbitMQConfig {
 
 // loadCentrifugoConfig enables the WebSocket plugin when centrifugo.env is there
 // and all its variables are set.
-func loadCentrifugoConfig() *WebSocketConfig {
+func loadCentrifugoConfig() WebSocketConfig {
 	const envFile = "centrifugo.env"
 	if _, err := os.Stat(envFile); os.IsNotExist(err) {
 		slog.Debug("Centrifugo config file not found, plugin disabled", "file", envFile)
-		return nil
+		return WebSocketConfig{}
 	}
 
 	if err := skitconfig.LoadDotenv(envFile); err != nil {
 		slog.Warn("Failed to load Centrifugo config", "file", envFile, "error", err)
-		return nil
+		return WebSocketConfig{}
 	}
 
-	cfg := &WebSocketConfig{
+	if !allSet("Centrifugo config incomplete, plugin disabled", envFile,
+		"CENTRIFUGO_WS_URL", "CENTRIFUGO_TOKEN_SECRET",
+		"CENTRIFUGO_SUBSCRIPTION_SECRET") {
+		return WebSocketConfig{}
+	}
+
+	slog.Info("WebSocket plugin configuration loaded")
+	return WebSocketConfig{
 		Enabled:            true,
 		WSURL:              os.Getenv("CENTRIFUGO_WS_URL"),
 		TokenSecret:        os.Getenv("CENTRIFUGO_TOKEN_SECRET"),
 		SubscriptionSecret: os.Getenv("CENTRIFUGO_SUBSCRIPTION_SECRET"),
 	}
-
-	if cfg.WSURL == "" || cfg.TokenSecret == "" || cfg.SubscriptionSecret == "" {
-		slog.Warn("Centrifugo config incomplete, plugin disabled")
-		return nil
-	}
-
-	slog.Info("WebSocket plugin configuration loaded")
-	return cfg
 }
