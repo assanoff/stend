@@ -22,8 +22,10 @@ import (
 )
 
 // statuses are the states a run is filtered by, in the order of its life.
-var statuses = []history.Status{history.Running, history.Passed,
-	history.Failed, history.Aborted, history.Canceled, history.Interrupted}
+var statuses = []history.Status{
+	history.Running, history.Passed, history.Failed,
+	history.Aborted, history.Canceled, history.Interrupted,
+}
 
 // pageRoutes adds the routes of the pages to r.
 func (s *Server) pageRoutes(r *router.Router) {
@@ -59,7 +61,7 @@ func (s *Server) addProjectPage(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	var v ui.ProjectsView
 	p, err := s.addProjectForm(r)
-	bad, isBad := errors.AsType[badInput](err)
+	bad, isBad := errors.AsType[inputError](err)
 	switch {
 	case err == nil:
 		v.Added = "Added the project " + p.Name + ": " + p.Dir
@@ -76,21 +78,21 @@ func (s *Server) addProjectPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, status, ui.ProjectsPage(v))
 }
 
-// badInput is an error of a form that a person can correct.
-type badInput struct {
+// inputError is an error of a form that a person can correct.
+type inputError struct {
 	error
 }
 
 // addProjectForm records the project of the directory of the form of r;
-// a form or a directory that is not one is a badInput.
+// a form or a directory that is not one is an inputError.
 func (s *Server) addProjectForm(r *http.Request) (history.Project, error) {
 	if err := r.ParseForm(); err != nil {
-		return history.Project{}, badInput{err}
+		return history.Project{}, inputError{err}
 	}
 	dir := strings.TrimSpace(r.PostFormValue("dir"))
 	ref, err := projectOfDir(dir)
 	if err != nil {
-		return history.Project{}, badInput{err}
+		return history.Project{}, inputError{err}
 	}
 	return s.store.EnsureProject(r.Context(), ref.Name, ref.Dir,
 		ref.Manifest)
@@ -99,8 +101,7 @@ func (s *Server) addProjectForm(r *http.Request) (history.Project, error) {
 // fillProjects fills v with the projects of the history and their latest
 // runs. It tells whether it went well; when not, it has answered the
 // error.
-func (s *Server) fillProjects(w http.ResponseWriter, r *http.Request,
-	v *ui.ProjectsView) bool {
+func (s *Server) fillProjects(w http.ResponseWriter, r *http.Request, v *ui.ProjectsView) bool {
 	ctx := r.Context()
 	if err := s.sweep(ctx); err != nil {
 		s.failPage(w, r, err)
@@ -118,8 +119,11 @@ func (s *Server) fillProjects(w http.ResponseWriter, r *http.Request,
 	}
 	v.Projects = make([]ui.ProjectRow, len(projects))
 	for i, p := range projects {
-		v.Projects[i] = ui.ProjectRow{Name: p.Name, Dir: p.Dir,
-			Manifest: p.Manifest}
+		v.Projects[i] = ui.ProjectRow{
+			Name:     p.Name,
+			Dir:      p.Dir,
+			Manifest: p.Manifest,
+		}
 		if last, ok := latest[p.ID]; ok {
 			v.Projects[i].Last = lastRunView(last)
 		}
@@ -149,8 +153,11 @@ func lastRunView(r history.Run) ui.LastRun {
 func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	v := ui.RunsView{Project: q.Get("project"), Status: q.Get("status"),
-		Limit: q.Get("limit")}
+	v := ui.RunsView{
+		Project: q.Get("project"),
+		Status:  q.Get("status"),
+		Limit:   q.Get("limit"),
+	}
 	for _, st := range statuses {
 		v.Statuses = append(v.Statuses, string(st))
 	}
@@ -250,9 +257,6 @@ func runPageView(r history.Run, msgs []message) ui.RunView {
 	return v
 }
 
-// envsEvents is the URL of the live events of the environments list.
-const envsEvents = "/events?page=envs"
-
 // envsPage answers the environments page: the stands of the history with
 // their states, looked up at the same time, and their latest runs, which
 // its live events keep up to date. The runs whose process went away are
@@ -269,14 +273,13 @@ func (s *Server) envsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, http.StatusOK, ui.EnvsPage(ui.EnvsView{
-		Events:   envsEvents,
+		Events:   "/events?page=envs",
 		RowsHTML: envsBody(views, false),
 	}))
 }
 
 // render answers r with status and the page c.
-func (s *Server) render(w http.ResponseWriter, r *http.Request, status int,
-	c templ.Component) {
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, c templ.Component) {
 	var b bytes.Buffer
 	if err := c.Render(r.Context(), &b); err != nil {
 		s.failPage(w, r, err)
@@ -289,7 +292,6 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int,
 
 // failPage answers a page that cannot be made with err, as plain text with
 // the status its kind means; a 500 is logged.
-func (s *Server) failPage(w http.ResponseWriter, r *http.Request,
-	err error) {
+func (s *Server) failPage(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, err.Error(), s.statusOf(r, err))
 }

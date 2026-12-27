@@ -40,8 +40,7 @@ func ParseReport(dir string) (Report, error) {
 	}
 	var r Report
 	if err := json.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("read %s of the report %s: %w", reportJSON, dir,
-			err)
+		return nil, fmt.Errorf("read %s of the report %s: %w", reportJSON, dir, err)
 	}
 	return r, nil
 }

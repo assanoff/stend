@@ -41,8 +41,8 @@ func (s *Server) runFiles(w http.ResponseWriter, r *http.Request) {
 	root, err := s.store.OpenRunDir(id)
 	if err != nil {
 		if !errors.Is(err, history.ErrNotFound) {
-			s.log.ErrorContext(r.Context(), "Failed to open the files of "+
-				"a run", "path", r.URL.Path, "error", err)
+			s.log.ErrorContext(r.Context(), "Failed to open the files of a run",
+				"path", r.URL.Path, "error", err)
 		}
 		http.NotFound(w, r)
 		return

@@ -159,8 +159,7 @@ type hub struct {
 // newHub returns a hub of the history store that logs to log, and marks
 // the runs whose process went away interrupted with interrupt. It works on
 // after ctx ends, until close.
-func newHub(ctx context.Context, store *history.Store, log *slog.Logger,
-	interrupt func(context.Context) error) *hub {
+func newHub(ctx context.Context, store *history.Store, log *slog.Logger, interrupt func(context.Context) error) *hub {
 	return &hub{
 		ctx:        context.WithoutCancel(ctx),
 		store:      store,
@@ -257,20 +256,19 @@ func (h *hub) poll(ctx context.Context, cur history.Cursor) {
 			h.logOnce(ctx, &sweepErr, "Failed to interrupt the runs whose "+
 				"process went away", h.interrupt(ctx))
 		}
-		ch, err := h.read(ctx, cur)
+		changes, err := h.read(ctx, cur)
 		h.logOnce(ctx, &readErr, "Failed to read the history", err)
 		if err != nil {
 			continue
 		}
-		cur = ch.Next
-		h.send(ctx, seen.fresh(ch))
+		cur = changes.Next
+		h.send(ctx, seen.fresh(changes))
 	}
 }
 
 // logOnce logs err with msg unless it is the error last logged, whose
 // text last holds; nil clears last. Nothing is logged once ctx ends.
-func (h *hub) logOnce(ctx context.Context, last *string, msg string,
-	err error) {
+func (h *hub) logOnce(ctx context.Context, last *string, msg string, err error) {
 	switch {
 	case err == nil:
 		*last = ""
@@ -307,29 +305,29 @@ type repeats struct {
 	envs map[string]history.Env
 }
 
-// fresh returns the rows of ch that were not handed out as they are, and
-// keeps those of the millisecond of ch.Next.
-func (p *repeats) fresh(ch history.Changes) batch {
+// fresh returns the rows of changes that were not handed out as they are,
+// and keeps those of the millisecond of changes.Next.
+func (rp *repeats) fresh(changes history.Changes) batch {
 	var b batch
 	runs := map[string]history.Run{}
-	for _, r := range ch.Runs {
-		if old, ok := p.runs[r.ID]; !ok || !reflect.DeepEqual(old, r) {
+	for _, r := range changes.Runs {
+		if old, ok := rp.runs[r.ID]; !ok || !reflect.DeepEqual(old, r) {
 			b.runs = append(b.runs, r)
 		}
-		if r.UpdatedAt.Equal(ch.Next.Runs) {
+		if r.UpdatedAt.Equal(changes.Next.Runs) {
 			runs[r.ID] = r
 		}
 	}
 	envs := map[string]history.Env{}
-	for _, e := range ch.Envs {
-		if old, ok := p.envs[e.ID]; !ok || !reflect.DeepEqual(old, e) {
+	for _, e := range changes.Envs {
+		if old, ok := rp.envs[e.ID]; !ok || old != e {
 			b.envs = append(b.envs, e)
 		}
-		if e.UpdatedAt.Equal(ch.Next.Envs) {
+		if e.UpdatedAt.Equal(changes.Next.Envs) {
 			envs[e.ID] = e
 		}
 	}
-	p.runs, p.envs = runs, envs
+	rp.runs, rp.envs = runs, envs
 	return b
 }
 
@@ -397,6 +395,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			writeMessages(w, rc, msgs)
 		case <-ping.C:
+			// A write that finds the connection gone ends ctx.
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			_ = rc.Flush()
 		case <-ctx.Done():
@@ -425,8 +424,7 @@ func (s *Server) newStream(q url.Values) (stream, error) {
 }
 
 // writeMessages writes msgs to the stream of w.
-func writeMessages(w http.ResponseWriter, rc *http.ResponseController,
-	msgs []message) {
+func writeMessages(w http.ResponseWriter, rc *http.ResponseController, msgs []message) {
 	for _, m := range msgs {
 		if m.part != "" {
 			sse.Part(w, rc, m.part, m.markup)
@@ -457,8 +455,7 @@ func (st *runStream) start(ctx context.Context) ([]message, error) {
 }
 
 // update returns the parts of the run that changed when b writes it.
-func (st *runStream) update(ctx context.Context,
-	b batch) ([]message, error) {
+func (st *runStream) update(ctx context.Context, b batch) ([]message, error) {
 	written := func(r history.Run) bool { return r.ID == st.id }
 	if !slices.ContainsFunc(b.runs, written) {
 		return nil, nil
@@ -513,8 +510,7 @@ func (st *runsStream) start(ctx context.Context) ([]message, error) {
 // update returns the rows of the runs b writes that differ from those the
 // page shows. A run b brings into the filter, a new one, gives the whole
 // list again.
-func (st *runsStream) update(ctx context.Context,
-	b batch) ([]message, error) {
+func (st *runsStream) update(ctx context.Context, b batch) ([]message, error) {
 	for _, r := range b.runs {
 		if _, ok := st.runs[r.ID]; ok {
 			st.runs[r.ID] = r
@@ -532,8 +528,7 @@ func (st *runsStream) update(ctx context.Context,
 // changedRows returns a message of the rows of ids, as row renders them, that
 // differ from those the page shows, and keeps them in shown; no message when
 // none does.
-func changedRows(shown map[string]string, ids []string,
-	row func(id string) string) []message {
+func changedRows(shown map[string]string, ids []string, row func(id string) string) []message {
 	var out strings.Builder
 	for _, id := range ids {
 		if markup := row(id); markup != shown[id] {
@@ -583,8 +578,7 @@ func (st *envsStream) start(ctx context.Context) ([]message, error) {
 // update returns the rows that differ from those the page shows, once the
 // environments that b or the time may have changed (changed) are looked up
 // again. An environment new to the list gives the whole list again.
-func (st *envsStream) update(ctx context.Context,
-	b batch) ([]message, error) {
+func (st *envsStream) update(ctx context.Context, b batch) ([]message, error) {
 	for _, e := range b.envs {
 		if _, ok := st.views[e.ID]; !ok {
 			return st.start(ctx)
@@ -615,8 +609,7 @@ func (st *envsStream) update(ctx context.Context,
 // changes into another run or another status, and, every stateEvery, all,
 // since stend up and stend down in a terminal change them without a write.
 // The latest run of the others is kept as b writes it.
-func (st *envsStream) changed(ctx context.Context,
-	b batch) ([]history.Env, error) {
+func (st *envsStream) changed(ctx context.Context, b batch) ([]history.Env, error) {
 	envs := map[string]history.Env{}
 	for _, e := range b.envs {
 		if st.views[e.ID].env != e {
@@ -675,8 +668,7 @@ func (s *Server) allEnvViews(ctx context.Context) ([]envView, error) {
 
 // envViews returns the views of envs, in their order, looking them up at
 // the same time.
-func (s *Server) envViews(ctx context.Context,
-	envs []history.Env) ([]envView, error) {
+func (s *Server) envViews(ctx context.Context, envs []history.Env) ([]envView, error) {
 	views := make([]envView, len(envs))
 	errs := make([]error, len(envs))
 	var wg sync.WaitGroup
@@ -692,8 +684,7 @@ func (s *Server) envViews(ctx context.Context,
 }
 
 // lastRun returns the newest run of the stand; no ID when it has none.
-func (s *Server) lastRun(ctx context.Context,
-	stand string) (history.Run, error) {
+func (s *Server) lastRun(ctx context.Context, stand string) (history.Run, error) {
 	runs, err := s.store.Runs(ctx, history.RunFilter{Stand: stand, Limit: 1})
 	if err != nil || len(runs) == 0 {
 		return history.Run{}, err

@@ -9,14 +9,12 @@ import (
 	"testing"
 )
 
-// fakeQuerier serves handler on the in-memory network of httptest and sends
-// resetHTTPClient there for the test. Returns the base URL for ResetViaQuerier.
+// fakeQuerier serves handler for the test. Returns the base URL for
+// ResetViaQuerier.
 func fakeQuerier(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
-	srv := httptest.NewTestServer(t, handler)
-	saved := resetHTTPClient
-	resetHTTPClient = srv.Client()
-	t.Cleanup(func() { resetHTTPClient = saved })
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
 	return srv.URL
 }
 

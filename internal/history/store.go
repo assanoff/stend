@@ -49,9 +49,9 @@ const projectColumns = `id, name, dir, manifest, added_at`
 // with a manifest keeps its directory and manifest when it is recorded
 // without one: a project without a manifest is named after its directory,
 // which may be the name of a project with one (a copy of it elsewhere, or
-// the checkout itself with STEND_MANIFEST=0).
-func (s *Store) EnsureProject(ctx context.Context, name, dir string,
-	manifest bool) (Project, error) {
+// the checkout itself with STEND_MANIFEST=0). A project without a name or a
+// directory is ErrInvalid.
+func (s *Store) EnsureProject(ctx context.Context, name, dir string, manifest bool) (Project, error) {
 	if name == "" || dir == "" {
 		return Project{}, errorf(ErrInvalid,
 			"a project needs a name and a directory")
@@ -65,12 +65,15 @@ ON CONFLICT (name) DO UPDATE SET
   removed_at = NULL
 RETURNING ` + projectColumns
 	var p Project
-	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+	err := s.write(ctx, func(tx *dbx.Tx, now time.Time) error {
 		r, err := dbx.NamedQueryOne[projectRow](ctx, tx, q, map[string]any{
-			"name": name, "dir": dir, "manifest": manifest, "now": now,
+			"name": name, "dir": dir, "manifest": manifest, "now": millis(now),
 		})
+		if err != nil {
+			return err
+		}
 		p = r.project()
-		return err
+		return nil
 	})
 	if err != nil {
 		return Project{}, err
@@ -95,10 +98,11 @@ WHERE removed_at IS NULL ORDER BY name`
 
 // RemoveProject hides the project name from the projects; its runs stay,
 // and its next run brings it back. A project with a running run is not
-// removed (ErrConflict).
+// removed (ErrConflict); one the history does not have, or has removed
+// already, is ErrNotFound.
 func (s *Store) RemoveProject(ctx context.Context, name string) error {
-	return s.write(ctx, func(tx *dbx.Tx, now int64) error {
-		arg := map[string]any{"name": name, "now": now}
+	return s.write(ctx, func(tx *dbx.Tx, now time.Time) error {
+		arg := map[string]any{"name": name, "now": millis(now)}
 		id, err := dbx.NamedQueryOne[int64](ctx, tx, `SELECT id FROM projects
 WHERE name = :name AND removed_at IS NULL`, arg)
 		if errors.Is(err, dbx.ErrDBNotFound) {
@@ -157,7 +161,7 @@ func (r envRow) env() Env {
 }
 
 // EnsureEnv records the environment id, the stand name of the project
-// projectID in dir.
+// projectID in dir. An environment without an id or a directory is ErrInvalid.
 func (s *Store) EnsureEnv(ctx context.Context, id string, projectID int64,
 	dir, name string) error {
 	if id == "" || dir == "" {
@@ -171,10 +175,10 @@ ON CONFLICT (id) DO UPDATE SET
   name = excluded.name, updated_at = excluded.updated_at
 WHERE project_id <> excluded.project_id OR dir <> excluded.dir
   OR name <> excluded.name`
-	return s.write(ctx, func(tx *dbx.Tx, now int64) error {
+	return s.write(ctx, func(tx *dbx.Tx, now time.Time) error {
 		return dbx.NamedExec(ctx, tx, q, map[string]any{
 			"id": id, "project_id": projectID, "dir": dir, "name": name,
-			"now": now,
+			"now": millis(now),
 		})
 	})
 }

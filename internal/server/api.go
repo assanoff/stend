@@ -37,11 +37,9 @@ const (
 	maxLookups = 4
 	// maxBody bounds the body of a request.
 	maxBody = 1 << 20
+	// stateTimeout bounds the lookup of the state of one environment.
+	stateTimeout = 10 * time.Second
 )
-
-// stateTimeout bounds the lookup of the state of one environment; a
-// variable for the tests.
-var stateTimeout = 10 * time.Second
 
 // The states of an environment in the API.
 const (
@@ -303,8 +301,7 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request) {
 // interruptStale marks the runs whose process went away interrupted before
 // they are read, so that none of them shows running, as stend runs does.
 // It tells whether it went well; when not, it has answered the error.
-func (s *Server) interruptStale(w http.ResponseWriter,
-	r *http.Request) bool {
+func (s *Server) interruptStale(w http.ResponseWriter, r *http.Request) bool {
 	if err := s.sweep(r.Context()); err != nil {
 		s.fail(w, r, err)
 		return false
@@ -347,16 +344,15 @@ func (s *Server) toEnv(ctx context.Context, e history.Env) envJSON {
 
 // envState returns the state of the stand of the environment e on this
 // machine, and why it is not up. It waits while maxLookups other lookups
-// go, and gives up on Docker after stateTimeout.
-func (s *Server) envState(ctx context.Context,
-	e history.Env) (state, msg string) {
+// go, and gives up on Docker after s.stateTimeout.
+func (s *Server) envState(ctx context.Context, e history.Env) (state, msg string) {
 	select {
 	case s.lookups <- struct{}{}:
 		defer func() { <-s.lookups }()
 	case <-ctx.Done():
 		return stateError, ctx.Err().Error()
 	}
-	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.stateTimeout)
 	defer cancel()
 	if _, err := s.sidecar(ctx, e); err != nil {
 		return stateOf(err), err.Error()
@@ -368,8 +364,7 @@ func (s *Server) envState(ctx context.Context,
 // of the environment e: the stand its directory and name open now
 // (internal/stand). A stand that is not up is a stand.ErrNotUp, one of
 // another checkout an environ.ErrForeign.
-func (s *Server) sidecar(ctx context.Context, e history.Env) (string,
-	error) {
+func (s *Server) sidecar(ctx context.Context, e history.Env) (string, error) {
 	env, err := s.stands.Open(e.Dir, e.Name)
 	if err != nil {
 		return "", err

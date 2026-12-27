@@ -89,6 +89,9 @@ type Server struct {
 	// stateEvery is how often the stream of the environments page looks up
 	// the states of its stands again (the constant stateEvery).
 	stateEvery time.Duration
+	// stateTimeout bounds the lookup of the state of one stand (the
+	// constant stateTimeout).
+	stateTimeout time.Duration
 
 	closeOnce sync.Once
 	closeErr  error
@@ -124,8 +127,9 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		stands: stand.Loader{Environ: cfg.Environ, Home: cfg.Home},
 		ln:     ln,
 
-		lookups:    make(chan struct{}, maxLookups),
-		stateEvery: stateEvery,
+		lookups:      make(chan struct{}, maxLookups),
+		stateEvery:   stateEvery,
+		stateTimeout: stateTimeout,
 	}
 	s.hub = newHub(ctx, store, log, s.sweep)
 	s.proxy = newProxy(ctx, s)
@@ -152,9 +156,8 @@ func checkAddr(addr string) error {
 	if isServerHost(hostname(host)) {
 		return nil
 	}
-	return fmt.Errorf("listen on %s: not a loopback address: stend server "+
-		"has no authentication, so it listens only on 127.0.0.1, [::1] or "+
-		"localhost", addr)
+	return fmt.Errorf("listen on %s: not a loopback address: stend server has no authentication, so it listens only on 127.0.0.1, [::1] or localhost",
+		addr)
 }
 
 // Validate checks cfg without listening or opening the history: an address
@@ -182,9 +185,9 @@ func listen(addr string) (net.Listener, error) {
 		return nil, err
 	}
 	if a, ok := ln.Addr().(*net.TCPAddr); !ok || !a.IP.IsLoopback() {
-		return nil, errors.Join(fmt.Errorf("listen on %s: it resolves to "+
-			"%s, not a loopback address: stend server has no "+
-			"authentication", addr, ln.Addr()), ln.Close())
+		err := fmt.Errorf("listen on %s: it resolves to %s, not a loopback address: stend server has no authentication",
+			addr, ln.Addr())
+		return nil, errors.Join(err, ln.Close())
 	}
 	return ln, nil
 }
@@ -208,14 +211,22 @@ func (s *Server) Run(ctx context.Context) error {
 		Logger:          s.log,
 		ShutdownTimeout: shutdownTimeout,
 	}, s.handler)
-	runnables := []worker.Runnable{listening{Server: srv, ln: s.ln,
+	web := listening{
+		Server: srv,
+		ln:     s.ln,
 		before: func() {
 			s.hub.close()
 			s.proxy.close()
-		}}}
+		},
+	}
+	runnables := []worker.Runnable{web}
 	if s.cfg.Retention > 0 {
-		r := retention{store: s.store, keep: s.cfg.Retention, now: time.Now,
-			log: s.log}
+		r := retention{
+			store: s.store,
+			keep:  s.cfg.Retention,
+			now:   time.Now,
+			log:   s.log,
+		}
 		runnables = append(runnables, r.loop())
 	}
 	s.log.InfoContext(ctx, "stend server listening", "url",
@@ -246,6 +257,7 @@ func (s *Server) Close() error {
 // listening is the HTTP server on the listener New opened.
 type listening struct {
 	*httpserver.Server
+
 	ln net.Listener
 	// before ends what would hold the graceful stop: the live events of
 	// the pages and the requests to the stands.
@@ -267,8 +279,7 @@ func (l listening) Stop(ctx context.Context) error {
 // routes returns the routes of the server itself.
 func (s *Server) routes() http.Handler {
 	r := router.New()
-	r.Handle("GET /assets/", http.StripPrefix("/assets/",
-		noCache(assets.Handler())))
+	r.Handle("GET /assets/", http.StripPrefix("/assets/", assets.Handler()))
 	r.HandleFunc("GET /health", s.health)
 	r.HandleFunc("GET /events", s.serveEvents)
 	r.HandleFunc("GET /envs/{id}/", s.openEnv)
@@ -283,16 +294,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	respond(w, r, struct {
 		PID int `json:"pid"`
 	}{os.Getpid()})
-}
-
-// noCache makes the browser revalidate the embedded assets, which have no
-// time or ETag to cache them by: a page after a new build of stend would
-// otherwise run its old scripts.
-func noCache(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		h.ServeHTTP(w, r)
-	})
 }
 
 // dispatch sends a request by its Host: the hosts of the server to routes,
@@ -310,9 +311,8 @@ func dispatch(routes, proxy http.Handler) http.Handler {
 			proxy.ServeHTTP(w, r)
 		default:
 			writeError(w, r, http.StatusMisdirectedRequest, fmt.Sprintf(
-				"unknown host %q: stend server answers at localhost and "+
-					"its loopback addresses, as 127.0.0.1 and [::1], and the "+
-					"UI of a stand at <project>.localhost", r.Host))
+				"unknown host %q: stend server answers at localhost and its loopback addresses, as 127.0.0.1 and [::1], and the UI of a stand at <project>.localhost",
+				r.Host))
 		}
 	})
 }
@@ -338,8 +338,8 @@ func sameOrigin(h http.Handler) http.Handler {
 	cop := http.NewCrossOriginProtection()
 	cop.SetDenyHandler(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
-			writeError(w, r, http.StatusForbidden, "a page of another "+
-				"origin cannot change the history of stend server")
+			writeError(w, r, http.StatusForbidden,
+				"a page of another origin cannot change the history of stend server")
 		}))
 	return cop.Handler(h)
 }
@@ -354,8 +354,8 @@ func sameOrigin(h http.Handler) http.Handler {
 func ownOrigin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if foreign(r) {
-			writeError(w, r, http.StatusForbidden, "a page of another "+
-				"origin cannot use the UI of a stand, only open it in a tab")
+			writeError(w, r, http.StatusForbidden,
+				"a page of another origin cannot use the UI of a stand, only open it in a tab")
 			return
 		}
 		h.ServeHTTP(w, r)
@@ -394,7 +394,7 @@ func topLevel(r *http.Request) bool {
 // address and a final dot.
 func hostname(host string) string {
 	h := strings.ToLower(host)
-	if name, _, err := net.SplitHostPort(h); err == nil {
+	if name, _, err := net.SplitHostPort(h); err == nil { // h has a port
 		h = name
 	} else {
 		h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
@@ -403,8 +403,7 @@ func hostname(host string) string {
 }
 
 // writeError answers r with status and a JSON error saying msg.
-func writeError(w http.ResponseWriter, r *http.Request, status int,
-	msg string) {
+func writeError(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	_ = rest.Respond(r.Context(), w, rest.JSONStatus(struct {
 		Error string `json:"error"`
 	}{msg}, status))

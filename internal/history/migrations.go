@@ -68,11 +68,11 @@ WHERE type = 'table' AND name = '` + versionTable + `'`
 // migrateSchema brings the schema of db, the database at path, to the
 // newest embedded migration. A newer schema, written by a newer stend, is
 // refused. An older one is migrated under the exclusive lock of lockPath,
-// which serializes the processes that open an old database at once; the
-// version is read again once the lock is held, since another process may
-// have migrated it meanwhile. A new database is switched to WAL there.
-func migrateSchema(ctx context.Context, db *dbx.DB,
-	path, lockPath string) error {
+// waited for as long as lockWait, which serializes the processes that open an
+// old database at once; the version is read again once the lock is held, since
+// another process may have migrated it meanwhile. A new database is switched
+// to WAL there.
+func migrateSchema(ctx context.Context, db *dbx.DB, path, lockPath string, lockWait time.Duration) error {
 	want, err := latestVersion()
 	if err != nil {
 		return err
@@ -81,10 +81,11 @@ func migrateSchema(ctx context.Context, db *dbx.DB,
 	if err != nil || ok {
 		return err
 	}
-	unlock, err := lock(ctx, lockPath)
+	unlock, err := lock(ctx, lockPath, lockWait)
 	if err != nil {
 		return err
 	}
+	// The lock goes with its file, which holds nothing an error could lose.
 	defer func() { _ = unlock() }()
 	if ok, err := checkVersion(ctx, db, path, want); err != nil || ok {
 		return err
@@ -106,8 +107,7 @@ func migrateSchema(ctx context.Context, db *dbx.DB,
 
 // checkVersion tells whether the schema of db, the database at path, is
 // the version want; a newer one is an error that names both versions.
-func checkVersion(ctx context.Context, db *dbx.DB, path string,
-	want int64) (bool, error) {
+func checkVersion(ctx context.Context, db *dbx.DB, path string, want int64) (bool, error) {
 	have, err := schemaVersion(ctx, db)
 	if err != nil {
 		return false, fmt.Errorf("read the schema version of %s: %w", path,
@@ -121,25 +121,17 @@ func checkVersion(ctx context.Context, db *dbx.DB, path string,
 	return have == want, nil
 }
 
-// lockWait bounds how long lock waits for another process to release the
-// lock, as long as a write waits for another (busyTimeout): a process
-// stopped while it migrates (Ctrl-Z) holds it until it goes on, and the
-// history must not hold up a run for long. A variable for the tests.
-var lockWait = busyTimeout
-
-// lockRetry is how often lock tries again while another process holds it.
-const lockRetry = 20 * time.Millisecond
-
 // lock takes the exclusive lock of the file at path, creating it, and
-// waits for it while another process holds it, for lockWait at most or
-// until ctx ends. unlock releases it.
-func lock(ctx context.Context, path string) (unlock func() error,
-	err error) {
+// waits for it while another process holds it, for wait at most or until ctx
+// ends: a process stopped while it migrates (Ctrl-Z) holds it until it goes
+// on, and the history must not hold up a run for long. unlock releases it.
+func lock(ctx context.Context, path string, wait time.Duration) (unlock func() error, err error) {
+	const retryEvery = 20 * time.Millisecond
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(lockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		ok, err := tryLockFile(f)
 		switch {
@@ -151,12 +143,12 @@ func lock(ctx context.Context, path string) (unlock func() error,
 		case time.Now().After(deadline):
 			return nil, errors.Join(fmt.Errorf("lock %s: another stend "+
 				"has held it for %s while it migrates the history", path,
-				lockWait), f.Close())
+				wait), f.Close())
 		}
 		select {
 		case <-ctx.Done():
 			return nil, errors.Join(ctx.Err(), f.Close())
-		case <-time.After(lockRetry):
+		case <-time.After(retryEvery):
 		}
 	}
 }

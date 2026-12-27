@@ -43,9 +43,9 @@ const (
 	// targetTTL is how long the proxy uses the sidecar it found for a
 	// stand, or the reason it found none, before it looks it up again.
 	targetTTL = 5 * time.Second
-	// pageRefresh is how often, in seconds, the page about a stand whose UI
-	// cannot be shown loads again.
-	pageRefresh = 5
+	// pageRefresh is how often the page about a stand whose UI cannot be
+	// shown loads again, in whole seconds.
+	pageRefresh = 5 * time.Second
 )
 
 // standOfHost returns the environ ID of the stand whose UI is at the host
@@ -62,8 +62,7 @@ func standOfHost(h string) (id string, ok bool) {
 	if !isCopy {
 		name, project = "", name
 	}
-	if manifest.CheckProjectName(project) != nil ||
-		environ.CheckName(name) != nil {
+	if manifest.CheckProjectName(project) != nil || environ.CheckName(name) != nil {
 		return "", false
 	}
 	return environ.StandID(project, name), true
@@ -149,8 +148,8 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stopped := context.AfterFunc(p.ctx, cancel)
-	defer stopped()
+	stop := context.AfterFunc(p.ctx, cancel)
+	defer stop()
 	r = r.WithContext(ctx)
 	t, err := p.target(ctx, id)
 	switch {
@@ -220,12 +219,12 @@ func (p *proxy) forget(id string, t *target) {
 }
 
 // find finds the target t of the stand id: its environment in the history
-// and the sidecar of its stand. The lookup is bounded by stateTimeout and
-// the stop of the server, not by the request that started it: others wait
+// and the sidecar of its stand. The lookup is bounded by the stateTimeout of
+// the server and its stop, not by the request that started it: others wait
 // for it too.
 func (p *proxy) find(id string, t *target) {
 	defer close(t.found)
-	ctx, cancel := context.WithTimeout(p.ctx, stateTimeout)
+	ctx, cancel := context.WithTimeout(p.ctx, p.srv.stateTimeout)
 	defer cancel()
 	t.env, t.err = p.srv.store.Env(ctx, id)
 	if t.err == nil {
@@ -239,12 +238,10 @@ func (p *proxy) find(id string, t *target) {
 
 // reverseProxy returns the reverse proxy to the sidecar of the target t of
 // the stand id, at t.url.
-func (p *proxy) reverseProxy(id string, t *target) (*httputil.ReverseProxy,
-	error) {
+func (p *proxy) reverseProxy(id string, t *target) (*httputil.ReverseProxy, error) {
 	u, err := url.Parse(t.url)
 	if err != nil {
-		return nil, fmt.Errorf("read the URL of the sidecar of the stand "+
-			"%s: %w", id, err)
+		return nil, fmt.Errorf("read the URL of the sidecar of the stand %s: %w", id, err)
 	}
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -266,8 +263,7 @@ func (p *proxy) reverseProxy(id string, t *target) (*httputil.ReverseProxy,
 // not answer with err: the stand may have gone down, or its sidecar moved
 // to another port, since t was found. t is forgotten, and the page says
 // what a new lookup finds.
-func (p *proxy) failed(w http.ResponseWriter, r *http.Request, id string,
-	t *target, err error) {
+func (p *proxy) failed(w http.ResponseWriter, r *http.Request, id string, t *target, err error) {
 	switch {
 	case p.ctx.Err() != nil:
 		p.ended(w, r, id)
@@ -283,23 +279,23 @@ func (p *proxy) failed(w http.ResponseWriter, r *http.Request, id string,
 	}
 	cause := fresh.err
 	if cause == nil {
-		cause = noAnswer{id: id, url: fresh.url, err: err}
+		cause = noAnswerError{id: id, url: fresh.url, err: err}
 	}
 	p.page(w, r, id, fresh.env, cause)
 }
 
-// noAnswer is a sidecar that is found but does not answer.
-type noAnswer struct {
+// noAnswerError is the error of a sidecar that is found but does not answer.
+type noAnswerError struct {
 	id, url string
 	err     error
 }
 
-func (e noAnswer) Error() string {
+func (e noAnswerError) Error() string {
 	return fmt.Sprintf("the sidecar of the stand %s does not answer at %s: "+
 		"%v", e.id, e.url, e.err)
 }
 
-func (e noAnswer) Unwrap() error { return e.err }
+func (e noAnswerError) Unwrap() error { return e.err }
 
 // ended answers r, which ended before the proxy could serve it: the server
 // stops, or the browser went away and reads no answer.
@@ -316,8 +312,7 @@ func (p *proxy) ended(w http.ResponseWriter, r *http.Request, id string) {
 
 // page answers r with the page of the stand id, whose UI cannot be shown
 // for err, with env its environment in the history.
-func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string,
-	env history.Env, err error) {
+func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string, env history.Env, err error) {
 	if errors.Is(err, history.ErrNotFound) {
 		p.write(w, r, http.StatusNotFound, standPageData{
 			State: "unknown",
@@ -330,7 +325,7 @@ func (p *proxy) page(w http.ResponseWriter, r *http.Request, id string,
 	}
 	d := standPageData{State: stateOf(err), Message: err.Error()}
 	status := http.StatusBadGateway
-	_, silent := errors.AsType[noAnswer](err)
+	_, silent := errors.AsType[noAnswerError](err)
 	switch {
 	case silent:
 		d.Title = id + " does not answer"
@@ -369,9 +364,8 @@ func shellWord(s string) string {
 }
 
 // write answers r with status and the stand page of d.
-func (p *proxy) write(w http.ResponseWriter, r *http.Request, status int,
-	d standPageData) {
-	d.Refresh = pageRefresh
+func (p *proxy) write(w http.ResponseWriter, r *http.Request, status int, d standPageData) {
+	d.Refresh = int(pageRefresh / time.Second)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -441,7 +435,7 @@ func (s *Server) openEnv(w http.ResponseWriter, r *http.Request) {
 		s.failPage(w, r, err)
 		return
 	}
-	if _, port, err := net.SplitHostPort(r.Host); err == nil {
+	if _, port, err := net.SplitHostPort(r.Host); err == nil { // it has a port
 		host = net.JoinHostPort(host, port)
 	}
 	to := "http://" + host + strings.TrimPrefix(r.URL.EscapedPath(),

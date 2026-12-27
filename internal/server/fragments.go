@@ -184,19 +184,17 @@ func standHTML(r history.Run) string {
 		shell.IconHTML("external-link", false, "icon-sm"))
 }
 
-// shortRevision is how many characters of a revision the page shows; the
-// whole of it is in the title.
-const shortRevision = 12
-
 // revisionHTML is the revision of the sources of the run r among its
-// inputs, and whether they had uncommitted changes.
+// inputs, and whether they had uncommitted changes: its first characters,
+// with the whole of it in the title.
 func revisionHTML(r history.Run) string {
 	if r.Revision == "" {
 		return "unknown: not in git"
 	}
+	const shown = 12
+	short := r.Revision[:min(len(r.Revision), shown)]
 	s := fmt.Sprintf(`<span class="code" title="%s">%s</span>`,
-		esc(r.Revision), esc(r.Revision[:min(len(r.Revision),
-			shortRevision)]))
+		esc(r.Revision), esc(short))
 	if r.Dirty {
 		s += " with uncommitted changes"
 	}
@@ -247,38 +245,46 @@ func runResults(results []history.Result) string {
 	var b strings.Builder
 	b.WriteString(`<ul class="run-results">` + "\n")
 	for _, suite := range history.GroupResults(results, history.SuiteOf) {
-		fmt.Fprintf(&b, `<li class="run-suite is-%s"><span `+
-			`class="run-suite-name">%s</span> <span class="run-suite-count">`+
-			`%d/%d</span><ul>`+"\n", groupState(suite), esc(suite.Name),
+		fmt.Fprintf(&b, `<li class="run-suite is-%s">`+
+			`<span class="run-suite-name">%s</span> `+
+			`<span class="run-suite-count">%d/%d</span><ul>`+"\n",
+			groupState(suite), esc(suite.Name),
 			suite.Passed, len(suite.Results))
 		files := history.GroupResults(suite.Results, fileOf)
 		history.FailedFirst(files, history.ResultGroup.Failed)
 		for _, file := range files {
-			_, name := history.SuiteFile(file.Name)
-			if !matrix(file) {
-				for _, res := range file.Results {
-					b.WriteString(resultItem(res, `<span class="run-file">`+
-						esc(name)+`</span>`))
-				}
-				continue
-			}
-			fmt.Fprintf(&b, `<li class="run-file-group is-%s"><span `+
-				`class="run-file">%s</span> <span class="run-file-count">`+
-				`%d/%d</span><ul>`+"\n", groupState(file), esc(name),
-				file.Passed, len(file.Results))
-			variants := history.GroupResults(file.Results, variantOf)
-			history.FailedFirst(variants, history.ResultGroup.Failed)
-			for _, v := range variants {
-				for _, res := range v.Results {
-					b.WriteString(resultItem(res, `<span class="run-variant">[`+
-						esc(res.Variant)+`]</span>`))
-				}
-			}
-			b.WriteString("</ul></li>\n")
+			b.WriteString(fileItems(file))
 		}
 		b.WriteString("</ul></li>\n")
 	}
 	b.WriteString("</ul>\n")
+	return b.String()
+}
+
+// fileItems are the items of the results of file in its suite: one with a
+// list of its variants, or, without a matrix, one for each result.
+func fileItems(file history.ResultGroup) string {
+	var b strings.Builder
+	_, name := history.SuiteFile(file.Name)
+	title := `<span class="run-file">` + esc(name) + `</span>`
+	if !matrix(file) {
+		for _, res := range file.Results {
+			b.WriteString(resultItem(res, title))
+		}
+		return b.String()
+	}
+	fmt.Fprintf(&b, `<li class="run-file-group is-%s">%s `+
+		`<span class="run-file-count">%d/%d</span><ul>`+"\n",
+		groupState(file), title, file.Passed, len(file.Results))
+	variants := history.GroupResults(file.Results, variantOf)
+	history.FailedFirst(variants, history.ResultGroup.Failed)
+	for _, v := range variants {
+		for _, res := range v.Results {
+			b.WriteString(resultItem(res, `<span class="run-variant">[`+
+				esc(res.Variant)+`]</span>`))
+		}
+	}
+	b.WriteString("</ul></li>\n")
 	return b.String()
 }
 

@@ -17,21 +17,14 @@ import (
 	"time"
 )
 
-const (
-	// resetTimeout bounds a truncate through the querier.
-	resetTimeout = 30 * time.Second
-	// maxQuerierAnswer bounds what is read of the answer of the querier, which
-	// an error quotes.
-	maxQuerierAnswer = 1 << 20
-)
+// resetTimeout bounds a truncate through the querier.
+const resetTimeout = 30 * time.Second
 
 // The prefixes of the reset strategies the querier does.
 const (
 	truncatePrefix        = "truncate:"
 	truncateRestartPrefix = "truncate-restart:"
 )
-
-var resetHTTPClient = &http.Client{Timeout: resetTimeout}
 
 // ResetViaQuerier applies a truncate DB reset strategy by POSTing to stend's
 // /api/querier at the base URL base. Returns (handled, err):
@@ -66,6 +59,7 @@ func truncateQuerier(ctx context.Context, base, csv string, restart bool) error 
 	if len(tables) == 0 {
 		return fmt.Errorf("truncate: no tables given (%q)", csv)
 	}
+	// Strings and a bool: there is nothing here that JSON cannot encode.
 	body, _ := json.Marshal(map[string]any{
 		"operation":        "truncate",
 		"tables":           tables,
@@ -77,12 +71,15 @@ func truncateQuerier(ctx context.Context, base, csv string, restart bool) error 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := resetHTTPClient.Do(req)
+	client := &http.Client{Timeout: resetTimeout}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("truncate %v via %s: %w — is the stack up?", tables, url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	out, _ := io.ReadAll(io.LimitReader(resp.Body, maxQuerierAnswer))
+	// The answer is only quoted in an error: what could be read of it will do.
+	const maxAnswer = 1 << 20
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("truncate %v: querier %d: %s", tables, resp.StatusCode, strings.TrimSpace(string(out)))
 	}

@@ -13,6 +13,9 @@
 // until it ends in one of the final states. Every change of a running run
 // is conditional on its being running, so a late write of a process whose
 // run has ended changes nothing.
+//
+// The package links the SQLite driver itself (modernc.org/sqlite, pure Go):
+// stend.db is its own file, and no caller chooses how it is opened.
 package history
 
 import (
@@ -25,7 +28,7 @@ import (
 
 	"github.com/assanoff/skit/dbx"
 	"github.com/assanoff/skit/dbx/sqlite"
-	_ "modernc.org/sqlite" // the pure Go driver of dbx/sqlite
+	_ "modernc.org/sqlite" // the driver that sqlite.Open in Open needs
 )
 
 // Files of the home directory.
@@ -40,12 +43,12 @@ const busyTimeout = 10 * time.Second
 
 // Errors of the Store, matched with errors.Is.
 var (
-	// ErrNotFound: no such project, environment or run.
+	// ErrNotFound means that there is no such project, environment or run.
 	ErrNotFound = errors.New("not found")
-	// ErrConflict: the change conflicts with the state of the history, as
-	// removing a project that has a running run.
+	// ErrConflict means that the change conflicts with the state of the
+	// history, as removing a project that has a running run.
 	ErrConflict = errors.New("conflict")
-	// ErrInvalid: the input of the change is not valid.
+	// ErrInvalid means that the input of the change is not valid.
 	ErrInvalid = errors.New("invalid input")
 )
 
@@ -70,6 +73,9 @@ type Store struct {
 	db   *dbx.DB
 	home string
 	now  func() time.Time
+	// lockWait bounds the wait of Open for another process that migrates the
+	// schema (see lock).
+	lockWait time.Duration
 }
 
 // Option sets up a Store.
@@ -88,6 +94,10 @@ func Open(ctx context.Context, home string, opts ...Option) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(home, runsDir), 0o755); err != nil {
 		return nil, err
 	}
+	s := &Store{home: home, now: time.Now, lockWait: busyTimeout}
+	for _, opt := range opts {
+		opt(s)
+	}
 	path := filepath.Join(home, dbFile)
 	// No JournalMode: migrateSchema switches a new file to WAL, once.
 	db, err := sqlite.Open(sqlite.Config{
@@ -98,14 +108,12 @@ func Open(ctx context.Context, home string, opts ...Option) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = migrateSchema(ctx, db, path, filepath.Join(home, lockName))
+	lockPath := filepath.Join(home, lockName)
+	err = migrateSchema(ctx, db, path, lockPath, s.lockWait)
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	s := &Store{db: db, home: home, now: time.Now}
-	for _, opt := range opts {
-		opt(s)
-	}
+	s.db = db
 	return s, nil
 }
 
@@ -120,14 +128,13 @@ func (s *Store) RunDir(id string) string {
 	return filepath.Join(s.home, runsDir, id)
 }
 
-// write runs fn in a transaction with the time of the store's clock, as
-// stored. Every transaction begins immediate, so the time is taken once it
-// holds the write lock: the times writes store grow in the order the
-// writes commit, which Changed relies on.
-func (s *Store) write(ctx context.Context,
-	fn func(tx *dbx.Tx, now int64) error) error {
+// write runs fn in a transaction with the time of the store's clock. Every
+// transaction begins immediate, so the time is taken once it holds the write
+// lock: the times writes store grow in the order the writes commit, which
+// Changed relies on.
+func (s *Store) write(ctx context.Context, fn func(tx *dbx.Tx, now time.Time) error) error {
 	return dbx.WithinTran(ctx, nil, s.db, func(tx *dbx.Tx) error {
-		return fn(tx, millis(s.now()))
+		return fn(tx, s.now())
 	})
 }
 

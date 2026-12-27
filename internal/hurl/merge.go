@@ -56,6 +56,8 @@ func MergeReports(dir string, parts []ReportPart, suites []Suite) error {
 		}
 		return len(suites)
 	}
+
+	// Read the parts and copy their pages and bodies into dir.
 	var page []byte
 	var entries []reportEntry
 	var cases junitReport
@@ -68,7 +70,7 @@ func MergeReports(dir string, parts []ReportPart, suites []Suite) error {
 		if err != nil {
 			return err
 		}
-		junit.variant(part.Variant)
+		junit.addVariant(part.Variant)
 		cases.add(junit)
 		if page == nil {
 			page = p
@@ -83,12 +85,16 @@ func MergeReports(dir string, parts []ReportPart, suites []Suite) error {
 			return fmt.Errorf("copy the report %s: %w", part.Dir, err)
 		}
 	}
+
+	// Order the runs by their suites, whichever part ran them.
 	slices.SortStableFunc(entries, func(a, b reportEntry) int {
 		return a.rank - b.rank
 	})
 	slices.SortStableFunc(cases.Suites, func(a, b junitSuite) int {
 		return rank(a.Name) - rank(b.Name)
 	})
+
+	// Write the three files of the report.
 	index, err := mergedPage(page, entries)
 	if err != nil {
 		return err
@@ -99,8 +105,8 @@ func MergeReports(dir string, parts []ReportPart, suites []Suite) error {
 	}
 	data := slices.Concat([]byte("["), bytes.Join(results, []byte(",")),
 		[]byte("]\n"))
-	if err := os.WriteFile(filepath.Join(dir, reportJSON), data,
-		0o644); err != nil {
+	err = os.WriteFile(filepath.Join(dir, reportJSON), data, 0o644)
+	if err != nil {
 		return err
 	}
 	if err := cases.write(filepath.Join(dir, reportJUnit)); err != nil {
@@ -149,8 +155,12 @@ func readReport(dir string) (page []byte, entries []reportEntry, err error) {
 		if err := json.Unmarshal(r, &f); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", reportJSON, err)
 		}
-		entries = append(entries, reportEntry{filename: f.Filename,
-			success: f.Success, result: r, row: bytes.TrimSpace(rows[i])})
+		entries = append(entries, reportEntry{
+			filename: f.Filename,
+			success:  f.Success,
+			result:   r,
+			row:      bytes.TrimSpace(rows[i]),
+		})
 	}
 	return page, entries, nil
 }
@@ -170,8 +180,7 @@ func cutRows(page []byte) (before, rows, after []byte, err error) {
 	before, rest, ok := bytes.Cut(page, rowsStart)
 	rows, after, ok2 := bytes.Cut(rest, rowsEnd)
 	if !ok || !ok2 {
-		return nil, nil, nil, fmt.Errorf("%s has no table of files as hurl "+
-			"writes it", reportHTML)
+		return nil, nil, nil, fmt.Errorf("%s has no table of files as hurl writes it", reportHTML)
 	}
 	return before, rows, after, nil
 }

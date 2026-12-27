@@ -27,9 +27,6 @@ import (
 	"golang.org/x/term"
 )
 
-// maxLine bounds a line of the output of hurl that a callback of Run takes.
-const maxLine = 1 << 20
-
 // Mode is the hurl output mode.
 type Mode int
 
@@ -134,8 +131,10 @@ func SortedHurlFiles(dir string) ([]string, error) {
 // callback (for SSE), one call at a time; onLine == nil → they inherit
 // os.Stdout/os.Stderr (colored CLI output). Returns (passed, err): err is set
 // only when hurl can't be started (no hurl binary); failing tests →
-// (false, nil). With opts.Remote hurl runs there (see runRemote), and its
-// output goes to opts.Stdout and opts.Stderr: a callback is an error.
+// (false, nil). A run that the end of ctx stopped is (false, nil) too: only
+// ctx.Err() tells it from failing tests. With opts.Remote hurl runs there (see
+// runRemote), and its output goes to opts.Stdout and opts.Stderr: a callback is
+// an error.
 func Run(ctx context.Context, file string, opts Options, onLine func(string)) (bool, error) {
 	if opts.Remote != nil {
 		if onLine != nil {
@@ -186,6 +185,8 @@ func RunFile(ctx context.Context, file string, opts Options) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
+	// hurl writes no report of a file it could not parse. Without one that
+	// reads, as with RunOutcome, only ok and the time are known.
 	o := Outcome{TimeMS: int(time.Since(began).Milliseconds())}
 	var rep Report
 	if json.Unmarshal(report, &rep) == nil && len(rep) == 1 {
@@ -196,8 +197,7 @@ func RunFile(ctx context.Context, file string, opts Options) (Outcome, error) {
 }
 
 // runLocal runs the hurl of this machine with args, as Run says.
-func runLocal(ctx context.Context, args []string,
-	onLine func(string)) (bool, error) {
+func runLocal(ctx context.Context, args []string, onLine func(string)) (bool, error) {
 	cmd := exec.CommandContext(ctx, "hurl", args...)
 
 	if onLine == nil {
@@ -217,7 +217,8 @@ func runLocal(ctx context.Context, args []string,
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}
-	var mu sync.Mutex // onLine takes a line at a time, whichever pipe has it
+	const maxLine = 1 << 20 // bounds a line of the output that onLine takes
+	var mu sync.Mutex       // onLine takes a line at a time, whichever pipe has it
 	scan := func(r io.Reader) {
 		sc := bufio.NewScanner(r)
 		sc.Buffer(nil, maxLine)
@@ -326,8 +327,13 @@ func runRemote(ctx context.Context, file string,
 	if colored() {
 		args = append([]string{"--color"}, args...)
 	}
-	run := RemoteRun{Args: args, Report: opts.Mode == ModeReport,
-		Variant: opts.Variant, Stdout: opts.Stdout, Stderr: opts.Stderr}
+	run := RemoteRun{
+		Args:    args,
+		Report:  opts.Mode == ModeReport,
+		Variant: opts.Variant,
+		Stdout:  opts.Stdout,
+		Stderr:  opts.Stderr,
+	}
 	if run.Stdout == nil {
 		run.Stdout = os.Stdout
 	}
@@ -347,7 +353,7 @@ func runRemote(ctx context.Context, file string,
 // remoteArgs returns the arguments of hurl run by r: those of buildArgs, with
 // the paths of this machine as r sees them and without the report.
 func remoteArgs(r Remote, file string, opts Options) ([]string, error) {
-	path, err := r.Path(file)
+	remoteFile, err := r.Path(file)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +365,7 @@ func remoteArgs(r Remote, file string, opts Options) ([]string, error) {
 		}
 		vars = append(vars, p)
 	}
-	return hurlArgs(path, vars, opts), nil
+	return hurlArgs(remoteFile, vars, opts), nil
 }
 
 // colored tells whether a hurl that runs elsewhere, without a terminal,
@@ -411,8 +417,9 @@ func LoadSuite(root, name string) Suite {
 	return s
 }
 
-// discoverSuiteNames: tests/suite.list (in its order) or tests/*/ with *.hurl
-// (sorted), minus tests/.suiteignore.
+// discoverSuiteNames returns the names of the suites: those of
+// tests/suite.list, in its order, or without it the directories tests/*/ that
+// have *.hurl files, sorted, minus those of tests/.suiteignore.
 func discoverSuiteNames(root string) ([]string, error) {
 	testsDir := filepath.Join(root, "tests")
 	if list := filepath.Join(testsDir, "suite.list"); FileExists(list) {
@@ -437,8 +444,8 @@ func discoverSuiteNames(root string) ([]string, error) {
 	return names, nil
 }
 
-func readListLines(path string) ([]string, error) {
-	f, err := os.Open(path)
+func readListLines(file string) ([]string, error) {
+	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
@@ -455,9 +462,9 @@ func readListLines(path string) ([]string, error) {
 	return out, sc.Err()
 }
 
-func loadSuiteignore(path string) map[string]bool {
+func loadSuiteignore(file string) map[string]bool {
 	m := map[string]bool{}
-	if lines, err := readListLines(path); err == nil {
+	if lines, err := readListLines(file); err == nil {
 		for _, l := range lines {
 			m[l] = true
 		}
@@ -478,9 +485,9 @@ func LoadMatrix(suiteDir string) []MatrixVar {
 // files: before/between, `env =` and `seed =` (outside sections) plus the
 // [matrix] section (lines `name = v1, v2, …`, see matrixValues). The defaults,
 // also without the file, are before=remigrate and between=none.
-func parseConf(path string) Suite {
+func parseConf(file string) Suite {
 	c := Suite{Before: "remigrate", Between: "none"}
-	f, err := os.Open(path)
+	f, err := os.Open(file)
 	if err != nil {
 		return c
 	}

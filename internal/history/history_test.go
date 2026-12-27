@@ -184,7 +184,7 @@ func TestOpen_NewerSchema(t *testing.T) {
 func TestOpen_MigratesUnderLock(t *testing.T) {
 	ctx := t.Context()
 	home := t.TempDir()
-	unlock, err := lock(ctx, filepath.Join(home, lockName))
+	unlock, err := lock(ctx, filepath.Join(home, lockName), busyTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestOpen_MigratesUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unlock, err = lock(ctx, filepath.Join(home, lockName))
+	unlock, err = lock(ctx, filepath.Join(home, lockName), busyTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,35 +230,36 @@ func TestOpen_MigratesUnderLock(t *testing.T) {
 	}
 }
 
-// TestOpen_LockHeld: a lock that another process holds for longer than
-// lockWait, as one stopped while it migrates, is an error of Open, and so
+// TestOpen_LockHeld: a lock that another process holds for longer than Open
+// waits for it, as one stopped while it migrates, is an error of Open, and so
 // is the end of its context while it waits.
 func TestOpen_LockHeld(t *testing.T) {
-	defer func(d time.Duration) { lockWait = d }(lockWait)
-	lockWait = 100 * time.Millisecond
+	const wait = 100 * time.Millisecond
+	withWait := func(d time.Duration) Option {
+		return func(s *Store) { s.lockWait = d }
+	}
 	home := t.TempDir()
 	path := filepath.Join(home, lockName)
-	unlock, err := lock(t.Context(), path)
+	unlock, err := lock(t.Context(), path, wait)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = unlock() }()
 
 	began := time.Now()
-	_, err = Open(t.Context(), home)
+	_, err = Open(t.Context(), home, withWait(wait))
 	want := "lock " + path + ": another stend has held it for 100ms " +
 		"while it migrates the history"
 	if err == nil || err.Error() != want {
 		t.Errorf("Open: %v, want %q", err, want)
 	}
-	if took := time.Since(began); took < lockWait || took > 5*time.Second {
-		t.Errorf("Open gave up after %s, want %s", took, lockWait)
+	if took := time.Since(began); took < wait || took > 5*time.Second {
+		t.Errorf("Open gave up after %s, want %s", took, wait)
 	}
 
-	lockWait = time.Hour
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := Open(ctx, home); !errors.Is(err,
+	if _, err := Open(ctx, home, withWait(time.Hour)); !errors.Is(err,
 		context.DeadlineExceeded) {
 		t.Errorf("Open with a context that ends: %v", err)
 	}

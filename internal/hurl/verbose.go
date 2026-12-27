@@ -39,7 +39,7 @@ func LastEntry(raw string) (int, string) {
 	lines := strings.Split(raw, "\n")
 	for i, line := range slices.Backward(lines) {
 		if m := vbEntryRE.FindStringSubmatch(line); m != nil {
-			n, _ := strconv.Atoi(m[1])
+			n, _ := strconv.Atoi(m[1]) // digits: hurl's own number
 			return n, strings.Join(lines[i:], "\n")
 		}
 	}

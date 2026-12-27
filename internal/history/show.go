@@ -55,8 +55,7 @@ func FormatDuration(d time.Duration) string {
 // SuiteFile returns the suite of file, a path of the project with slashes
 // (tests/<suite>/<file>.hurl), and the file in the suite.
 func SuiteFile(file string) (suite, name string) {
-	rest, _ := strings.CutPrefix(file, "tests/")
-	suite, name, ok := strings.Cut(rest, "/")
+	suite, name, ok := strings.Cut(strings.TrimPrefix(file, "tests/"), "/")
 	if !ok {
 		return path.Dir(file), path.Base(file)
 	}

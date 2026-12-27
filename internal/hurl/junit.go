@@ -64,15 +64,16 @@ func readJUnit(file string) (junitReport, error) {
 // xmlRune returns r, or the replacement character when XML does not allow r.
 func xmlRune(r rune) rune {
 	switch {
-	case r == '\t', r == '\n', r == '\r', r >= ' ' && r <= 0xd7ff,
-		r >= 0xe000 && r <= 0xfffd, r >= 0x10000:
+	case r == '\t', r == '\n', r == '\r':
+		return r
+	case r >= ' ' && r <= 0xd7ff, r >= 0xe000 && r <= 0xfffd, r >= 0x10000:
 		return r
 	}
 	return '\ufffd'
 }
 
 // write writes r into file.
-func (r junitReport) write(file string) error {
+func (r *junitReport) write(file string) error {
 	data, err := xml.Marshal(r)
 	if err != nil {
 		return fmt.Errorf("write the JUnit report %s: %w", file, err)
@@ -80,9 +81,9 @@ func (r junitReport) write(file string) error {
 	return os.WriteFile(file, append([]byte(xml.Header), data...), 0o644)
 }
 
-// variant adds the matrix variant to the names of the test cases of r; ""
+// addVariant adds the matrix variant to the names of the test cases of r; ""
 // is none.
-func (r junitReport) variant(variant string) {
+func (r *junitReport) addVariant(variant string) {
 	if variant == "" {
 		return
 	}
@@ -135,8 +136,8 @@ func addJUnit(dir, part, file, variant string) error {
 	}
 	name := file
 	if wd, err := os.Getwd(); err == nil && filepath.IsAbs(file) {
-		if rel, err := filepath.Rel(wd, file); err == nil &&
-			filepath.IsLocal(rel) {
+		rel, err := filepath.Rel(wd, file)
+		if err == nil && filepath.IsLocal(rel) {
 			name = rel
 		}
 	}
@@ -146,7 +147,7 @@ func addJUnit(dir, part, file, variant string) error {
 			s.Cases[i].ID, s.Cases[i].Name = name, name
 		}
 	}
-	run.variant(variant)
+	run.addVariant(variant)
 	if len(run.Suites) == 0 {
 		return nil
 	}

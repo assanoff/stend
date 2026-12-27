@@ -9,6 +9,7 @@ import (
 // ProgressType is the step of a run a Progress reports.
 type ProgressType string
 
+// The steps of a run, with the fields of the Progress that reports each.
 const (
 	ProgressStart   ProgressType = "start"   // the run starts: Files, Total
 	ProgressRunning ProgressType = "running" // a file starts: File
@@ -76,7 +77,8 @@ func (r Report) last(filename string) (FileResult, bool) {
 // the elapsed time. It is for the hurl of this machine (see RunFile).
 func RunOutcome(file string, opts Options, ok bool, elapsed time.Duration) Outcome {
 	if opts.Mode == ModeReport {
-		if rep, err := ParseReport(reportDir(opts)); err == nil {
+		rep, err := ParseReport(reportDir(opts))
+		if err == nil { // else only ok and the time are known
 			if f, found := rep.last(file); found {
 				return f.outcome()
 			}

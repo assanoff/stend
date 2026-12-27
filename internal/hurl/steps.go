@@ -32,10 +32,10 @@ type ParsedFile struct {
 }
 
 var (
-	// a request boundary is a method + a URL starting with http(s)://, {{ or /,
-	// the two groups. Requiring the URL prefix makes parsing robust against junk
-	// lines and broken JSON bodies (method-like lines inside a body start with a
-	// quote or bracket, not a URL).
+	// methodRE matches a request boundary: a method and a URL starting with
+	// http(s)://, {{ or /, the two groups. Requiring the URL prefix makes
+	// parsing robust against junk lines and broken JSON bodies (method-like
+	// lines inside a body start with a quote or bracket, not a URL).
 	methodRE     = regexp.MustCompile(`^\s*(GET|QUERY|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?://|\{\{|/)\S*)`)
 	httpStatusRE = regexp.MustCompile(`^\s*HTTP\s+(\d{3})\b`)
 )

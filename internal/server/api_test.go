@@ -482,13 +482,13 @@ func (d *hangingDriver) Services(ctx context.Context,
 }
 
 // TestAPI_EnvsHangingDocker: a Docker that does not answer makes each
-// state an error after stateTimeout, the list comes all the same, and no
+// state an error after the stateTimeout of the server, the list comes all the same, and no
 // more than maxLookups lookups wait at once.
 func TestAPI_EnvsHangingDocker(t *testing.T) {
-	defer func(d time.Duration) { stateTimeout = d }(stateTimeout)
-	stateTimeout = 50 * time.Millisecond
+	const timeout = 50 * time.Millisecond
 	drv := &hangingDriver{}
 	s := newServer(t, Config{Driver: drv})
+	s.stateTimeout = timeout
 	ctx := t.Context()
 	const n = 2*maxLookups + 1
 	for i := range n {
@@ -520,9 +520,9 @@ func TestAPI_EnvsHangingDocker(t *testing.T) {
 		}
 	}
 	rounds := time.Duration((n + maxLookups - 1) / maxLookups)
-	if took < rounds*stateTimeout || took > 5*time.Second {
+	if took < rounds*timeout || took > 5*time.Second {
 		t.Errorf("the list came after %s, want %d rounds of %s", took,
-			rounds, stateTimeout)
+			rounds, timeout)
 	}
 	if drv.calls != n || drv.most > maxLookups {
 		t.Errorf("%d lookups, %d at once; want %d, at most %d", drv.calls,

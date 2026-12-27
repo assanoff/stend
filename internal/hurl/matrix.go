@@ -53,8 +53,10 @@ func ExpandMatrix(matrix []MatrixVar) (variants []Variant, dropped int) {
 				if base.Label != "" {
 					label = base.Label + ", " + kv
 				}
-				next = append(next, Variant{Label: label,
-					Vars: append(slices.Clone(base.Vars), kv)})
+				next = append(next, Variant{
+					Label: label,
+					Vars:  append(slices.Clone(base.Vars), kv),
+				})
 			}
 		}
 		acc = next

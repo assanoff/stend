@@ -224,14 +224,15 @@ type resultRow struct {
 
 // CreateRun records a new run with a new id, running, executed by n.PID. A
 // run on a stand that already has a live run is refused (ErrConflict,
-// naming that run); a project the history does not know is ErrNotFound.
+// naming that run); a project the history does not know is ErrNotFound, and a
+// run without a directory or a process is ErrInvalid.
 func (s *Store) CreateRun(ctx context.Context, n NewRun) (Run, error) {
 	if err := n.validate(); err != nil {
 		return Run{}, err
 	}
 	id := hurl.NewRunID()
 	var r Run
-	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
+	err := s.write(ctx, func(tx *dbx.Tx, now time.Time) error {
 		_, err := dbx.NamedQueryOne[int64](ctx, tx,
 			`SELECT id FROM projects WHERE id = :id`,
 			map[string]any{"id": n.ProjectID})
@@ -254,13 +255,12 @@ func (s *Store) CreateRun(ctx context.Context, n NewRun) (Run, error) {
 }
 
 // insertRun inserts the run n with id, running by n.PID from now on.
-func insertRun(ctx context.Context, tx *dbx.Tx, id string, n NewRun,
-	now int64) error {
+func insertRun(ctx context.Context, tx *dbx.Tx, id string, n NewRun, now time.Time) error {
 	arg := map[string]any{
 		"id": id, "project_id": n.ProjectID, "dir": n.Dir,
 		"stand": n.Stand, "name": n.Name, "status": Running,
 		"trigger": TriggerCLI, "revision": n.Revision, "dirty": n.Dirty,
-		"stend_version": n.StendVersion, "pid": n.PID, "now": now,
+		"stend_version": n.StendVersion, "pid": n.PID, "now": millis(now),
 	}
 	return dbx.NamedExec(ctx, tx, `INSERT INTO runs (id, project_id, dir,
 stand, name, status, trigger, revision, dirty, stend_version, pid, alive_at,
@@ -272,8 +272,7 @@ created_at, started_at, updated_at) VALUES (:id, :project_id, :dir, :stand,
 // standFree returns ErrConflict when stand, a stand of a project with a
 // manifest, has a running run; runs that lost their process are marked
 // interrupted first. Runs without a stand never conflict.
-func standFree(ctx context.Context, tx *dbx.Tx, stand string,
-	now int64) error {
+func standFree(ctx context.Context, tx *dbx.Tx, stand string, now time.Time) error {
 	if stand == "" {
 		return nil
 	}
@@ -295,9 +294,8 @@ ORDER BY created_at, rowid LIMIT 1`, map[string]any{"stand": stand})
 
 // SetTotal records the number of file runs the running run id has to go,
 // once it knows them. It tells whether it did: false when the run is not
-// running.
-func (s *Store) SetTotal(ctx context.Context, id string,
-	total int) (bool, error) {
+// running. A negative total is ErrInvalid.
+func (s *Store) SetTotal(ctx context.Context, id string, total int) (bool, error) {
 	if total < 0 {
 		return false, errorf(ErrInvalid, "a run has no total %d", total)
 	}
@@ -310,9 +308,8 @@ WHERE id = :id AND status = 'running'`, map[string]any{
 // AddResult records the result of the next file run of the running run id
 // and counts it as passed or failed; the store sets its Seq and TestID. It
 // tells whether it did: false when the run is not running, and then
-// nothing changes.
-func (s *Store) AddResult(ctx context.Context, id string,
-	res Result) (bool, error) {
+// nothing changes. A result without its file is ErrInvalid.
+func (s *Store) AddResult(ctx context.Context, id string, res Result) (bool, error) {
 	if res.File == "" {
 		return false, errorf(ErrInvalid, "a result needs its file")
 	}
@@ -327,13 +324,17 @@ func (s *Store) AddResult(ctx context.Context, id string,
 		"pass": pass, "fail": fail,
 	}
 	var added bool
-	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
-		arg["now"] = now
+	err := s.write(ctx, func(tx *dbx.Tx, now time.Time) error {
+		arg["now"] = millis(now)
 		n, err := dbx.NamedExecRowsAffected(ctx, tx, `UPDATE runs
 SET passed = passed + :pass, failed = failed + :fail, updated_at = :now
 WHERE id = :id AND status = 'running'`, arg)
-		if added = n > 0; err != nil || !added {
+		if err != nil {
 			return err
+		}
+		added = n > 0
+		if !added {
+			return nil
 		}
 		return dbx.NamedExec(ctx, tx, `INSERT INTO results (run_id, seq, file,
 test_id, variant, ok, time_ms, asserts_ok, asserts) VALUES (:id,
@@ -355,9 +356,9 @@ WHERE id = :id AND status = 'running' AND pid = :pid`, map[string]any{
 
 // FinishRun ends the running run id with status, a final one, and the
 // error that ended it ("" for none). It tells whether it ended the run:
-// false when the run was no longer running, and then nothing changes.
-func (s *Store) FinishRun(ctx context.Context, id string, status Status,
-	msg string) (bool, error) {
+// false when the run was no longer running, and then nothing changes. A
+// status that is not final is ErrInvalid.
+func (s *Store) FinishRun(ctx context.Context, id string, status Status, msg string) (bool, error) {
 	if !status.Final() {
 		return false, errorf(ErrInvalid, "a run cannot end %s", status)
 	}
@@ -369,14 +370,16 @@ WHERE id = :id AND status = 'running'`, map[string]any{
 
 // updateRunning runs the update q of a running run with arg and the time
 // of the store, and tells whether it changed a row.
-func (s *Store) updateRunning(ctx context.Context, q string,
-	arg map[string]any) (bool, error) {
+func (s *Store) updateRunning(ctx context.Context, q string, arg map[string]any) (bool, error) {
 	var changed bool
-	err := s.write(ctx, func(tx *dbx.Tx, now int64) error {
-		arg["now"] = now
+	err := s.write(ctx, func(tx *dbx.Tx, now time.Time) error {
+		arg["now"] = millis(now)
 		n, err := dbx.NamedExecRowsAffected(ctx, tx, q, arg)
+		if err != nil {
+			return err
+		}
 		changed = n > 0
-		return err
+		return nil
 	})
 	return changed, err
 }
@@ -389,12 +392,12 @@ func (s *Store) updateRunning(ctx context.Context, q string,
 // that call it before they read wait on no writer.
 func (s *Store) InterruptStale(ctx context.Context) (int, error) {
 	stale, err := dbx.NamedQueryOne[bool](ctx, s.db, `SELECT EXISTS (
-SELECT 1 FROM runs WHERE `+staleRuns+`)`, staleArgs(millis(s.now())))
+SELECT 1 FROM runs WHERE `+staleRuns+`)`, staleArgs(s.now()))
 	if err != nil || !stale {
 		return 0, err
 	}
 	var n int64
-	err = s.write(ctx, func(tx *dbx.Tx, now int64) error {
+	err = s.write(ctx, func(tx *dbx.Tx, now time.Time) error {
 		var err error
 		n, err = interruptStale(ctx, tx, now)
 		return err
@@ -408,18 +411,19 @@ const staleRuns = `status = 'queued'
   OR status = 'running' AND (alive_at IS NULL OR alive_at < :stale)`
 
 // staleArgs returns the arguments of staleRuns and interruptStale at now.
-func staleArgs(now int64) map[string]any {
-	return map[string]any{"now": now,
-		"stale": now - StaleAfter.Milliseconds(),
+func staleArgs(now time.Time) map[string]any {
+	return map[string]any{
+		"now":   millis(now),
+		"stale": millis(now.Add(-StaleAfter)),
 		"after": int64(StaleAfter / time.Second),
 		// Not in the statement, where its colon would name a parameter.
-		"unstarted": "it never started: stend has no queue any more"}
+		"unstarted": "it never started: stend has no queue any more",
+	}
 }
 
 // interruptStale marks the runs of staleRuns at now interrupted, a running
 // one ended at its last heartbeat, and returns how many it marked.
-func interruptStale(ctx context.Context, tx *dbx.Tx,
-	now int64) (int64, error) {
+func interruptStale(ctx context.Context, tx *dbx.Tx, now time.Time) (int64, error) {
 	return dbx.NamedExecRowsAffected(ctx, tx, `UPDATE runs
 SET status = 'interrupted',
   error = CASE status
@@ -430,7 +434,7 @@ SET status = 'interrupted',
 WHERE `+staleRuns, staleArgs(now))
 }
 
-// Run returns the run id with its results.
+// Run returns the run id with its results; an unknown run is ErrNotFound.
 func (s *Store) Run(ctx context.Context, id string) (Run, error) {
 	r, err := runByID(ctx, s.db, id)
 	if err != nil {
@@ -466,15 +470,12 @@ FROM runs WHERE id = :id`, map[string]any{"id": id})
 // base32 text.
 const idChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
-// shownIDs is how many runs RunID names when a prefix is the start of
-// several.
-const shownIDs = 5
-
 // RunID returns the id of the run that prefix names, as a person types it:
 // the whole id or the start of it, in either case. A prefix that starts no
 // id is ErrNotFound; one that starts several is ErrInvalid, naming some of
 // them.
 func (s *Store) RunID(ctx context.Context, prefix string) (string, error) {
+	const shownIDs = 5 // how many runs the error of an ambiguous prefix names
 	p := strings.ToUpper(prefix)
 	if p == "" {
 		return "", errorf(ErrInvalid, "a run id is needed")
@@ -564,8 +565,7 @@ const timedRuns = 100
 // took, all its matrix variants, in the newest run that has it, of the
 // newest timedRuns that ran their suites to the end, passed or failed. A run
 // may be of a part of the suites, so the times may be of several runs.
-func (s *Store) FileTimes(ctx context.Context,
-	projectID int64) (map[string]int, error) {
+func (s *Store) FileTimes(ctx context.Context, projectID int64) (map[string]int, error) {
 	type fileTime struct {
 		File string `db:"file"`
 		MS   int    `db:"ms"`
@@ -640,8 +640,7 @@ FROM envs WHERE updated_at >= :since ORDER BY updated_at, id`,
 }
 
 // queryRuns returns the runs of the query q of runRows with arg.
-func queryRuns(ctx context.Context, db dbx.Querier, q string,
-	arg map[string]any) ([]Run, error) {
+func queryRuns(ctx context.Context, db dbx.Querier, q string, arg map[string]any) ([]Run, error) {
 	rows, err := dbx.NamedQueryList[runRow](ctx, db, q, arg)
 	if err != nil {
 		return nil, err
