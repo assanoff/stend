@@ -2,7 +2,7 @@
 
 > **Status, 2026-12-27.** The design of a platform, written on 2026-12-15 and last changed on
 > 2026-12-19. stend does not become one: it tests a service, and [ROADMAP.md](../../ROADMAP.md) says
-> what is planned now. Below, "phase" and "server" are those of the old plan.
+> what is planned now. Below, "phase", "server" and "today" are those of the old plan.
 >
 > - **Built and in the code:** `.stend/` and its manifest, sources on this machine, stands and the
 >   compose driver, the history in `~/.stend/`, `stend server` as a viewer of it, the proxy to the UI

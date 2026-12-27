@@ -21,9 +21,9 @@ stend run 03.prices/01.request.hurl   # run one file or suite, without resets
 | recorded in the [history](history.md) | yes | yes | no | no |
 | runs a part | `--only` | `--only` | its argument | a suite or a file |
 
-`--report` leaves the [HTML report and `junit.xml`](reports.md), `-v` prints verbose hurl output,
-`--name N` tests a [copy](stands.md#named-copies). Exit code 0 means that every file passed.
-Ctrl-C stops the run.
+`--report` leaves the [HTML report and `junit.xml`](reports.md), `-v` prints verbose hurl output (not
+together with `--report`, which wins), `--name N` tests a [copy](stands.md#named-copies). Exit code
+0 means that every file passed. Ctrl-C stops the run.
 
 `stend run` looks a suite or a file up in the working directory, then in `dir` and in `tests/` of
 `dir`. It runs on the data that is there; for a run with resets use `--only`.
@@ -80,7 +80,8 @@ scenarios/
 ```
 
 A suite is any directory under `tests/` with `*.hurl` files; the `NN.` prefix only fixes the order.
-See [examples/basic](../examples/basic/tests/) for three suites.
+See [examples/basic](../examples/basic/tests/) for four suites. A line that starts with `#` in
+`suite.list`, `.suiteignore` and `suite.conf` is a comment.
 
 ## Write a test
 
@@ -202,7 +203,8 @@ the suite would run on half of the data.
 
 ## Matrix
 
-A matrix runs the suite once for every combination, 64 at most, each with the resets:
+A matrix runs the suite once for every combination, each with the resets. Combinations over 64 are
+left out with a warning.
 
 ```ini
 env = FEATURE_X           # keys that are environment of the service

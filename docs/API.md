@@ -43,6 +43,9 @@ Enabled modules.
 }
 ```
 
+The `ui_path` of the mock server is wrong today, `/plugins/mockserver`: its page is
+`/api/mockserver`.
+
 ### `GET /api/health`
 
 Health of all enabled modules: **200** when all are healthy, **503** otherwise. The querier pings
@@ -58,7 +61,7 @@ the database; the other modules report whether they initialised.
 {"name": "stend", "version": "v0.1.0", "plugins_count": 5}
 ```
 
-`name` and `version` are fixed strings; use `stend version` for the build version.
+`version` is that of the build, as `stend version` prints it on the same binary.
 
 ### `GET /api/sleep?pause=<seconds>`
 
@@ -263,7 +266,7 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 |---|---|---|---|
 | `GET /mocks` (only under `/api`) | `session`, `id` | - | mocks of the session (or the one with `id`) |
 | `POST /mocks` | `reset=true`, `session=<name>` | Mock or list of Mocks | all mocks of the current session |
-| `PUT /mocks/{id}` | `session` | Mock | the updated mock; **404** unknown id |
+| `PUT /mocks/{id}` | `session` | Mock | the updated mock; it keeps its `context` when the body has none; **404** unknown id |
 | `DELETE /mocks/{id}` | `session` | - | **204** |
 | `POST /mocks/lock` | - | list of mock ids | the affected mocks |
 | `POST /mocks/unlock` | - | list of mock ids | the affected mocks |
@@ -287,10 +290,10 @@ Details:
   An object with dotted keys, such as `{"request.path": "/x"}`, and a form-encoded body are a short
   form. It has only `request.method` (default `GET`), `request.path`, `response.status`,
   `response.body` and `context.times`.
-- `GET /history` filters: `path` is a regular expression on the request path, `method` an exact
-  method, `status` an exact response status, `only_failed=true` keeps responses with status 400
-  and above. `limit` keeps the first N matching entries in arrival order: 200 by default, values
-  outside 1-1000 fall back to 200.
+- `GET /history` filters: `path` is a regular expression on the request path, `method` a method
+  in any case, `status` an exact response status, `only_failed=true` keeps responses with status
+  400 and above. `limit` keeps the first N matching entries in arrival order: 200 by default,
+  values outside 1-1000 fall back to 200.
 - `POST /reset` removes all sessions and their history and starts a new session that keeps the
   locked mocks; with `force=true` locked mocks are dropped too.
 
@@ -364,14 +367,16 @@ duration strings such as `250ms`. Header values may be a string or a list. The s
 - Matchers: `ShouldEqual`, `ShouldNotEqual`, `ShouldMatch`, `ShouldNotMatch` (Go regular
   expressions), `ShouldContainSubstring`, `ShouldNotContainSubstring`, `ShouldStartWith`,
   `ShouldNotStartWith`, `ShouldEndWith`, `ShouldNotEndWith`, `ShouldBeEmpty`,
-  `ShouldNotBeEmpty`, `ShouldEqualJSON`, `ShouldResemble`, `ShouldNotResemble`,
-  `ShouldAlmostEqual`, `ShouldNotAlmostEqual`.
+  `ShouldNotBeEmpty`, `ShouldEqualJSON`, `ShouldResemble` and `ShouldNotResemble` (the same as
+  `ShouldEqual` and `ShouldNotEqual`). `ShouldAlmostEqual` and `ShouldNotAlmostEqual` are accepted
+  and never match.
 - `headers` and `query_params` map a name to one matcher or a list. Every listed name must be
   present, and every matcher of a name must match at least one of its values. Header names are
   compared in canonical form (`X-Request-Id`, not `x-request-id`).
-- `body` is either one matcher for the whole raw body, or a map from a dotted JSON path
-  (`customer.id`) to a matcher on the value at that path. A form-encoded body
-  (`application/x-www-form-urlencoded`) is converted to JSON first.
+- `body` is either one matcher for the whole raw body, or a map from a path in a JSON object to a
+  matcher on the value there, as text: `customer.id`, `items[0].sku`, `meta[a.b]` for a key with
+  dots. A path that is not there is the empty string. Of a form-encoded body
+  (`application/x-www-form-urlencoded`) every value is a list: `sku[0]`.
 - `path` is matched against the escaped request path, without the query string.
 
 ### 5.5 Mock engine (port 8080)
@@ -384,6 +389,8 @@ session. Newer mocks are checked first; the first match wins.
    `response` as written, `dynamic_response` rendered (5.8), or `proxy` forwarded (5.9).
 3. The delay is applied: a fixed value, or a random value between `min` and `max`.
 
+A mock that fails to give its answer (601, 602, 603) keeps its `times`.
+
 Status codes of the engine itself:
 
 | Status | Meaning | Body |
@@ -393,9 +400,9 @@ Status codes of the engine itself:
 | 601 | dynamic response failed | `{"message": "Error during template engine execution: ...", "request": {...}}` |
 | 602 | proxy request failed | `{"message": "Error during request redirection: ...", "request": {...}}` |
 | 603 | a gRPC call has no answer (5.10); only in the history | `{"message": "Error during gRPC answering: ...", "request": {...}}` |
-| 600 | internal error | `{"message": "...", "request": {...}}` |
 
-Every request is recorded in the session history, matched or not.
+Every request is recorded in the session history, matched or not. The exception is a mock with a
+`status` that HTTP does not have, such as 42: the client gets an empty 500 and the history nothing.
 
 ### 5.6 History entry
 
@@ -421,7 +428,7 @@ Typical assertion in Hurl:
 
 ```hurl
 GET http://{{stend_host}}/api/mockserver/api/history
-[QueryStringParams]
+[Query]
 path: ^/v1/payments$
 method: POST
 HTTP 200
@@ -451,7 +458,8 @@ jsonpath "$[0].request.body.order_id" == 42
 ### 5.8 Dynamic responses
 
 `dynamic_response: {engine, script}`. The script produces a whole response: `status`, `headers`,
-`body`, optional `delay`.
+`body`, optional `delay`: a duration in YAML, nanoseconds in JSON, `{min = ..., max = ...}` of
+either in Lua.
 
 | Engine | Script output |
 |---|---|
@@ -557,7 +565,7 @@ A mock answers it with the same fields as an HTTP request:
     headers: { Authorization: Bearer secret }
     body:
       sku: gold-tea
-      deliverTo.city: Almaty
+      deliverTo.city: Berlin
       lines[0].quantity: { matcher: ShouldMatch, value: "^[1-9]$" }
   response:
     headers: { x-request-id: r-42 }
@@ -905,8 +913,7 @@ it.
 - Run ids are 16 characters of `[A-Z2-7]`; the API takes whole ids only (the CLI also takes the
   start of one). Environment ids are `stend-<project>[_<name>]`.
 - Before it reads runs, the server marks `interrupted` the running runs whose process gave no
-  heartbeat for 60 seconds, so none of them shows `running`, and the runs that the queue of
-  stend v0.7 left waiting.
+  heartbeat for 60 seconds, so none of them shows `running`.
 - Every request is access-logged (JSON on stdout); a panicking handler returns 500.
 
 ### 12.2 `GET /health`
@@ -915,9 +922,8 @@ it.
 {"pid": 41237}
 ```
 
-`pid` is the process of the server: `stend server
-status`, `stop` and `restart` tell by it that the server `server.json` of stend's home names is the
-one that answers.
+`pid` is the process of the server. `stend server status`, `stop` and `restart` compare it with
+`server.json` of stend's home, to know that the server which answers is the one named there.
 
 ### 12.3 Projects
 
@@ -988,19 +994,20 @@ Hides the project from `GET /api/projects`; its runs stay, and its next run brin
 | Field | Meaning |
 |---|---|
 | `stand`, `name` | the stand, `stend-<project>[_<name>]`, and its copy name (`""` for the default stand); both `""` for a run without a manifest |
-| `status` | `running`, `passed`, `failed`, `aborted`, `interrupted`, or `canceled` for a run canceled in stend v0.7 |
-| `trigger` | `cli`: `stend suite` or `stend test`; `rerun` or `ui` for a run that the agent of stend v0.7 executed |
-| `rerun_of` | the run that such a run repeats; omitted for none |
+| `status` | `running`, `passed`, `failed`, `aborted` or `interrupted` |
+| `trigger` | `cli`: `stend suite` or `stend test` |
 | `revision`, `dirty` | git `HEAD` of the sources (`""` outside git) and whether tracked files had changes, when it started |
 | `total`, `passed`, `failed` | file runs: files times matrix variants |
 | `pid` | the process that executes it |
 | `error` | why it ended `aborted` or `interrupted`, or why a run that `passed` or `failed` has no whole report; omitted when empty |
-| `started_at` | omitted for a run of stend v0.7 that never left the queue |
 | `finished_at` | omitted until it ends |
 | `updated_at` | its latest write |
 
 A run leaves `running` once: `passed`, `failed`, `aborted` (an error or Ctrl-C) or
 `interrupted` (no heartbeat for 60 seconds).
+
+Runs of an [older stend](history.md#what-is-recorded) may also have the status `canceled`, the
+trigger `rerun` or `ui`, `rerun_of` (the run they repeat), a `log.txt`, and no `started_at`.
 
 #### `GET /api/runs?project=&status=&limit=`
 
@@ -1036,10 +1043,9 @@ An environment is a stand a run of a manifest ran on.
 
 - `dir`, `name`: the project directory of its last run and its copy name.
 - `state`: looked up on this machine when asked, four stands at a time and 10 seconds at most a
-  stand: `up` (its sidecar
-  runs), `down` (not up), `foreign` (its containers are those of another checkout) or `error`
-  (its manifest does not load, its directory is gone or is now another project, or Docker does
-  not answer). `message` says why it is not up; omitted when up.
+  stand: `up` (its sidecar runs), `down` (not up), `foreign` (its containers are those of another
+  checkout) or `error` (its manifest does not load, its directory is gone or is now another
+  project, or Docker does not answer). `message` says why it is not up; omitted when up.
 
 #### `GET /api/envs`
 
@@ -1051,13 +1057,13 @@ An environment is a stand a run of a manifest ran on.
 |---|---|
 | `GET /runs/{id}/report/...` | the copy of the HTML report of the run, `index.html` and `report.json` among them |
 | `GET /runs/{id}/coverage/...` | the copy of its coverage report |
-| `GET /runs/{id}/log.txt` | the output of a run of the agent of stend v0.7, `text/plain; charset=utf-8` |
+| `GET /runs/{id}/log.txt` | the output of a run of an older stend, `text/plain; charset=utf-8` |
 
 The files are those of `~/.stend/runs/<id>/`, until `--retention` removes them. Answers carry
 `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox allow-scripts`: a page
 of a run runs its scripts in an origin of its own, so it cannot use the API of the server. A
-run id of another form, a file that is not kept, or a path
-or symbolic link that leads out of the directory of the run is a plain-text **404**.
+run id of another form, a file that is not kept, or a path or symbolic link that leads out of the
+directory of the run is a plain-text **404**.
 
 ### 12.7 The UI of a stand
 
@@ -1095,7 +1101,8 @@ headers, as curl, hurl and stend send, pass. A browser that sends neither header
 apart and passes too.
 
 When the UI cannot be shown, the answer is an HTML page that says why, with the command that
-starts it (`stend -C <dir> up [--name N]`), and that loads again every 5 seconds (`Cache-Control: no-store`):
+starts it (`stend -C <dir> up [--name N]`), and that loads again every 5 seconds
+(`Cache-Control: no-store`):
 
 - **404** a stand the history does not know;
 - **503** a stand that is not up, one of another checkout, or a server that is stopping;

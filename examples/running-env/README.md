@@ -10,8 +10,8 @@ stend suite --url http://localhost:18081   # every suite; resets through that st
 docker compose down -v
 ```
 
-`tests/*/vars.env` holds the addresses. stend warns that its UI will not show the run: the
-container has no copy of the tests.
+`tests/*/vars.env` holds the addresses. stend says that its UI does not show the run: the container
+has no copy of the tests.
 
 ## A smoke test after a deploy
 
@@ -25,7 +25,7 @@ docker compose -p example-staging down -v
 ```
 
 The exit code is 1 when a file fails, and `stend runs list` shows the run. The suite has no resets,
-so nothing has to answer at `--url`; without a stend there is one more warning. Without `--only`
+so nothing has to answer at `--url`; without a stend there is a warning. Without `--only`
 `stend suite` would run `02.orders` too, which empties a table: keep that to test environments.
 
 ## A Kubernetes namespace

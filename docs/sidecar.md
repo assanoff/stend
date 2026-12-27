@@ -3,6 +3,10 @@
 The sidecar is stend inside the stand: the mock server, access to the database and the broker, and
 the UI. Tests reach it over HTTP, you reach it with the client commands and a browser.
 
+It has no authentication: whoever reaches its port can run SQL, publish messages and change the
+mocks. `stend up` publishes that port on 127.0.0.1 only. [SECURITY.md](../SECURITY.md) says what
+else to keep in mind.
+
 ## Use it from the command line
 
 ```sh
@@ -108,7 +112,7 @@ is in the headers `grpc-status` and `grpc-message`, and its body is the list of 
 - request:
     path: /prices.v1.Prices/Get
   response:
-    body: '{"priceCents": "45000", "currency": "KZT"}'
+    body: '{"priceCents": "45000", "currency": "EUR"}'
 
 # Newer mocks win, so the general one comes first.
 - request:
@@ -327,6 +331,9 @@ stend serve --initial-mocks mocks/mocks.yml
 `stend serve` is what runs in the sidecar. Alone it is a mock server for a frontend or a mobile
 client ([examples/mocks-only](../examples/mocks-only/)), or a container beside an environment stend
 did not start ([examples/running-env](../examples/running-env/)). It logs JSON on stdout.
+
+Run by hand it listens on every address of the machine, ports 8080 and 8081: do so only on a network
+you trust.
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|

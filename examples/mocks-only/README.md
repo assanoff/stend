@@ -8,6 +8,9 @@ free.
 stend serve --initial-mocks mocks/mocks.yml
 ```
 
+It listens on every address of the machine and has no authentication: run it only on a network you
+trust.
+
 In another terminal:
 
 ```sh
@@ -16,7 +19,7 @@ curl -H 'Content-Type: application/json' -d '{"product_id": 7}' http://localhost
 curl -H 'Content-Type: application/json' -d '{"product_id": 13}' http://localhost:8080/orders
 ```
 
-The same without stend on this machine, on other ports:
+The same without stend on this machine, on other ports and on 127.0.0.1 only:
 
 ```sh
 docker run --rm -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \

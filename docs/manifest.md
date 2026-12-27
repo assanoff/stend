@@ -22,8 +22,9 @@ never overwrites a file, and stops when there is a manifest here or above.
 |---|---|
 | `project` | from the name of the directory |
 | `dir` | `.` when `tests/` holds hurl files or with `--source`, else `e2e`. An `e2e/` without `tests/` belongs to another tool: init stops, and `--dir` names another directory |
-| the application | the only service with `build`, else the one `--app` names |
-| `app.port` | the first port of the application |
+| the application | the service `--app` names, else the only one with `build` |
+| `app.port` | the first port of the application, else 8080 with a `TODO` |
+| `stend.service` | the service `stend`, or one with an image of stend, when the compose files have it |
 | `stend.postgres`, `stend.rabbitmq` | from the services with the images `postgres` and `rabbitmq`; a password taken from a variable stays a variable |
 | `env_files` | `.env`, when there is one |
 | a smoke test | `tests/01.smoke/01.app.hurl`, when `tests/` has no hurl files |
@@ -110,7 +111,7 @@ vars:
 | `project` | | lowercase letters, digits and hyphens, not a hyphen first; names the stands |
 | `dir` | `.` | holds `tests/`, `mocks/`, `scenarios/` and `seeds/` |
 | `source` | | the sources of the application: a path or `{ git: <url> }` (see [Sources](#sources)) |
-| `env_files` | none | files with the variables for `${VAR}` here and in the compose files |
+| `env_files` | none | files with the variables for `${VAR}` here and in the compose files, written as compose reads them |
 | `build.run`, `build.env` | none | commands that build on this machine, and their variables (see [Build](#build)) |
 | `compose.files` | those compose finds itself | the compose files |
 | `compose.env` | none | variables of the compose files; they win over the environment and `env_files` |

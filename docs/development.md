@@ -21,8 +21,9 @@ go test ./internal/core ./internal/cli ./internal/ui/shell \
   $(go list ./internal/plugins/... | grep -v /templates) -update
 ```
 
-`docker-compose.yml` starts stend with every module on, and the PostgreSQL, RabbitMQ and
-Centrifugo they need. For a `stend serve` from source start only these three,
+`docker-compose.yml` starts stend with the querier, publisher, consumer and websocket modules on,
+and the PostgreSQL, RabbitMQ and Centrifugo they need. It publishes its ports on
+127.0.0.1 only. For a `stend serve` from source start only these three,
 `docker compose up -d postgres rabbitmq centrifugo`, and copy the `*.example` files of the modules
 you want to the same names without `.example`.
 

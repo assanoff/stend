@@ -12,7 +12,7 @@ stend runs show jqc2                 # one run, by its id or the start of it, in
 
 `list` prints id, project and copy, status, passed and failed files, start and duration. `show`
 prints the inputs of a run, its results by suite with the failed files first, and the paths of its
-report, coverage report and log.
+report and coverage report.
 
 | Status | Meaning |
 |---|---|
@@ -21,14 +21,10 @@ report, coverage report and log.
 | `failed` | a file failed |
 | `aborted` | an error stopped it: no suites, a stand that is not up, Ctrl-C |
 | `interrupted` | its process went away |
-| `canceled` | only of stend v0.7: `stend cancel` stopped it |
 
 The process that executes a run renews its heartbeat every 10 seconds. A run whose heartbeat is
 older than 60 seconds is marked interrupted by whoever notices first: a command of the history,
 `stend server` or its pages.
-
-stend v0.7 had a queue of runs and an agent that executed it. Their runs stay in the history. One
-that still waited in the queue never starts: it is marked interrupted too.
 
 ## What is recorded
 
@@ -49,13 +45,14 @@ matrix variant. Its id is the one the Hurl page of its stend shows.
   runs/<id>/
     report/              a copy of the report, with --report
     coverage/            a copy of the coverage report, when the run built one
-    log.txt              only of a run of the agent of stend v0.7: its output
 ```
 
 - The files are copied when the run ends, after its coverage report. Without a manifest hurl adds to
   the `report/` of the project, so the copy may hold earlier runs too; `stend runs show` says so.
 - Without a manifest a project is named after its directory. Its runs join the project of that
   name, but do not change the directory of a project with a manifest.
+- A history begun by an older stend may hold runs that its server started: some with the status
+  `canceled`, some with their output in `log.txt`. One that never started is marked interrupted.
 - `stend server` removes `runs/<id>/` of the runs that ended more than `--retention` ago, at start
   and then every 24 hours. The runs and their results stay in `stend.db`. Nothing else removes them.
 

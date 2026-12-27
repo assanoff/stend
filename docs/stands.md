@@ -40,7 +40,7 @@ the broker stay warm.
 |---|---|
 | `--name NAME` | start a [copy](#named-copies) |
 | `--source DIR` | the [sources](manifest.md#sources) of the application |
-| `--fixed-ports` | publish the ports as the compose files write them |
+| `--fixed-ports` | publish the ports as the compose files write them, which may open them to the network |
 | `--no-cover` | build and run without [coverage](reports.md#coverage) |
 
 The stand remembers `--source`, `--fixed-ports` and `--no-cover`, and the other commands use them
@@ -152,6 +152,10 @@ compose project with containers it did not start.
   not run the build of another.
 - Every service gets the label `stend.io/managed=true`.
 
+Of the variables of compose itself, `COMPOSE_PROFILES` counts; `COMPOSE_FILE`,
+`COMPOSE_PROJECT_NAME`, `COMPOSE_ENV_FILES` and `COMPOSE_DISABLE_ENV_FILE` are ignored, as the
+manifest says these things.
+
 ## The sidecar in the stand
 
 When the compose files have no service `stend.service`, stend adds the sidecar. It:
@@ -167,9 +171,10 @@ An application with `network_mode` or only external networks needs a sidecar in 
 
 ### Describe the sidecar yourself
 
-A sidecar in the compose files is used as it is. stend runs `sh` and `hurl` in it, in
-`/opt/stend`, so it must run the image of stend, mount `tests/` of `dir` at `/opt/stend/tests` and
-publish `stend.port`. Its config files and the variables of its UI runs are its own:
+A sidecar in the compose files is used as it is; stend only mounts the report directory into it,
+read-only, for the UI. stend runs `sh` and `hurl` in it, in `/opt/stend`, so it must run the image
+of stend, mount `tests/` of `dir` at `/opt/stend/tests` and publish `stend.port`. Its config files
+and the variables of its UI runs are its own:
 
 ```yaml
 services:

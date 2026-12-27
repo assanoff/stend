@@ -19,5 +19,5 @@ and stend itself, started by docker compose. Tests are [Hurl](https://hurl.dev) 
 stend has no authentication, runs any SQL and can exec into containers. It is a tool for local
 runs and CI: never expose it to an untrusted network.
 
-For contributors: [development.md](development.md), [design](design/), [plans](plans/),
-[backlog](backlog/).
+For contributors: [development.md](development.md), [ROADMAP.md](../ROADMAP.md), the
+[design](design/server.md) of the stands and the server, [plans](plans/), [backlog](backlog/).

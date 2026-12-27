@@ -35,7 +35,7 @@ stend down -v    # removes the stand
 the suites on four copies of the stand. `stend check` lists what the manifest still lacks.
 
 A test mocks the external API, calls the service and checks the database (it is the service of
-[examples/basic](examples/basic/)):
+[examples/basic](examples/basic/), whose manifest sets `host` and `stend_host`):
 
 ````hurl
 POST http://{{stend_host}}/api/mockserver/api/mocks
