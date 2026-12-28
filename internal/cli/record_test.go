@@ -234,6 +234,7 @@ echo "ran $file"
 echo "progress of $file" >&2
 if [ -n "$report" ]; then
 	mkdir -p "$report" && echo "<html>$file</html>" >"$report/index.html"
+	echo "[]" >"$report/report.json"
 fi
 case "$file" in *bad*) exit 4 ;; esac
 exit 0

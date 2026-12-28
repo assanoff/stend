@@ -49,7 +49,7 @@ func runStend(t *testing.T, dir string, env []string,
 	cmd.Dir = dir
 	cmd.Env = append([]string{"STEND_TEST_EXECUTE=1",
 		"STEND_HOME=" + t.TempDir(), "HOME=" + t.TempDir(),
-		"PATH=" + os.Getenv("PATH")}, env...)
+		"TMPDIR=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}, env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
