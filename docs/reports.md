@@ -39,7 +39,8 @@ GitLab takes it as `artifacts:reports:junit`. [examples/ci](../examples/ci/) has
 and GitLab.
 
 hurl reports nothing of a file it cannot parse: such a file fails the run, but it is in none of
-the three files.
+the three files. A run of nothing but such files leaves no report, and in a stand removes the earlier
+one.
 
 ## When a run stops or the report is missing
 

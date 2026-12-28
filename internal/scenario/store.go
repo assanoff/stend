@@ -32,13 +32,21 @@ func trimStart(text string) string {
 
 // Discover finds scenarios under <root>/scenarios (*.scenario.yaml files, sorted).
 func Discover(root string) ([]string, error) {
-	matches, err := filepath.Glob(filepath.Join(root, "scenarios",
-		"*.scenario.yaml"))
+	dir := filepath.Join(root, "scenarios")
+	entries, err := os.ReadDir(dir) // sorted by name
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(matches)
-	return matches, nil
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".scenario.yaml") {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
 }
 
 // Load reads and parses a scenario file.

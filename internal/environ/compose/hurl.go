@@ -270,8 +270,9 @@ func (h *Hurl) cleanUp(ctx context.Context, cmd ...string) error {
 }
 
 // CopyReport puts one report of the runs of h (see hurl.MergeReports) into
-// dir, in place of the report there (see replace); dir stays as it is when no
-// run left a report. The reports come out of the sidecar as one tar stream
+// dir, in place of the report there (see replace). When no run left a report, as
+// hurl leaves none of a file it cannot parse, the one there goes too: it is of
+// an earlier run, and would pass for the one of this. The reports come out of the sidecar as one tar stream
 // that stend writes out, so the files belong to the user, not to root of the
 // container. The coverage report dir/coverage stays as it is. The entries of
 // dir change, not dir itself: the sidecar of a stand mounts it.
@@ -280,9 +281,10 @@ func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
 	reports := slices.Clone(h.reports)
 	h.mu.Unlock()
 	if len(reports) == 0 {
-		return nil
+		return hurl.RemoveReport(dir)
 	}
-	return ReplaceReport(dir, func(tmp string) error {
+	found := false
+	err := ReplaceReport(dir, func(tmp string) error {
 		runs := filepath.Join(tmp, "runs")
 		if err := h.untarReports(ctx, runs); err != nil {
 			return err
@@ -295,13 +297,18 @@ func (h *Hurl) CopyReport(ctx context.Context, dir string) error {
 				parts = append(parts, p)
 			}
 		}
-		if len(parts) > 0 {
+		found = len(parts) > 0
+		if found {
 			if err := hurl.MergeReports(tmp, parts, nil); err != nil {
 				return err
 			}
 		}
 		return os.RemoveAll(runs)
 	})
+	if err != nil || found {
+		return err
+	}
+	return hurl.RemoveReport(dir)
 }
 
 // ReplaceReport puts the report that write writes into an empty directory

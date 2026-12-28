@@ -710,6 +710,9 @@ func TestHurl_CopyReport(t *testing.T) {
 		len(s.lines()) != 0 {
 		t.Fatalf("CopyReport without runs = %v, commands %q", err, s.lines())
 	}
+	if _, err := os.Stat(filepath.Join(dir, "index.html")); !os.IsNotExist(err) {
+		t.Errorf("the report of an earlier run stays: %v", err)
+	}
 	runWithReports(t, h, 10)
 	if err := h.CopyReport(t.Context(), dir); err != nil {
 		t.Fatal(err)
@@ -793,6 +796,7 @@ func TestHurl_CopyReport_Fails(t *testing.T) {
 		answer func(line string) reply
 		is     error
 		want   string
+		gone   []string // of the earlier report
 	}{
 		{
 			name:   "no report",
@@ -829,6 +833,7 @@ func TestHurl_CopyReport_Fails(t *testing.T) {
 			name: "runs without a report",
 			answer: sidecarRunning(reply{stdout: report(t,
 				tarEntry{name: "./1/", kind: tar.TypeDir})}),
+			gone: []string{"index.html"},
 		},
 	}
 	for _, tt := range tests {
@@ -846,6 +851,9 @@ func TestHurl_CopyReport_Fails(t *testing.T) {
 			}
 			if tt.is != nil && !errors.Is(err, tt.is) {
 				t.Errorf("error %v is not %v", err, tt.is)
+			}
+			for _, name := range tt.gone {
+				delete(old, name)
 			}
 			if got := files(t, dir); !maps.Equal(got, old) {
 				t.Errorf("report changed:\n got %q\nwant %q", got, old)

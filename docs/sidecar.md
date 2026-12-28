@@ -367,6 +367,9 @@ this machine; it has no authentication, so do so only on a network you trust. Th
 `STEND_HOST=0.0.0.0`, also for a `command:` of yours with other flags. An image of your own that only
 copies the binary has to set it too, or nothing outside the container reaches stend.
 
+When the port of the mocks is taken, `stend serve` ends with an error: calls to the mocks would go to
+whatever else listens there.
+
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
 | `--host` | `STEND_HOST` | `127.0.0.1` | the address to listen on, for both ports |

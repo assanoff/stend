@@ -36,15 +36,13 @@ func ExpandMatrix(matrix []MatrixVar) (variants []Variant, dropped int) {
 		return nil, 0
 	}
 
-	total := 1
-	for _, mv := range vars {
-		total *= len(mv.Values)
-	}
-
 	// start with one empty variant and "multiply" it by each variable in turn
 	// (the first variable is the outermost loop, so it changes slowest).
-	acc := []Variant{{}}
+	// Cut to the cap after each variable, the first variants stay the same, and
+	// every one of them has all variables.
+	acc, total := []Variant{{}}, 1
 	for _, mv := range vars {
+		total *= len(mv.Values)
 		next := make([]Variant, 0, len(acc)*len(mv.Values))
 		for _, base := range acc {
 			for _, val := range mv.Values {
@@ -59,13 +57,9 @@ func ExpandMatrix(matrix []MatrixVar) (variants []Variant, dropped int) {
 				})
 			}
 		}
-		acc = next
-		if len(acc) > MaxMatrixVariants {
-			acc = acc[:MaxMatrixVariants]
-			return acc, total - MaxMatrixVariants
-		}
+		acc = next[:min(len(next), MaxMatrixVariants)]
 	}
-	return acc, 0
+	return acc, total - len(acc)
 }
 
 // FilterMatrix splits the matrix into hurl variables and app env: keys listed

@@ -70,3 +70,21 @@ func TestLineStates(t *testing.T) {
 		t.Errorf("counts[6] = %d, want 0", counts[6])
 	}
 }
+
+func TestMetaFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a[b")
+	if got, err := MetaFiles(dir); err != nil || got != 0 {
+		t.Errorf("MetaFiles() without the directory = %d, %v, want 0", got, err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"covmeta.a", "covmeta.b", "covcounters.a.1.1"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := MetaFiles(dir); err != nil || got != 2 {
+		t.Errorf("MetaFiles() = %d, %v, want 2", got, err)
+	}
+}

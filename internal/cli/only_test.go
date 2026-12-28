@@ -291,3 +291,50 @@ func TestVars_Missing(t *testing.T) {
 		}
 	}
 }
+
+// TestSuite_ListTypo: a suite of tests/suite.list without files stops the run:
+// its tests were renamed, and would not run any more.
+func TestSuite_ListTypo(t *testing.T) {
+	srv, path := fakeStend(t)
+	root := t.TempDir()
+	writeTests(t, root, map[string]string{"01.s/01.a.hurl": "",
+		"01.s/suite.conf": "before = none\n", "suite.list": "01.s\n02.typo\n"})
+	r := runStend(t, root, []string{path, "STEND_HOME=" + t.TempDir()},
+		"suite", "--url", srv.URL)
+	const want = "tests/suite.list: 02.typo: no *.hurl files in "
+	if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, want) {
+		t.Errorf("exit %d\nstdout:\n%s\nstderr:\n%s\nwant 1 and %s", r.code,
+			r.stdout, r.stderr, want)
+	}
+}
+
+// TestSuite_WarnsOfTestsOutside: a run of all suites names the tests that are in
+// none, a run of a part does not.
+func TestSuite_WarnsOfTestsOutside(t *testing.T) {
+	files := map[string]string{"01.s/01.a.hurl": "",
+		"01.s/suite.conf": "before = none\n", "00.top.hurl": ""}
+	for i := range maxOutside + 1 {
+		files[fmt.Sprintf("02.g/sub/%02d.hurl", i)] = ""
+	}
+	for _, only := range [][]string{nil, {"01.s"}} {
+		ev := newEvents(t)
+		srv := newSidecar(t, ev, http.StatusOK)
+		root := t.TempDir()
+		writeTests(t, root, files)
+		tb := testbeds[0].new(t, root, ev, srv)
+		bedHome(t, tb)
+		tb.open(t, "")
+		c := &suiteCommand{URL: tb.url, Only: only}
+		if err := c.run(t.Context(), tb.tg); err != nil {
+			t.Fatal(err)
+		}
+		const want = "[WARN] in no suite, so not run: tests/00.top.hurl, " +
+			"tests/02.g/sub/00.hurl, "
+		got := tb.err.String()
+		if strings.Contains(got, want) != (only == nil) ||
+			strings.Contains(got, " and 2 more (") != (only == nil) {
+			t.Errorf("--only %q: stderr\n%s\nwant the warning only of a full run",
+				only, got)
+		}
+	}
+}

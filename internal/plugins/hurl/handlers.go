@@ -844,7 +844,10 @@ func (m *module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
 		if err != nil {
 			return nil, err
 		}
-		s := hurlcore.LoadSuite(svc.Dir, dir)
+		s, err := hurlcore.LoadSuite(svc.Dir, dir)
+		if err != nil {
+			return nil, err
+		}
 		s.Files, s.Matrix = []string{clean}, nil
 		return []hurlcore.Suite{s}, nil
 	}

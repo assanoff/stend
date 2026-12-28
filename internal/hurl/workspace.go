@@ -62,10 +62,11 @@ func DiscoverWorkspace(root string) (*Workspace, error) {
 }
 
 // discoverIfBundle returns the Collection if <dir>/tests exists and contains
-// at least one suite with *.hurl files; otherwise nil.
+// at least one suite with *.hurl files; otherwise nil. A suite that cannot be read
+// is not among them.
 func discoverIfBundle(dir string) *Collection {
-	col, err := Discover(dir)
-	if err != nil {
+	col, _ := Discover(dir)
+	if col == nil {
 		return nil
 	}
 	hasFiles := func(s Suite) bool { return len(s.Files) > 0 }

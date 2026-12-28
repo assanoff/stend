@@ -83,7 +83,10 @@ scenarios/
   checkout.scenario.yaml
 ```
 
-A suite is any directory under `tests/` with `*.hurl` files; the `NN.` prefix only fixes the order.
+A suite is a directory right in `tests/` with `*.hurl` files right in it; the `NN.` prefix only fixes
+the order. Other `*.hurl` files, those in `tests/` itself, in deeper directories or behind a symbolic
+link to a directory, do not run: a run of all suites warns of them. Name what is no test in
+`.suiteignore`. A suite of `suite.list` without `*.hurl` files is an error.
 See [examples/basic](../examples/basic/tests/) for four suites. A line that starts with `#` in
 `suite.list`, `.suiteignore` and `suite.conf` is a comment.
 

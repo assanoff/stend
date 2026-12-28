@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -29,6 +30,9 @@ import (
 	"strconv"
 	"strings"
 )
+
+// metaPrefix starts the names of the meta-data files of the counters.
+const metaPrefix = "covmeta."
 
 // Options are the inputs for building a report.
 type Options struct {
@@ -176,6 +180,26 @@ func Build(o Options) (Summary, error) {
 	return sum, nil
 }
 
+// MetaFiles returns the number of meta-data files in the counter directory dir,
+// none when it is not there: every binary built with -cover writes one, of its
+// own name, when it starts.
+func MetaFiles(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read the coverage data: %w", err)
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), metaPrefix) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // hasCounters checks that the directory has anything to parse at all and
 // explains what is missing: an empty GOCOVERDIR almost always means the
 // container was killed without SIGTERM and the counters were never flushed.
@@ -187,7 +211,7 @@ func hasCounters(dir string) error {
 	var meta, counters int
 	for _, e := range entries {
 		switch {
-		case strings.HasPrefix(e.Name(), "covmeta."):
+		case strings.HasPrefix(e.Name(), metaPrefix):
 			meta++
 		case strings.HasPrefix(e.Name(), "covcounters."):
 			counters++

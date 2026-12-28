@@ -958,6 +958,37 @@ func TestParallel_Report_NotCopied(t *testing.T) {
 	}
 }
 
+// TestReport_None: a run none of whose files left a report has none, and not
+// that of an earlier run: it prints no link and records no report.
+func TestReport_None(t *testing.T) {
+	for _, copies := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d stands", copies), func(t *testing.T) {
+			tc, _ := newReportCase(t, 0, noReset("01.s", "02.s"))
+			var reports fakeReports // empty: hurl wrote none
+			tc.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+				if cmd[0] == "tar" {
+					return reports.tar(cmd, s.Stdout)
+				}
+				return 0
+			}
+			c := parallelTest(copies)
+			c.Report = true
+			out, errOut, _ := tc.run(t, c)
+			if !strings.Contains(out, "SUITE: passed=4 failed=0 (files=4)\n") ||
+				strings.Contains(out, "[REPORT]") {
+				t.Errorf("stdout:\n%s\nwant no report\nstderr:\n%s", out, errOut)
+			}
+			if hurl.HasReport(filepath.Join(tc.root, ".stend", "state", "report")) {
+				t.Error("the report of an earlier run stays")
+			}
+			run := onlyRun(t, tc.tb.s.Home)
+			if hurl.HasReport(filepath.Join(tc.tb.s.Home, "runs", run.ID, "report")) {
+				t.Error("the history has the report of an earlier run")
+			}
+		})
+	}
+}
+
 // TestParallel_Report_NotMerged: a run whose files passed fails, as on one
 // stand, when the reports of its copies cannot be put together: a CI job
 // would else be green without a report, or with that of an earlier run.

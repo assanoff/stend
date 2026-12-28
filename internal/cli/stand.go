@@ -14,7 +14,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -453,15 +452,15 @@ func (s *manifestStand) counts() (bool, error) {
 		return false, nil
 	}
 	dir := s.env.CoverDir()
-	meta, err := filepath.Glob(filepath.Join(dir, "covmeta.*"))
+	binaries, err := coverage.MetaFiles(dir)
 	if err != nil {
 		return false, err
 	}
-	if len(meta) == 0 {
+	if binaries == 0 {
 		_, _ = fmt.Fprintf(s.stderr, "[INFO] coverage: no counters in %s: the "+
 			"application runs without coverage\n", dir)
 	}
-	return len(meta) > 0, nil
+	return binaries > 0, nil
 }
 
 // flushCounters stops and starts the application of the stand, so that it

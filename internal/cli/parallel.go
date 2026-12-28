@@ -175,6 +175,9 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target, copies
 	}
 	_, _ = fmt.Fprintf(s.stderr, "[INFO] %d suites on %d copies of the stand\n",
 		len(suites), len(copies))
+	if len(c.Only) == 0 {
+		warnOutside(s.stderr, t.root)
+	}
 	if err := c.bringUpCopies(ctx, s, copies); err != nil {
 		return "", err
 	}
@@ -253,7 +256,7 @@ func sumTotals(copies []*standCopy) suiteTotals {
 // mergeReports puts one report of the reports of copies in place of the
 // report in dir, in the order of suites as they were found, not in that in
 // which the copies ran them: two runs compare file by file. It tells whether
-// it did: without a file that ran, dir stays as it is.
+// it did: without a file that ran the report in dir, of an earlier run, goes.
 func mergeReports(dir string, copies []*standCopy, suites []hurl.Suite) (bool, error) {
 	var parts []hurl.ReportPart
 	for _, sc := range copies {
@@ -262,7 +265,7 @@ func mergeReports(dir string, copies []*standCopy, suites []hurl.Suite) (bool, e
 		}
 	}
 	if len(parts) == 0 {
-		return false, nil
+		return false, hurl.RemoveReport(dir)
 	}
 	err := compose.ReplaceReport(dir, func(tmp string) error {
 		return hurl.MergeReports(tmp, parts, suites)

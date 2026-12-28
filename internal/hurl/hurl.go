@@ -14,11 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,6 +108,7 @@ type MatrixVar struct {
 type Collection struct {
 	Root   string
 	Suites []Suite
+	Listed bool // tests/suite.list names the suites
 }
 
 // FileExists reports whether the path exists and is a file.
@@ -116,14 +117,23 @@ func FileExists(p string) bool {
 	return err == nil && !fi.IsDir()
 }
 
-// SortedHurlFiles returns the directory's *.hurl files sorted by name.
+// SortedHurlFiles returns the directory's *.hurl files sorted by name, none for
+// a directory that is not there.
 func SortedHurlFiles(dir string) ([]string, error) {
-	matches, err := filepath.Glob(filepath.Join(dir, "*.hurl"))
+	entries, err := os.ReadDir(dir) // sorted by name
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(matches)
-	return matches, nil
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && filepath.Ext(e.Name()) == ".hurl" {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
 }
 
 // Run runs `hurl --test --jobs 1 <file>` (+verbose/report, +vars.env if
@@ -393,55 +403,118 @@ func runResult(err error) (bool, error) {
 	return false, err
 }
 
-// Discover finds the suites under <root>/tests and fills in their reset
-// strategies from suite.conf.
+// Files of tests/ that choose the suites.
+const (
+	suiteList   = "suite.list"
+	suiteIgnore = ".suiteignore"
+)
+
+// Discover finds the suites under <root>/tests: those of tests/suite.list, in
+// its order and also without files, or without it the directories tests/*/ that
+// have *.hurl files, sorted, minus those of tests/.suiteignore. A suite that
+// cannot be read is an error, which comes with the collection of the others.
 func Discover(root string) (*Collection, error) {
-	names, err := discoverSuiteNames(root)
+	testsDir := filepath.Join(root, "tests")
+	list := filepath.Join(testsDir, suiteList)
+	listed := FileExists(list)
+	var names []string
+	var err error
+	if listed {
+		names, err = readListLines(list)
+	} else {
+		names, err = suiteDirs(testsDir)
+	}
 	if err != nil {
 		return nil, err
 	}
-	c := &Collection{Root: root}
+	c := &Collection{Root: root, Listed: listed}
+	var errs []error
 	for _, name := range names {
-		c.Suites = append(c.Suites, LoadSuite(root, name))
+		s, err := LoadSuite(root, name)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if listed || len(s.Files) > 0 {
+			c.Suites = append(c.Suites, s)
+		}
 	}
-	return c, nil
+	return c, errors.Join(errs...)
 }
 
 // LoadSuite returns the suite <root>/tests/<name> with its files and what its
 // suite.conf says, whether or not Discover lists it.
-func LoadSuite(root, name string) Suite {
+func LoadSuite(root, name string) (Suite, error) {
 	dir := filepath.Join(root, "tests", name)
 	s := parseConf(filepath.Join(dir, "suite.conf"))
 	s.Name = name
-	s.Files, _ = SortedHurlFiles(dir)
-	return s
+	var err error
+	s.Files, err = SortedHurlFiles(dir)
+	if err != nil {
+		return Suite{}, fmt.Errorf("read the suite %s: %w", name, err)
+	}
+	return s, nil
 }
 
-// discoverSuiteNames returns the names of the suites: those of
-// tests/suite.list, in its order, or without it the directories tests/*/ that
-// have *.hurl files, sorted, minus those of tests/.suiteignore.
-func discoverSuiteNames(root string) ([]string, error) {
-	testsDir := filepath.Join(root, "tests")
-	if list := filepath.Join(testsDir, "suite.list"); FileExists(list) {
-		return readListLines(list)
-	}
-	ignore := loadSuiteignore(filepath.Join(testsDir, ".suiteignore"))
-	entries, err := os.ReadDir(testsDir)
+// suiteDirs returns the names of the directories in testsDir, sorted, minus
+// those of its .suiteignore.
+func suiteDirs(testsDir string) ([]string, error) {
+	ignore := loadSuiteignore(filepath.Join(testsDir, suiteIgnore))
+	entries, err := os.ReadDir(testsDir) // sorted by name
 	if err != nil {
 		return nil, err
 	}
 	var names []string
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		if e.IsDir() && !ignore[e.Name()] {
+			names = append(names, e.Name())
 		}
-		files, _ := SortedHurlFiles(filepath.Join(testsDir, e.Name()))
-		if len(files) == 0 || ignore[e.Name()] {
-			continue
-		}
-		names = append(names, e.Name()) // ReadDir sorts them
 	}
 	return names, nil
+}
+
+// Outside returns the *.hurl files under <root>/tests that are in no suite, as
+// paths in root: those right in tests/, those deeper than a suite, and a link
+// to a directory with such files. What tests/.suiteignore names is left out, and
+// with tests/suite.list there are none: that says itself what runs.
+func (c *Collection) Outside() ([]string, error) {
+	if c.Listed {
+		return nil, nil
+	}
+	testsDir := filepath.Join(c.Root, "tests")
+	ignore := loadSuiteignore(filepath.Join(testsDir, suiteIgnore))
+	suites := map[string]bool{}
+	for _, s := range c.Suites {
+		suites[filepath.Join(testsDir, s.Name)] = true
+	}
+	var out []string
+	err := filepath.WalkDir(testsDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if filepath.Dir(p) == testsDir && ignore[d.Name()] {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		found := !d.IsDir() && filepath.Ext(p) == ".hurl" && !suites[filepath.Dir(p)]
+		if d.Type()&fs.ModeSymlink != 0 && !found {
+			// A link that leads nowhere, or to a file, has no tests.
+			files, err := SortedHurlFiles(p)
+			found = err == nil && len(files) > 0
+		}
+		if !found {
+			return nil
+		}
+		rel, err := filepath.Rel(c.Root, p)
+		if err != nil {
+			return err
+		}
+		out = append(out, rel)
+		return nil
+	})
+	return out, err
 }
 
 func readListLines(file string) ([]string, error) {

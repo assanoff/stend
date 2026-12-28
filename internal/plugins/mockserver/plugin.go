@@ -98,7 +98,8 @@ const (
 // Initialize restores the archived sessions, loads the initial mock file and
 // starts the mock engine. Settings: mock_host (by default core.DefaultHost),
 // mock_port, history_retention (0: unlimited), persistence_directory and
-// initial_mocks_file (by default STEND_INITIAL_MOCKS).
+// initial_mocks_file (by default STEND_INITIAL_MOCKS). A mock port that is taken
+// is an error: the calls of the service would go to another program.
 func (p *Plugin) Initialize(config core.PluginConfig) error {
 	host, _ := config.Config["mock_host"].(string)
 	port, _ := config.Config["mock_port"].(int)
@@ -106,6 +107,13 @@ func (p *Plugin) Initialize(config core.PluginConfig) error {
 	dir, _ := config.Config["persistence_directory"].(string)
 	file, _ := config.Config["initial_mocks_file"].(string)
 	p.sourceFile = cmp.Or(file, os.Getenv("STEND_INITIAL_MOCKS"))
+
+	// The port first: nothing is started yet that an error would leave running.
+	addr := net.JoinHostPort(cmp.Or(host, core.DefaultHost), strconv.Itoa(port))
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("open the port of the mocks: %w", err)
+	}
 
 	sessions, err := archive.Load(dir)
 	if err != nil {
@@ -126,14 +134,14 @@ func (p *Plugin) Initialize(config core.PluginConfig) error {
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true) // for gRPC calls
 	p.engine = &http.Server{
-		Addr:              net.JoinHostPort(cmp.Or(host, core.DefaultHost), strconv.Itoa(port)),
+		Addr:              addr,
 		Handler:           engine.New(p.store, grpctypes.FromDir(types)),
 		Protocols:         protocols,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 	p.serving.Go(func() {
 		slog.Info("Starting mock server", "port", port, "addr", p.engine.Addr)
-		err := p.engine.ListenAndServe()
+		err := p.engine.Serve(listener)
 		if !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("Mock server failed", "error", err)
 		}

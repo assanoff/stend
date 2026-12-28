@@ -173,3 +173,24 @@ channel = push, sms
 		t.Errorf("want 6 variants, got %d", len(v))
 	}
 }
+
+// TestExpandMatrix_CapKeepsVariables: every variant that is left has all the
+// variables: hurl would fail without one, or take its value from vars.env.
+func TestExpandMatrix_CapKeepsVariables(t *testing.T) {
+	digits := strings.Split("0123456789", "")
+	variants, dropped := ExpandMatrix([]MatrixVar{{Name: "a", Values: digits},
+		{Name: "b", Values: digits}, {Name: "c", Values: []string{"x", "y"}}})
+	if len(variants) != MaxMatrixVariants || dropped != 200-MaxMatrixVariants {
+		t.Errorf("got %d variants, %d dropped, want %d, %d", len(variants),
+			dropped, MaxMatrixVariants, 200-MaxMatrixVariants)
+	}
+	for _, v := range variants {
+		if len(v.Vars) != 3 {
+			t.Fatalf("variant %q has the variables %q, want a, b and c", v.Label, v.Vars)
+		}
+	}
+	last := variants[len(variants)-1].Label
+	if first := variants[0].Label; first != "a=0, b=0, c=x" || last != "a=3, b=1, c=y" {
+		t.Errorf("first %q, last %q, want a=0, b=0, c=x and a=3, b=1, c=y", first, last)
+	}
+}

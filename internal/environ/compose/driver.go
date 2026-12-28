@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
 )
 
@@ -210,11 +211,11 @@ func (d *Driver) Provision(ctx context.Context, env *environ.Env) error {
 // meta-data file, covmeta.<hash>, when it starts, and its counters when it
 // stops; the counters of the binary that runs stay.
 func (d *Driver) freshCounters(ctx context.Context, c *Command, env *environ.Env) error {
-	meta, err := filepath.Glob(filepath.Join(env.CoverDir(), "covmeta.*"))
+	binaries, err := coverage.MetaFiles(env.CoverDir())
 	if err != nil {
 		return err
 	}
-	if len(meta) < 2 {
+	if binaries < 2 {
 		return nil
 	}
 	app := env.Manifest.App.Service

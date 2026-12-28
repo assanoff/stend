@@ -51,7 +51,9 @@ func (c *serveCommand) Execute(_ []string) error {
 	}
 
 	server := core.NewServer(config, skitLogger)
-	registerPlugins(ctx, server, config, d)
+	if err := registerPlugins(ctx, server, config, d); err != nil {
+		return err
+	}
 
 	if err := server.Run(ctx); err != nil {
 		return err
@@ -86,8 +88,9 @@ func selfURL(config *core.Config) string {
 }
 
 // registerPlugins registers the modules that config enables. One that does not
-// start is logged, and the server goes on without it.
-func registerPlugins(ctx context.Context, server *core.Server, config *core.Config, d *deps.Deps) {
+// start is logged, and the server goes on without it. Without the mocks it does
+// not: the calls of the service would reach whoever holds their port.
+func registerPlugins(ctx context.Context, server *core.Server, config *core.Config, d *deps.Deps) error {
 	register := func(name string, plugin core.Plugin, options map[string]any) {
 		if err := server.RegisterPlugin(plugin, options); err != nil {
 			slog.Error("Failed to register "+name+" plugin", "error", err)
@@ -99,13 +102,16 @@ func registerPlugins(ctx context.Context, server *core.Server, config *core.Conf
 	register("Scenario", scenariomod.New(config.Workspace), nil)
 
 	mocks := config.Plugins.MockServer
-	register("MockServer", mockserver.New(), map[string]any{
+	err := server.RegisterPlugin(mockserver.New(), map[string]any{
 		"mock_host":             mocks.Host,
 		"mock_port":             mocks.MockPort,
 		"history_retention":     mocks.HistoryRetention,
 		"persistence_directory": mocks.PersistenceDir,
 		"initial_mocks_file":    mocks.InitialMocksFile,
 	})
+	if err != nil {
+		return err
+	}
 	if config.Plugins.Querier.Enabled {
 		register("Querier", querier.New(d.DB(ctx)), nil)
 	}
@@ -129,4 +135,5 @@ func registerPlugins(ctx context.Context, server *core.Server, config *core.Conf
 			"subscription_secret": cfg.SubscriptionSecret,
 		})
 	}
+	return nil
 }

@@ -121,3 +121,24 @@ func startPlugin(t *testing.T, file string) string {
 	})
 	return l.Addr().String()
 }
+
+// TestPlugin_MockPortTaken: the plugin does not start without its port, and the
+// error names it.
+func TestPlugin_MockPortTaken(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	p := New()
+	err = p.Initialize(core.PluginConfig{Config: map[string]any{
+		"mock_port":             l.Addr().(*net.TCPAddr).Port,
+		"persistence_directory": t.TempDir()}})
+	if err == nil {
+		_ = p.Close()
+		t.Fatal("Initialize() error = nil, want the port that is taken")
+	}
+	if !strings.Contains(err.Error(), l.Addr().String()) {
+		t.Errorf("Initialize() error = %q, want it to name %s", err, l.Addr())
+	}
+}

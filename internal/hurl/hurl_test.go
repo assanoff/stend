@@ -139,7 +139,7 @@ func TestDiscover_DirsWithConfAndIgnore(t *testing.T) {
 	}
 
 	// a suite that Discover leaves out still loads by its name
-	if skip := LoadSuite(root, "03.skip"); skip.Name != "03.skip" || len(skip.Files) != 1 || skip.Before != "remigrate" {
+	if skip, err := LoadSuite(root, "03.skip"); err != nil || skip.Name != "03.skip" || len(skip.Files) != 1 || skip.Before != "remigrate" {
 		t.Errorf("03.skip: %+v, want its file and the defaults", skip)
 	}
 }
@@ -555,5 +555,82 @@ func TestColored(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	if colored() {
 		t.Errorf("colored with NO_COLOR")
+	}
+}
+
+// TestDiscover_Brackets: the path of a project is a name, not a pattern.
+func TestDiscover_Brackets(t *testing.T) {
+	for _, name := range []string{"a[b]", "a[b", "a*"} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), name)
+			file := filepath.Join(root, "tests", "01.[x]", "01.a.hurl")
+			writeFile(t, file, "")
+			col, err := Discover(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(col.Suites) != 1 || !slices.Equal(col.Suites[0].Files, []string{file}) {
+				t.Errorf("suites %+v, want one with %s", col.Suites, file)
+			}
+		})
+	}
+}
+
+// TestDiscover_Unreadable: a suite that cannot be read is an error, not a suite
+// less; the UI still gets the others.
+func TestDiscover_Unreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "tests", "01.a", "01.a.hurl"), "")
+	closed := filepath.Join(root, "tests", "02.b")
+	if err := os.Mkdir(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	col, err := Discover(root)
+	if err == nil || !strings.Contains(err.Error(), "02.b") {
+		t.Errorf("Discover() error = %v, want one that names 02.b", err)
+	}
+	if col == nil || len(col.Suites) != 1 {
+		t.Errorf("Discover() = %+v, want the suite 01.a", col)
+	}
+}
+
+func TestCollection_Outside(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{
+		"tests/00.top.hurl", "tests/01.a/01.a.hurl", "tests/01.a/deep/02.b.hurl",
+		"tests/04.group/sub/01.nested.hurl", "tests/09.skip/sub/01.x.hurl",
+		"shared/05.linked/01.l.hurl",
+	} {
+		writeFile(t, filepath.Join(root, name), "")
+	}
+	writeFile(t, filepath.Join(root, "tests", ".suiteignore"), "09.skip\n")
+	err := os.Symlink("../shared/05.linked", filepath.Join(root, "tests", "05.linked"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := func() []string {
+		t.Helper()
+		col, err := Discover(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := col.Outside()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	want := []string{"tests/00.top.hurl", "tests/01.a/deep/02.b.hurl",
+		"tests/04.group/sub/01.nested.hurl", "tests/05.linked"}
+	if got := outside(); !slices.Equal(got, want) {
+		t.Errorf("outside the suites %q, want %q", got, want)
+	}
+	writeFile(t, filepath.Join(root, "tests", "suite.list"), "01.a\n")
+	if got := outside(); len(got) != 0 {
+		t.Errorf("with suite.list %q, want none: it says what runs", got)
 	}
 }

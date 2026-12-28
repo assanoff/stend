@@ -5,6 +5,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,7 +15,8 @@ import (
 
 // suites returns the suites to run of the project whose tests/ is in the
 // absolute directory root, in their order: those that --only names, or all
-// of them without it. No suite at all is an error.
+// of them without it. No suite at all is an error, and so is one of
+// tests/suite.list without files: a typo there would leave its tests out.
 func (o suiteOpts) suites(root string) ([]hurl.Suite, error) {
 	col, err := hurl.Discover(root)
 	if err != nil {
@@ -24,9 +26,42 @@ func (o suiteOpts) suites(root string) ([]hurl.Suite, error) {
 		return nil, fmt.Errorf("no suites found under %s/tests/", root)
 	}
 	if len(o.Only) == 0 {
+		for _, s := range col.Suites {
+			if len(s.Files) == 0 {
+				return nil, fmt.Errorf("tests/suite.list: %s: no *.hurl files "+
+					"in %s", s.Name, filepath.Join(root, "tests", s.Name))
+			}
+		}
 		return col.Suites, nil
 	}
 	return selectSuites(root, col.Suites, o.Only)
+}
+
+// maxOutside is how many files warnOutside names.
+const maxOutside = 10
+
+// warnOutside warns on w of the tests of the project at root that no run
+// reaches: a green run would hide them.
+func warnOutside(w io.Writer, root string) {
+	col, err := hurl.Discover(root)
+	if err != nil {
+		return // the run tells it
+	}
+	files, err := col.Outside()
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "[WARN] look for tests outside the suites: %v\n", err)
+		return
+	}
+	if len(files) == 0 {
+		return
+	}
+	more := ""
+	if n := len(files) - maxOutside; n > 0 {
+		files, more = files[:maxOutside], fmt.Sprintf(" and %d more", n)
+	}
+	_, _ = fmt.Fprintf(w, "[WARN] in no suite, so not run: %s%s (a suite is a "+
+		"directory right in tests/, not a link; tests/.suiteignore leaves out "+
+		"what is not a test)\n", strings.Join(files, ", "), more)
 }
 
 // check returns an error when --only names something that is not there, or

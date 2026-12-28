@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -87,5 +88,26 @@ func TestMarshal_ReadsBack(t *testing.T) {
 				t.Errorf("Marshal() changed the step to %q", in.Steps[0].Hurl)
 			}
 		})
+	}
+}
+
+func TestDiscover(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "a[b]")
+	if got, err := Discover(root); err != nil || len(got) != 0 {
+		t.Errorf("Discover() without scenarios = %q, %v, want none", got, err)
+	}
+	dir := filepath.Join(root, "scenarios")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"b.scenario.yaml", "a.scenario.yaml", "x.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{filepath.Join(dir, "a.scenario.yaml"),
+		filepath.Join(dir, "b.scenario.yaml")}
+	if got, err := Discover(root); err != nil || !slices.Equal(got, want) {
+		t.Errorf("Discover() = %q, %v, want %q", got, err, want)
 	}
 }

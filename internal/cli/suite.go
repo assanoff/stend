@@ -120,6 +120,9 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target, rec *recorder) (
 		return err
 	}
 	_, _ = fmt.Fprintf(t.stderr, "[INFO] Suites: %v\n", suiteNames(suites))
+	if len(c.Only) == 0 {
+		warnOutside(t.stderr, t.root)
+	}
 	if err := t.checkResets(suites); err != nil {
 		return err
 	}
@@ -141,8 +144,8 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target, rec *recorder) (
 		st, base = ms, ms.base
 	}
 	ran, err := c.loop(ctx, t, st, base, suites, rec)
-	if ran.reportErr != nil {
-		report = "" // what is there is of an earlier run
+	if ran.reportErr != nil || !hurl.HasReport(t.report) {
+		report = "" // of an earlier run, or none at all
 	}
 	// only a stand of a manifest has coverage, and a run that was stopped
 	// does not build its report
