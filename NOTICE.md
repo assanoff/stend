@@ -38,7 +38,8 @@ into it:
 | uuid | [MIT](#mit) | Copyright (c) 2010-2020 Robert Kieffer and other contributors |
 
 The binary also holds the Go modules that `go version -m` prints for it, unchanged. Their sources
-and licenses are at the paths it names. One, `layeh.com/gopher-luar`, is under the MPL-2.0.
+and licenses are at the paths it names; the Docker image has the texts in
+`/usr/share/licenses/stend/modules`. One, `layeh.com/gopher-luar`, is under the MPL-2.0.
 
 ## MIT
 
