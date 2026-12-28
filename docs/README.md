@@ -20,4 +20,6 @@ stend has no authentication, runs any SQL and can exec into containers. It is a 
 runs and CI: never expose it to an untrusted network.
 
 For contributors: [development.md](development.md), [ROADMAP.md](../ROADMAP.md), the
-[design](design/server.md) of the stands and the server, [plans](plans/), [backlog](backlog/).
+[design](design/server.md) of the stands and the server. Bugs and ideas go to
+[issues](https://github.com/assanoff/stend/issues), vulnerabilities the way
+[SECURITY.md](../SECURITY.md) says.

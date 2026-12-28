@@ -44,11 +44,12 @@ up, runs Hurl files in it, lets the tests control what surrounds the service, an
 
 ## Next, in this order
 
-1. **The first public release**: the final name (`stend` is a working one), a public repository with
-   a clean history, the image for amd64 and arm64 and `go install` checked from the release.
-2. **[The backlog](docs/backlog/)**, and small items: the `QUERY` method in the metrics and traces
-   of skit, which label it `_OTHER`; `http.MethodQuery` with Go 1.28; an OpenAPI document next to
-   `/api/docs`; `truncate` without `CASCADE`, if a suite needs it.
+1. **The first public release**: a public repository with the history from the first commit, the
+   image for amd64 and arm64 and `go install` checked from the release.
+2. **Fixes**, with bugs and ideas in [issues](https://github.com/assanoff/stend/issues), and small
+   items: the `QUERY` method in the metrics and traces of skit, which label it `_OTHER`;
+   `http.MethodQuery` with Go 1.28; an OpenAPI document next to `/api/docs`; `truncate` without
+   `CASCADE`, if a suite needs it.
 
 Frozen, kept as they are and not developed without a concrete need: the scenario builder and the
 test editors of the UI.

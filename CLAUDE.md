@@ -1,4 +1,6 @@
-# stend: developer guide for coding agents
+# stend: guide for contributors and their coding agents
+
+How to build, test and release: [docs/development.md](docs/development.md).
 
 ## What stend is
 
@@ -10,12 +12,12 @@ files inside it. `stend server` keeps and shows the history of runs.
 Principles that decide design questions:
 
 - **stend tests a service**: it answers whether the service behaves correctly. Speed,
-  deployment and scheduling are the job of other tools (`ROADMAP.md`, "Not doing").
-  A need of one service or suite is not a reason for a core feature. A new manifest
-  key, flag or command needs the lead's design first. What you find on the way goes
-  to `docs/backlog/`, not into the same change: a file an item, `worth: yes|no|later`,
-  as `~/.claude/plugins/marketplaces/umputun-cc-thingz/plugins/workflow/skills/backlog/SKILL.md`
-  says.
+  deployment and scheduling are the job of other tools ([ROADMAP.md](ROADMAP.md),
+  "Not doing"). A need of one service or suite is not a reason for a core feature. A
+  new manifest key, flag or command needs a design agreed with the maintainer first.
+  What you find on the way is written down, not fixed in the same change: bugs and
+  ideas as [issues](https://github.com/assanoff/stend/issues), a vulnerability the way
+  [SECURITY.md](SECURITY.md) says.
 - **One engine.** Local and CI runs are the same `stend suite` on a stand. `stend
   server` only shows them; there is never a second way to run a test.
 - **Local first.** `stend test [DIR]` brings the stand up and runs everything.
@@ -50,14 +52,15 @@ Principles that decide design questions:
 Docs: the user documentation is `docs/*.md`, a page for a subject (`docs/README.md`
 is the index), and changes with behavior; `README.md` and `cmd/stend/doc.go` stay
 short: a quick start and links, nothing more. HTTP API in `docs/API.md`; small
-projects that run in `examples/`; design in `docs/design`; plans in `docs/plans`. The UI is templ + htmx with its own CSS; assets are embedded, with no
-CDN, frontend build or UI kit.
+projects that run in `examples/`; design in `docs/design`. The UI is templ + htmx
+with its own CSS; assets are embedded, with no CDN, frontend build or UI kit.
 
 ## Go rules
 
-Load the `go:go` skill (spf13) before writing Go. Navigate and research Go code
-with LSP (gopls), not grep; grep is for strings, comments and configs. Where old
-code differs from a rule, follow the rule in new code and leave the old alone.
+Agents load the `go` skill of [spf13/go-skills](https://github.com/spf13/go-skills)
+before writing Go. Navigate and research Go code with LSP (gopls), not grep; grep is
+for strings, comments and configs. Where old code differs from a rule, follow the
+rule in new code and leave the old alone.
 **(!)** marks the rules broken most often.
 
 - **(!) Error messages** are lower case, say what was being done and to what, and
@@ -86,16 +89,16 @@ code differs from a rule, follow the rule in new code and leave the old alone.
   Limits and timeouts are named constants; bound whatever comes from outside.
 - **(!) 80 columns:** a `func` written on one line (method or literal) must fit in
   80 columns, tab = 4. Otherwise put the body on its own lines.
-- A new dependency needs a reason in the report; stdlib and skit come first.
+- A new dependency needs a reason in the pull request; stdlib and skit come first.
 - After editing `.templ` run `make generate-templ` and keep the `*_templ.go`
   files: they are committed and CI checks them. Do not edit them by hand.
 
 ## CLI rules
 
 The parser is `github.com/jessevdk/go-flags` through skit `config`, **not cobra**.
-For CLI design, read the CLI skill (not installed as a skill):
-`~/.claude/plugins/marketplaces/go-skills/cobra-viper/SKILL.md`. Take the design
-advice, not the cobra or viper API.
+For CLI design, read the `cobra-viper` skill of
+[spf13/go-skills](https://github.com/spf13/go-skills). Take the design advice, not
+the cobra or viper API.
 
 - A command is an `xxxCommand` struct with `Execute([]string) error`, a field of
   `Opts` (`internal/cli/root.go`) with `command:` and `description:` tags. It only
@@ -124,15 +127,14 @@ advice, not the cobra or viper API.
 
 ## skit
 
-stend is built on skit (`github.com/assanoff/skit`); use it and do not reimplement
+stend is built on [skit](https://github.com/assanoff/skit); use it and do not reimplement
 it: `app`, `closer`, `dim` (start, cleanup, lazy dependencies); `config` (flags,
 env, dotenv); `logger` (slog); `httpserver`, `rest`, `rest/router`, `middleware`
 (HTTP); `dbx`, `dbx/pg`, `dbx/sqlite`, `migrate` (data); `broker`,
 `broker/rabbitmq`; `worker`; `retry`. Check skit for a package before writing
 infrastructure. Its docs are each package's `doc.go` and examples, readable in the
-skit checkout (`~/code/personal/skit`), when present, or the module cache (the
-version in `go.mod`). Never edit the skit checkout from a stend task; if skit lacks
-something, say so in your report.
+module cache (the version in `go.mod`). A change of skit is a pull request there,
+never a part of one here; if skit lacks something, say so in yours.
 
 ## Tests
 
@@ -144,11 +146,8 @@ Every change of behavior has a test; a bug fix has one that fails without the fi
 - Use the fakes that exist: `script` (docker commands, `compose/driver_test.go`),
   `fakeDriver` and `testbed` (`internal/cli`). No mock generators.
 - Goldens (`testdata/golden`): after an intended change rewrite them and read the
-  diff. `-update` works only in these packages:
-
-      go test ./internal/core ./internal/cli ./internal/ui/shell \
-        ./internal/scaffold ./internal/environ/compose \
-        $(go list ./internal/plugins/... | grep -v /templates) -update
+  diff. `-update` works only in the packages of the command in
+  [docs/development.md](docs/development.md).
 
 | Command | What | When |
 |---|---|---|
@@ -157,33 +156,31 @@ Every change of behavior has a test; a bug fix has one that fails without the fi
 | `make lint` | golangci-lint, `docker` tag included | before handing back |
 | `make test-docker` | real stands | changes to `environ`, the sidecar, images, `up`/`down`/`suite` |
 
-**Docker safety.** The machine runs stands that are not yours.
+**Docker safety.** A machine may run stands and containers that are not yours.
 - Never stop, remove or change containers, volumes, networks or images you did not
   create. No `prune` of any kind, `stend prune` included.
-- No `make build`: stands on this machine may use `build/`. Use `go build ./...`.
+- To check that the code compiles use `go build ./...`, not `make build`: a stand
+  may use the binary in `build/`.
 - A stend you run by hand, or a test, gets a temporary `STEND_HOME`.
-- Never bind `127.0.0.1:7070` (the user's server); tests listen on port 0.
+- Tests listen on port 0, never on a fixed port: 7070 may be a `stend server` in use.
 
 ## Before handing work back
 
 1. `go build ./...`, `make test`, `make lint` pass; `make test-docker` if the table
    says so, or say that you did not run it.
-2. Audit your change: `go-audit -diff master` (or the base you were given; `-diff
-   HEAD` for uncommitted work on master), `-tests` to include test files. Exit 1
-   means findings, 2 a check failed. It prints the report path (`~/.go-style`);
-   `-skip govulncheck` when offline.
-3. Read the report by check. Fix vet, fix, staticcheck, nilaway, gopls, tidy and
-   gofmt findings on your lines, or say why not. Its `golangci-lint` is stricter
-   than `make lint` (unchecked `fmt.Fprint*` shows there); `gostyle` and `gosec`
-   are advice: fix what points at a real problem.
-4. Docs match the behavior (`docs/*.md`, `--help` text); 80-column rule.
-5. Report: what changed, what you ran and its result, what you did not check, and
-   every decision you made beyond the task.
+2. Optional: audit your change with
+   [go-audit](https://github.com/assanoff/cmd/blob/master/docs/go-audit.md),
+   `go-audit -diff master`. Fix its vet, fix, staticcheck, nilaway, gopls, tidy and
+   gofmt findings on your lines, or say why not; the rest is advice: fix what points
+   at a real problem.
+3. Docs match the behavior (`docs/*.md`, `--help` text); 80-column rule.
+4. The pull request says what changed, what you ran and its result, what you did not
+   check, and every decision you made beyond the task.
 
 ## Git
 
-The lead commits. Do not run `git add`, `commit`, `stash`, `checkout`, `switch`,
-`reset`, `push` or any other command that changes git state, unless the task says
-so. Reading (`status`, `diff`, `log`, `show`) is fine. When a task does ask for a
-commit: name each file, start the subject with `feat:`, `fix:`, `perf:` and the
-like (releases read it), and add no `Co-Authored-By` or other AI attribution.
+An agent changes git state (`add`, `commit`, `stash`, `checkout`, `switch`, `reset`,
+`push` and the like) only when its task says so; reading (`status`, `diff`, `log`,
+`show`) is fine. In a commit: name each file, start the subject with `feat:`, `fix:`,
+`perf:` and the like (releases read it), and add no `Co-Authored-By` or other AI
+attribution.

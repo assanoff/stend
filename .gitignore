@@ -4,6 +4,9 @@
 /coverage/
 /sessions/
 
+# Rules of one machine for coding agents, beside CLAUDE.md
+/CLAUDE.local.md
+
 # Local module configs (copy from the *.example templates)
 /postgres.env
 /rabbitmq.env
