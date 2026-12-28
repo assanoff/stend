@@ -193,8 +193,9 @@ func tree(t *testing.T, dir string) map[string]string {
 // session returns a session with the id and one mock.
 func session(id string) *mock.Session {
 	return &mock.Session{
-		Summary: mock.Summary{ID: id, Name: id},
-		Mocks:   []*mock.Stub{stub("/x")},
+		ID:    id,
+		Name:  id,
+		Mocks: []*mock.Stub{stub("/x")},
 	}
 }
 

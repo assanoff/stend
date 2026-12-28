@@ -181,7 +181,7 @@ func TestExpandMatrix_CapKeepsVariables(t *testing.T) {
 	variants, dropped := ExpandMatrix([]MatrixVar{{Name: "a", Values: digits},
 		{Name: "b", Values: digits}, {Name: "c", Values: []string{"x", "y"}}})
 	if len(variants) != MaxMatrixVariants || dropped != 200-MaxMatrixVariants {
-		t.Errorf("got %d variants, %d dropped, want %d, %d", len(variants),
+		t.Fatalf("got %d variants, %d dropped, want %d, %d", len(variants),
 			dropped, MaxMatrixVariants, 200-MaxMatrixVariants)
 	}
 	for _, v := range variants {
