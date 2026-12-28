@@ -1,0 +1,4 @@
+HTTP 400 Bad Request
+Content-Type: application/json
+
+{"message":"session id \"../..\": an id names a directory: it has no / or \\ and is not empty, \".\", \"..\" or \"sessions.yml\""}

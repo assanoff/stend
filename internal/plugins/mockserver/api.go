@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/mock/archive"
 	"github.com/assanoff/stend/internal/mock/codec"
 )
 
@@ -260,8 +261,25 @@ func (a *admin) importSessions(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &sessions); err != nil {
 		return err
 	}
-	a.store.Import(sessions)
+	if err := replaceSessions(a.store, sessions); err != nil {
+		return fail(http.StatusBadRequest, err.Error())
+	}
 	return respond(w, r, a.store.Summaries())
+}
+
+// replaceSessions replaces the sessions of store with imported ones, or none
+// of them when the archive cannot keep one under its id.
+func replaceSessions(store *mock.Store, sessions []*mock.Session) error {
+	for _, s := range sessions {
+		if s == nil { // Import drops it
+			continue
+		}
+		if err := archive.CheckID(s.ID); err != nil {
+			return err
+		}
+	}
+	store.Import(sessions)
+	return nil
 }
 
 func (a *admin) exportSessions(w http.ResponseWriter, r *http.Request) error {

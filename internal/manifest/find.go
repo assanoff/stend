@@ -16,15 +16,15 @@ var ErrNotFound = errors.New("no .stend/stend.yaml here or above")
 
 // ErrUntrusted means that the nearest .stend/ that holds the file looked
 // for belongs, or its file belongs, to another user (see trusted), outside
-// a directory anyone can write to, and safeDirsVar does not name its
+// a directory anyone can write to, and SafeDirsVar does not name its
 // directory (see checkOwner).
 var ErrUntrusted = errors.New("dubious ownership")
 
-// safeDirsVar names the variable that lists the directories whose .stend/
+// SafeDirsVar names the variable that lists the directories whose .stend/
 // stend reads whoever owns it, as git's safe.directory: absolute paths
 // joined by the list separator of the system (: on unix), or * for all but
 // those in a directory anyone can write to (see safeDir).
-const safeDirsVar = "STEND_SAFE_DIRS"
+const SafeDirsVar = "STEND_SAFE_DIRS"
 
 // stendDir is the directory of the files of stend in a project directory.
 const stendDir = ".stend"
@@ -179,10 +179,25 @@ func resolveLinks(path string) []link {
 	return append(links, link{target, fi})
 }
 
+// ForeignOwner tells whether the file at path, an absolute path outside
+// .stend/ as the one of ./.env, belongs to another user than the one of stend
+// and root, or is a symbolic link to such a file, and names that user. It is
+// false for a file in a directory that SafeDirsVar names, and without a file.
+func ForeignOwner(path string) (who string, foreign bool) {
+	dir := filepath.Dir(path)
+	for _, f := range resolveLinks(path) {
+		if !trusted(f.path, f.fi) &&
+			!safeDir(dir, stickyDir(filepath.Dir(f.path))) {
+			return owner(f.path, f.fi), true
+		}
+	}
+	return "", false
+}
+
 // checkOwner tells whether stend reads path, with the info fi: the .stend/
 // of the project directory dir, a file of it, or the file a link of the two
 // leads to. A file of the user or root is read (see trusted). One of
-// another user is read when safeDirsVar names dir. Without that it is
+// another user is read when SafeDirsVar names dir. Without that it is
 // passed over, with a warning, when it lies in a sticky directory anyone
 // can write to, as /tmp: anyone could have put it there, and it must not
 // stop the projects below. Anywhere else, as in a checkout another user
@@ -201,7 +216,7 @@ func checkOwner(dir, path string, fi fs.FileInfo) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("%w: %s belongs to %s, not to you or root, and stend reads a .stend/ of another user only in a directory that %s lists: add %s to it if you trust the checkout, as one you share",
-		ErrUntrusted, path, who, safeDirsVar, dir)
+		ErrUntrusted, path, who, SafeDirsVar, dir)
 }
 
 // stickyDir tells whether anyone can write to dir and only the owner of a
@@ -216,11 +231,11 @@ func stickyDir(dir string) bool {
 	return mode&fs.ModeSticky != 0 && mode.Perm()&0o002 != 0
 }
 
-// safeDir tells whether safeDirsVar names dir, an absolute clean path, or
+// safeDir tells whether SafeDirsVar names dir, an absolute clean path, or
 // holds *. With exact, as for a directory in /tmp, only the path counts:
 // * is not meant for a file anyone could have put there.
 func safeDir(dir string, exact bool) bool {
-	for _, d := range filepath.SplitList(os.Getenv(safeDirsVar)) {
+	for _, d := range filepath.SplitList(os.Getenv(SafeDirsVar)) {
 		all := d == "*" && !exact
 		named := filepath.IsAbs(d) && filepath.Clean(d) == dir
 		if all || named {

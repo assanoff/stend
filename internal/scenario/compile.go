@@ -16,8 +16,8 @@ type Compiled struct {
 
 // RefResolver returns the .hurl content for a step ref (a path relative to the
 // service directory). The compiler core knows nothing about the filesystem:
-// resolution happens outside (service-scoped in the UI/CLI), so the compiler
-// stays pure and testable.
+// resolution happens outside (service-scoped in the UI/CLI, see DirResolver),
+// so the compiler stays pure and testable.
 type RefResolver func(ref string) (string, error)
 
 // Compile assembles the steps into ONE .hurl: steps run back to back, so hurl

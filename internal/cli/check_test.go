@@ -772,7 +772,35 @@ func TestConfigValue(t *testing.T) {
 		{"git@git.example.org:shop/a.git", false,
 			"git@git.example.org:shop/a.git"},
 		{"postgres://app@db/orders", false, "postgres://app@db/orders"},
-		{"user:pass@host", false, "user:pass@host"},
+		{"user:pass@host", false, "user:(hidden)@host"},
+		{"host=db user=shop password=s3cret dbname=shop", false,
+			"host=db user=shop password=(hidden) dbname=shop"},
+		{`host=db password='s3 c\'ret' dbname=shop`, false,
+			"host=db password=(hidden) dbname=shop"},
+		{"host=db password = s3cret sslpassword=other", false,
+			"host=db password = (hidden) sslpassword=(hidden)"},
+		{"Server=db;Uid=shop;Pwd=s3cret;Database=shop", false,
+			"Server=db;Uid=shop;Pwd=(hidden);Database=shop"},
+		{"jdbc:postgresql://db/shop?user=shop&password=s3cret&ssl=false",
+			false, "jdbc:postgresql://db/shop?user=shop&password=(hidden)" +
+				"&ssl=false"},
+		{"DB_PASSWORD=s3cret ./app --api-token=abc -v", false,
+			"DB_PASSWORD=(hidden) ./app --api-token=(hidden) -v"},
+		{"shop:s3cret@tcp(db:3306)/shop", false,
+			"shop:(hidden)@tcp(db:3306)/shop"},
+		{"shop:s3/cr@t@tcp(db:3306)/shop?parseTime=true", false,
+			"shop:(hidden)@tcp(db:3306)/shop?parseTime=true"},
+		{"shop:/s3cret@tcp(db:3306)/shop", false,
+			"shop:(hidden)@tcp(db:3306)/shop"},
+		{"DSN=shop:s3cret@tcp(db)/shop ./app", false,
+			"DSN=shop:(hidden)@tcp(db)/shop ./app"},
+		{"postgres://app:s3@cret@db:5432/orders", false,
+			"postgres://app:(hidden)@db:5432/orders"},
+		{"postgres:16@sha256:0123abcd", false, "postgres:16@sha256:0123abcd"},
+		{"registry.example.org/shop/app:v1", false,
+			"registry.example.org/shop/app:v1"},
+		{"go build -o /bin/app ./cmd/app && echo a:b", false,
+			"go build -o /bin/app ./cmd/app && echo a:b"},
 		{8080, false, "8080"},
 		{true, false, "true"},
 	}
@@ -781,6 +809,21 @@ func TestConfigValue(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("configValue(%q, %v) = %s, want %s", tt.v, tt.secret,
 				got, tt.want)
+		}
+	}
+}
+
+// TestConfigRows_DSN: the value of a key named as a connection string is
+// hidden whole, whatever its form.
+func TestConfigRows_DSN(t *testing.T) {
+	for _, key := range []string{"DATABASE_DSN", "mysqlDsn", "DB_PASS"} {
+		if !secretKey.MatchString(key) {
+			t.Errorf("the value of %s is not hidden", key)
+		}
+	}
+	for _, key := range []string{"DATABASE_URL", "DB_HOST", "a"} {
+		if secretKey.MatchString(key) {
+			t.Errorf("the value of %s is hidden", key)
 		}
 	}
 }

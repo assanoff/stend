@@ -21,6 +21,13 @@ They are in the directory `report` of the manifest, `.stend/state/report` by def
 report of the one before; [the history](history.md) keeps a copy. Without a manifest every run adds
 to the report that is there: remove `report/` to start a new one.
 
+## Secrets in a report
+
+A report holds the requests and answers of the tests as they were sent: tokens, passwords and
+personal data too, also those of a `--vars` file. So does the copy in the history, in `~/.stend/`.
+Use credentials made for tests, look into a report before you send it, and do not publish it as an
+artifact of a public repository, where others can download it.
+
 ## In CI
 
 `junit.xml` has a `testsuite` for every suite, `tests/02.orders`, and in it a `testcase` for every

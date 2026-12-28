@@ -9,11 +9,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	skitconfig "github.com/assanoff/skit/config"
 	"github.com/jessevdk/go-flags"
+
+	"github.com/assanoff/stend/internal/manifest"
 )
 
 // Opts are the commands of stend, each with its own flags; the only global
@@ -76,7 +79,7 @@ func execute() int {
 	startDir, _ = os.Getwd()
 	err := chdir(os.Args[1:])
 	if err == nil {
-		err = skitconfig.LoadDotenv(".env")
+		err = loadDotenv(os.Stderr, manifest.ForeignOwner)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -97,6 +100,34 @@ func execute() int {
 		return 1
 	}
 	return int(code)
+}
+
+// loadDotenv loads ./.env into the environment, without overriding it.
+// foreign is manifest.ForeignOwner: the file of another user is passed over
+// with a warning, as it could set what stend and the programs it starts do.
+// manifest.SafeDirsVar does not count in the file: whoever wrote the
+// directory would name it safe.
+func loadDotenv(stderr io.Writer, foreign func(string) (string, bool)) error {
+	path, err := filepath.Abs(".env")
+	if err != nil {
+		return nil // no working directory, so no file in it
+	}
+	if who, ok := foreign(path); ok {
+		_, _ = fmt.Fprintf(stderr, "[WARN] %s belongs to %s, not to you or "+
+			"root: stend does not load it; add its directory to %s if you "+
+			"trust it\n", path, who, manifest.SafeDirsVar)
+		return nil
+	}
+	_, set := os.LookupEnv(manifest.SafeDirsVar)
+	if err := skitconfig.LoadDotenv(path); err != nil {
+		return err
+	}
+	if _, now := os.LookupEnv(manifest.SafeDirsVar); set || !now {
+		return nil
+	}
+	_, _ = fmt.Fprintf(stderr, "[WARN] %s of %s is not used: set it in the "+
+		"environment stend starts with\n", manifest.SafeDirsVar, path)
+	return os.Unsetenv(manifest.SafeDirsVar)
 }
 
 // dropServicePort unsets a STEND_PORT that Kubernetes made: for a Service

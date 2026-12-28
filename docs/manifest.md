@@ -79,7 +79,10 @@ Later wins: `workspace.yaml`, `stend.yaml`, `local.yaml`. Maps merge by key, any
 replaced, and `null` removes the value of an earlier file, as `build: null` in `local.yaml`. An
 unknown key is an error. Paths are relative to the project directory, also in `workspace.yaml`.
 
-`stend config` prints every value with the file and line it comes from, secrets hidden.
+`stend config` prints every value with the file and line it comes from, secrets hidden: the values
+of keys named as a password, secret, token, key, credential or DSN, and the passwords inside the
+others, as in `postgres://user:...@db`, `user:...@tcp(db)` and `password=...`. A secret of another
+form is printed: look before you paste the output into an issue.
 
 ## The manifest
 
@@ -271,5 +274,8 @@ there for two files: the link and the file it leads to. What happens with others
 
 To read them anyway, list the directory that holds the `.stend/` in `STEND_SAFE_DIRS`: absolute
 paths joined by `:`. `*` allows all but those in `/tmp` and the like, which must be named. The
-commands that also work [without a manifest](tests.md#without-a-manifest) can skip the file with
-`STEND_MANIFEST=0`.
+variable counts only in the environment stend starts with, not in `./.env`. The commands that also
+work [without a manifest](tests.md#without-a-manifest) can skip the file with `STEND_MANIFEST=0`.
+
+A `./.env` of another user is not loaded, with a warning, unless `STEND_SAFE_DIRS` lists its
+directory.

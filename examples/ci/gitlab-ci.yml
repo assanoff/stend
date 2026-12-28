@@ -16,6 +16,8 @@ e2e:
     - export PATH="$PATH:$(go env GOPATH)/bin"
     - stend logs -n 200
     - stend down -v
+  # The report holds the tokens and passwords the tests sent: use test ones, and
+  # leave paths out in a public project.
   artifacts:
     when: always
     paths: [.stend/state/report]

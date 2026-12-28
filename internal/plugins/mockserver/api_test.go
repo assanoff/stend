@@ -183,3 +183,30 @@ func TestFileFirstSkipsEphemeralStubs(t *testing.T) {
 		t.Fatalf("the fixture stays ephemeral: %v", p.ephemeral)
 	}
 }
+
+// An import with an id that cannot name a directory is refused, by the API and
+// by the UI, and the sessions stay as they were.
+func TestImportRefusesSessionID(t *testing.T) {
+	const form = "application/x-www-form-urlencoded"
+	for _, id := range []string{"../..", "/abs", "a/b", `a\\b`, "", ".", "sessions.yml"} {
+		t.Run(id, func(t *testing.T) {
+			p, h := newTestPlugin(t, "")
+			current := p.store.CurrentID()
+			body := `[{"id":"ok"},{"id":"` + id + `"}]`
+			for _, w := range []*httptest.ResponseRecorder{
+				do(h, "POST", "/api/mockserver/api/sessions/import", "application/json", body),
+				do(h, "POST", "/api/mockserver/fragments/import", form,
+					url.Values{"payload": {body}}.Encode()),
+			} {
+				if w.Code != http.StatusBadRequest ||
+					!strings.Contains(w.Body.String(), "names a directory") {
+					t.Errorf("answer %d %s, want 400 and what an id is", w.Code, w.Body)
+				}
+			}
+			got := p.store.Summaries()
+			if len(got) != 1 || got[0].ID != current {
+				t.Errorf("sessions = %+v, want only %s", got, current)
+			}
+		})
+	}
+}

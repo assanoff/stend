@@ -82,7 +82,7 @@ func TestCheckOwner(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(safeDirsVar, tt.safe)
+			t.Setenv(SafeDirsVar, tt.safe)
 			ok, err := checkOwner(dir, path, ownedInfo{tt.uid})
 			if tt.ok {
 				if !ok || err != nil {
@@ -95,7 +95,7 @@ func TestCheckOwner(t *testing.T) {
 			}
 			for _, want := range []string{path + " belongs to ",
 				"uid " + strconv.FormatUint(uint64(other), 10),
-				"a directory that " + safeDirsVar + " lists: add " + dir +
+				"a directory that " + SafeDirsVar + " lists: add " + dir +
 					" to it if you trust the checkout"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("err = %v, want it to hold %q", err, want)
@@ -202,7 +202,7 @@ func TestFind_ForeignInStickyDir(t *testing.T) {
 		sd := filepath.Join(tmp, ".stend")
 		other := foreign(t, sd)
 		warn := warnings(t)
-		t.Setenv(safeDirsVar, "")
+		t.Setenv(SafeDirsVar, "")
 
 		for range 2 {
 			if _, err := Find(plain); !errors.Is(err, ErrNotFound) {
@@ -235,7 +235,7 @@ func TestFind_ForeignInStickyDir(t *testing.T) {
 		file := filepath.Join(sd, "stend.yaml")
 		foreign(t, file)
 		warn := warnings(t)
-		t.Setenv(safeDirsVar, "")
+		t.Setenv(SafeDirsVar, "")
 
 		if _, err := Find(plain); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("Find(%s): err = %v, want ErrNotFound", plain, err)
@@ -250,11 +250,11 @@ func TestFind_ForeignInStickyDir(t *testing.T) {
 		warn := warnings(t)
 
 		// * is no choice of this directory
-		t.Setenv(safeDirsVar, "*")
+		t.Setenv(SafeDirsVar, "*")
 		if _, err := Find(plain); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("with *: err = %v, want ErrNotFound", err)
 		}
-		t.Setenv(safeDirsVar, tmp)
+		t.Setenv(SafeDirsVar, tmp)
 		p, err := Find(plain)
 		if err != nil {
 			t.Fatal(err)
@@ -283,14 +283,14 @@ func TestFind_ForeignElsewhere(t *testing.T) {
 	other := foreign(t, file)
 	warn := warnings(t)
 
-	t.Setenv(safeDirsVar, "")
+	t.Setenv(SafeDirsVar, "")
 	_, err := Find(sub)
 	if !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("err = %v, want ErrUntrusted", err)
 	}
 	for _, want := range []string{"dubious ownership: " + file +
 		" belongs to uid " + strconv.FormatUint(uint64(other), 10),
-		safeDirsVar + " lists: add " + shared + " to it"} {
+		SafeDirsVar + " lists: add " + shared + " to it"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v, want it to hold %q", err, want)
 		}
@@ -300,7 +300,7 @@ func TestFind_ForeignElsewhere(t *testing.T) {
 	}
 
 	for _, safe := range []string{shared, "*"} {
-		t.Setenv(safeDirsVar, safe)
+		t.Setenv(SafeDirsVar, safe)
 		p, err := Find(sub)
 		if err != nil {
 			t.Fatalf("with %s: %v", safe, err)
@@ -320,7 +320,7 @@ func TestFind_Symlink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv(safeDirsVar, "")
+	t.Setenv(SafeDirsVar, "")
 
 	t.Run("a link of another user in /tmp", func(t *testing.T) {
 		// os.Stat would see the directory of the user it leads to
@@ -399,4 +399,48 @@ func TestFind_Symlink(t *testing.T) {
 			t.Fatalf("err = %v, want ErrNotFound", err)
 		}
 	})
+}
+
+// TestForeignOwner: a file of another user, or a link to one, is foreign and
+// its owner is named, unless STEND_SAFE_DIRS names the directory.
+func TestForeignOwner(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads the files of every user")
+	}
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, ".env"), filepath.Join(dir, "link")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(SafeDirsVar, "")
+	if who, foreign := ForeignOwner(file); foreign {
+		t.Errorf("a file of the user belongs to %s", who)
+	}
+	if _, foreign := ForeignOwner(filepath.Join(dir, "none")); foreign {
+		t.Error("a missing file is foreign")
+	}
+
+	other := uint32(os.Geteuid()) + 1
+	real := ownerUID
+	t.Cleanup(func() { ownerUID = real })
+	ownerUID = func(path string, fi fs.FileInfo) (uint32, bool) {
+		if filepath.Base(path) == ".env" {
+			return other, true
+		}
+		return real(path, fi)
+	}
+	for _, path := range []string{file, link} {
+		who, foreign := ForeignOwner(path)
+		if !foreign || !strings.Contains(who, strconv.Itoa(int(other))) {
+			t.Errorf("ForeignOwner(%s) = %q, %v, want the uid %d", path, who,
+				foreign, other)
+		}
+	}
+	t.Setenv(SafeDirsVar, dir)
+	if who, foreign := ForeignOwner(file); foreign {
+		t.Errorf("in a safe directory the file is foreign, of %s", who)
+	}
 }

@@ -190,7 +190,7 @@ func (u *ui) importModal(w http.ResponseWriter, r *http.Request) error {
 }
 
 // importSessions replaces all sessions with an uploaded or pasted export
-// (YAML or JSON).
+// (YAML or JSON). A session id the archive refuses is answered with 400.
 func (u *ui) importSessions(w http.ResponseWriter, r *http.Request) error {
 	data, err := importPayload(r)
 	if err != nil {
@@ -214,7 +214,9 @@ func (u *ui) importSessions(w http.ResponseWriter, r *http.Request) error {
 	if len(sessions) == 0 {
 		return templates.ImportResult("Empty session list", false).Render(r.Context(), w)
 	}
-	u.store.Import(sessions)
+	if err := replaceSessions(u.store, sessions); err != nil {
+		return alertError(w, http.StatusBadRequest, err.Error())
+	}
 	w.Header().Set("HX-Trigger", "session-data-updated")
 	return templates.ImportResult("Sessions imported", true).Render(r.Context(), w)
 }

@@ -149,8 +149,9 @@ The last rule covers reads too, since some act: `GET /api/hurl/events` runs the 
 of another origin when `Sec-Fetch-Site` is `cross-site` or `same-site`, as from the pages of the
 server, or when its `Origin` has another host. The exception is a top-level navigation by GET
 (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`): a link opened in a tab or the redirect of
-`/envs/<stand>/`. So a frame, an image, a fetch, an EventSource and a form posted in a tab are
-refused.
+`/envs/<stand>/`. It opens the pages, not the event streams that run tests, `/api/hurl/events` and
+`/api/scenario/events`. So a frame, an image, a fetch, an EventSource, a form posted in a tab and a
+link to a run are refused.
 
 The sidecar's own pages, a typed address and requests without these headers, as curl, hurl and
 stend send, pass. So does a browser that sends neither header: it cannot be told apart.

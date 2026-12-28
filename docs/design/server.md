@@ -324,7 +324,8 @@ results, logs, reports); test history; coverage trend; environments; agents and 
   and refuses a change that a page of another origin asks for on its own routes. Through its
   proxy it refuses any request of such a page (`Sec-Fetch-Site` cross-site or same-site, or an
   `Origin` of another host), a read too, but a top-level navigation, as a link opened in a tab:
-  some reads of a sidecar act, as `GET /api/hurl/events` runs the suites. The files of a run are
+  some reads of a sidecar act, as `GET /api/hurl/events` runs the suites, and those it refuses in
+  a tab too. The files of a run are
   served in a sandbox (`Content-Security-Policy: sandbox`), so a report cannot use the API.
 - Server: OIDC for the UI, project-scoped API tokens for CLI and CI, roles viewer / runner / admin.
 - The sidecar is reachable only through the server's proxy; `exec` is limited to its environment.

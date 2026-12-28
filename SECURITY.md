@@ -12,6 +12,9 @@ it to an untrusted network:
   network. The image of stend listens on every address of its container: publish its ports on
   127.0.0.1 (`-p 127.0.0.1:8081:8081`), and do not run it with `--network host`.
 
+The reports of runs, and their copies in `~/.stend/`, hold the requests and answers of the tests with
+the tokens and passwords in them: see [docs/reports.md](docs/reports.md#secrets-in-a-report).
+
 What the sidecar does for whoever reaches its port is not a vulnerability. These are:
 
 - a stand of `stend up`, `stend serve` or `stend server` that other machines can reach by default;

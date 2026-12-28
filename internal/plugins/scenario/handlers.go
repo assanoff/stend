@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -161,8 +162,11 @@ func (m *module) preview(w http.ResponseWriter, r *http.Request) {
 		_ = templates.Preview("", err.Error()).Render(r.Context(), w)
 		return
 	}
-	out, err := sc.Compile(fd.toScenario(), m.resolver(svc.Dir))
+	out, err := sc.Compile(fd.toScenario(), sc.DirResolver(svc.Dir))
 	if err != nil {
+		if errors.Is(err, sc.ErrRef) {
+			w.WriteHeader(http.StatusBadRequest)
+		}
 		_ = templates.Preview("", err.Error()).Render(r.Context(), w)
 		return
 	}
@@ -183,6 +187,11 @@ func (m *module) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := fd.toScenario()
+	if err := refusedRef(svc.Dir, s); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+		return
+	}
 	clean, err := m.resolveSavePath(svc.Dir, fd.Path, s.Name)
 	if err != nil {
 		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
@@ -210,6 +219,11 @@ func (m *module) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := fd.toScenario()
+	if err := refusedRef(svc.Dir, s); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+		return
+	}
 	clean, err := m.resolveSavePath(svc.Dir, fd.Path, s.Name)
 	if err != nil {
 		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
@@ -250,7 +264,7 @@ func (m *module) events(w http.ResponseWriter, r *http.Request) {
 		fail(err)
 		return
 	}
-	out, err := sc.Compile(s, m.resolver(svc.Dir))
+	out, err := sc.Compile(s, sc.DirResolver(svc.Dir))
 	if err != nil {
 		fail(err)
 		return
@@ -318,12 +332,20 @@ func (m *module) relRef(serviceDir, p string) string {
 	return rel
 }
 
-// resolver reads a ref step's .hurl relative to the service directory.
-func (m *module) resolver(serviceDir string) sc.RefResolver {
-	return func(ref string) (string, error) {
-		b, err := os.ReadFile(filepath.Join(serviceDir, ref))
-		return string(b), err
+// refusedRef returns the error of the first ref of s that is not a test of the
+// service (sc.ErrRef), nil without one. A ref that is only missing is not
+// refused: the preview and the run tell it.
+func refusedRef(serviceDir string, s *sc.Scenario) error {
+	resolve := sc.DirResolver(serviceDir)
+	for i, step := range s.Steps {
+		if !step.IsRef() {
+			continue
+		}
+		if _, err := resolve(step.Ref); errors.Is(err, sc.ErrRef) {
+			return fmt.Errorf("step %d: %w", i+1, err)
+		}
 	}
+	return nil
 }
 
 // validateScenarioPath checks the path is inside <service>/scenarios with the .scenario.yaml suffix.

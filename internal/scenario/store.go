@@ -1,10 +1,13 @@
 package scenario
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -36,4 +39,34 @@ func Load(path string) (*Scenario, error) {
 		return nil, fmt.Errorf("parse the scenario %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// ErrRef is the error of a step ref that is not one of the tests of the
+// service.
+var ErrRef = errors.New("a ref is a .hurl file inside tests/")
+
+// DirResolver returns the resolver of the refs of the service in serviceDir. It
+// reads the .hurl files inside serviceDir/tests and nothing else: any other ref
+// is ErrRef, also one that leaves the directory through a symbolic link.
+func DirResolver(serviceDir string) RefResolver {
+	return func(ref string) (string, error) {
+		name, ok := strings.CutPrefix(filepath.ToSlash(filepath.Clean(ref)), "tests/")
+		if !ok || !strings.HasSuffix(name, ".hurl") {
+			return "", fmt.Errorf("ref %q: %w", ref, ErrRef)
+		}
+		root, err := os.OpenRoot(filepath.Join(serviceDir, "tests"))
+		if err != nil {
+			return "", fmt.Errorf("read ref %q: %w", ref, err)
+		}
+		defer func() { _ = root.Close() }()
+		data, err := root.ReadFile(name)
+		switch {
+		case err == nil:
+			return string(data), nil
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+			return "", fmt.Errorf("read ref %q: %w", ref, err)
+		default: // a link that leads out, which has no error of its own, or no file
+			return "", fmt.Errorf("ref %q: %w: %w", ref, ErrRef, err)
+		}
+	}
 }

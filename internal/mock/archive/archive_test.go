@@ -1,8 +1,12 @@
 package archive
 
 import (
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -114,5 +118,190 @@ func TestClosedArchiveDropsUpdates(t *testing.T) {
 	a.Stubs("x", nil) // must not panic or block
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckID(t *testing.T) {
+	tests := []struct {
+		id string
+		ok bool
+	}{
+		{"V1StGXR8_", true}, // as the store makes them
+		{"-_-_-_-_-", true},
+		{"team 1.a", true},
+		{"..a", true},
+		{"\u0441\u0435\u0441\u0441\u0438\u044f", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"../..", false},
+		{"a/../..", false},
+		{"a/b", false},
+		{"a/", false},
+		{"/a", false},
+		{`a\b`, false},
+		{`..\a`, false},
+		{"sessions.yml", false},
+		{"Sessions.YML", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			err := CheckID(tt.id)
+			if (err == nil) != tt.ok {
+				t.Fatalf("CheckID(%q) = %v, want ok %v", tt.id, err, tt.ok)
+			}
+			if err != nil && !strings.Contains(err.Error(), strconv.Quote(tt.id)) {
+				t.Errorf("CheckID(%q) = %q, want the id in it", tt.id, err)
+			}
+		})
+	}
+}
+
+// writeFiles writes files, by path in dir, with their directories.
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// tree returns the regular files under dir, by path in it.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		rel, _ := filepath.Rel(dir, path) // path is under dir
+		files[rel] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// session returns a session with the id and one mock.
+func session(id string) *mock.Session {
+	return &mock.Session{
+		Summary: mock.Summary{ID: id, Name: id},
+		Mocks:   []*mock.Stub{stub("/x")},
+	}
+}
+
+// Whatever the ids and the links in its directory, the archive writes nothing
+// outside of it; the sessions beside them are kept.
+func TestWriteStaysInDirectory(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	project := map[string]string{
+		"mocks.yml": "# of the project\n", "history.yml": "# of the project\n",
+	}
+	writeFiles(t, base, project)
+	writeFiles(t, outside, project)
+	want := tree(t, base)
+
+	dir := filepath.Join(base, "data", "sessions")
+	a := New(dir)
+	// Two flushes, as an import empties the directory with its links.
+	a.All([]*mock.Session{session("../.."), session(outside), session("ok")})
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "linked")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	writeFiles(t, dir, map[string]string{"file/history.yml": "[]\n"})
+	err := os.Symlink(filepath.Join(outside, stubsFile), filepath.Join(dir, "file", stubsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = New(dir)
+	a.Stubs("linked", []*mock.Stub{stub("/x")})
+	a.Stubs("file", []*mock.Stub{stub("/x")})
+	a.Stubs("ok", []*mock.Stub{stub("/kept")})
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := tree(t, base)
+	if text := got["data/sessions/ok/mocks.yml"]; !strings.Contains(text, "/kept") {
+		t.Errorf("mocks of the ordinary session = %q, want /kept in them", text)
+	}
+	maps.DeleteFunc(got, func(name, _ string) bool {
+		return strings.HasPrefix(name, "data/sessions/")
+	})
+	if !maps.Equal(got, want) {
+		t.Errorf("files outside the archive = %v\nwant %v", got, want)
+	}
+
+	// Emptying the directory removes the links, not what they lead to.
+	a = New(dir)
+	a.All([]*mock.Session{session("new")})
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := tree(t, outside); !maps.Equal(got, project) {
+		t.Errorf("files behind the links = %v\nwant %v", got, project)
+	}
+}
+
+// Load reads nothing outside the directory: an id that leads there is left out
+// and named, the ordinary sessions of the index are loaded.
+func TestLoadLeavesOutRefusedIDs(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "data", "sessions")
+	mocks := "- request: {method: GET, path: /x}\n  response: {status: 200}\n"
+	writeFiles(t, base, map[string]string{"mocks.yml": mocks, "history.yml": "[]\n"})
+	writeFiles(t, dir, map[string]string{
+		indexFile:               "- id: V1StGXR8_\n- id: ../..\n- id: ''\n- id: team 1.a\n",
+		"V1StGXR8_/mocks.yml":   mocks,
+		"V1StGXR8_/history.yml": "[]\n",
+		"team 1.a/mocks.yml":    mocks,
+		"team 1.a/history.yml":  "[]\n",
+		"mocks.yml":             mocks, // where an empty id leads
+		"history.yml":           "[]\n",
+	})
+
+	sessions, err := Load(dir)
+
+	var ids []string
+	for _, s := range sessions {
+		ids = append(ids, s.ID)
+		if len(s.Mocks) != 1 {
+			t.Errorf("session %q has %d mocks, want 1", s.ID, len(s.Mocks))
+		}
+	}
+	if want := []string{"V1StGXR8_", "team 1.a"}; !slices.Equal(ids, want) {
+		t.Errorf("sessions = %q, want %q", ids, want)
+	}
+	if err == nil || !strings.Contains(err.Error(), `"../.."`) {
+		t.Errorf("error = %v, want the refused id in it", err)
+	}
+}
+
+// A session directory that is a link leading out is not read.
+func TestLoadDoesNotFollowLinkOut(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "sessions")
+	writeFiles(t, base, map[string]string{
+		"outside/mocks.yml": "[]\n", "outside/history.yml": "[]\n",
+		"sessions/sessions.yml": "- id: linked\n",
+	})
+	err := os.Symlink(filepath.Join(base, "outside"), filepath.Join(dir, "linked"))
+	if err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if sessions, err := Load(dir); err == nil || len(sessions) != 0 {
+		t.Errorf("got %+v %v, want no session and an error", sessions, err)
 	}
 }

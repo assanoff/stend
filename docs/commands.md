@@ -165,7 +165,7 @@ start of the id of a run, in any case, when no other run starts so. See [history
 | `STEND_HOME` | the directory of stend's own files, in place of `~/.stend` |
 | `STEND_MANIFEST` | `0` makes the commands that also work without a manifest ignore it |
 | `STEND_HISTORY` | `0` records no runs |
-| `STEND_SAFE_DIRS` | directories whose `.stend/` may belong to [another user](manifest.md#files-of-another-user) |
+| `STEND_SAFE_DIRS` | directories whose `.stend/` may belong to [another user](manifest.md#files-of-another-user); not read from `.env` |
 | `STEND_URL` | `--url` of `suite`, `mocks`, `db` and `publish` |
 | `STEND_SERVER_ADDR` | `--addr` of `server` |
 | `STEND_HOST`, `STEND_PORT`, `STEND_LOG_LEVEL`, `STEND_WORKSPACE`, `STEND_MOCKS_DIR`, `STEND_INITIAL_MOCKS` | the flags of [`stend serve`](sidecar.md#stend-without-a-stand) |

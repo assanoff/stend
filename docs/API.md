@@ -281,7 +281,7 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 | `PUT /sessions` | - | `{"id": "...", "name": "..."}` | renamed session `{id, name, date}` |
 | `POST /sessions/verify` | `session` | - | verification result (5.7) |
 | `GET /sessions/summary` | - | - | `[{id, name, date}]` |
-| `POST /sessions/import` | - | JSON list of sessions | replaces all sessions; returns their summaries |
+| `POST /sessions/import` | - | JSON list of sessions | replaces all sessions; returns their summaries. An `id` that cannot name a directory (empty, `.`, `..`, with `/` or `\`, or `sessions.yml`) is **400**, and nothing is replaced |
 | `GET /sessions/export` | `session` | - | one session or all, as a file download |
 | `POST /reset` | `force=true` | - | `{"message": "Reset successful"}` |
 
@@ -847,7 +847,7 @@ Scenario builder, `/api/scenario`:
 | Route | Purpose |
 |---|---|
 | `GET /api/scenario`, `/edit`, `/import` | list, editor and import pages |
-| `POST /api/scenario/mutate`, `/preview`, `/save`, `/run` | edit, preview the compiled `.hurl`, save, run |
+| `POST /api/scenario/mutate`, `/preview`, `/save`, `/run` | edit, preview the compiled `.hurl`, save, run. A step `ref` that is not a `.hurl` file inside `tests/` is **400** |
 | `GET /api/scenario/events` | run output as server-sent events |
 
 ## 11. Route index
@@ -1097,8 +1097,8 @@ the sidecar when it has:
 - `Sec-Fetch-Site: cross-site` or `same-site` (the pages of the server at `localhost` give
   either), unless it is a top-level navigation: `GET` with `Sec-Fetch-Mode: navigate` and
   `Sec-Fetch-Dest: document`, as a link opened in a tab or the redirect of `/envs/{id}/`
-  sends. So a frame, an image, a `fetch`, an `EventSource` and a form posted in a tab are
-  refused;
+  sends, to another path than `.../events`. So a frame, an image, a `fetch`, an
+  `EventSource`, a form posted in a tab and a link to a run are refused;
 - an `Origin` whose host is not the `Host` of the request, `null` included.
 
 The sidecar's own pages (`Sec-Fetch-Site: same-origin`: its htmx requests and live streams), an

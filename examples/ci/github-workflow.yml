@@ -25,6 +25,8 @@ jobs:
       - run: stend test --report --parallel 2
       - if: failure()
         run: stend logs -n 200
+      # The report holds the tokens and passwords the tests sent: use test ones,
+      # and leave this step out in a public repository.
       - if: always()
         uses: actions/upload-artifact@v4
         with:

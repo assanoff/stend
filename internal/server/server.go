@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -382,12 +383,19 @@ func foreign(r *http.Request) bool {
 
 // topLevel tells whether r opens a page in a tab: a navigation by GET, as
 // a link or a redirect makes, whose answer is the document of the tab
-// rather than of a frame in another page.
+// rather than of a frame in another page. An event stream is no page: a
+// sidecar runs tests for it, so another site must not open one in a tab
+// either.
 func topLevel(r *http.Request) bool {
 	return r.Method == http.MethodGet &&
 		r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
-		r.Header.Get("Sec-Fetch-Dest") == "document"
+		r.Header.Get("Sec-Fetch-Dest") == "document" &&
+		path.Base(path.Clean(r.URL.Path)) != eventsPath
 }
+
+// eventsPath ends the path of every event stream of a sidecar that acts:
+// GET /api/hurl/events and GET /api/scenario/events run tests.
+const eventsPath = "events"
 
 // hostname returns the name of the host of a request, as host names
 // compare: in lower case, without the port, the brackets of an IPv6

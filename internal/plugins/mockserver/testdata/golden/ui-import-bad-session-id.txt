@@ -1,0 +1,4 @@
+HTTP 400 Bad Request
+Content-Type: text/html; charset=UTF-8
+
+<div class="alert alert-error">session id &#34;../..&#34;: an id names a directory: it has no / or \ and is not empty, &#34;.&#34;, &#34;..&#34; or &#34;sessions.yml&#34;</div>

@@ -268,19 +268,38 @@ type configRow struct {
 }
 
 // secretKey matches the names of map keys whose values are hidden:
-// passwords, secrets, tokens, keys and credentials, such as DB_PASS of
-// stend.postgres.
-var secretKey = regexp.MustCompile(`(?i)pass|secret|token|key|auth|cred`)
+// passwords, secrets, tokens, keys, credentials and connection strings, such
+// as DB_PASS of stend.postgres and DATABASE_DSN.
+var secretKey = regexp.MustCompile(`(?i)pass|secret|token|key|auth|cred|dsn`)
 
 // urlPassword matches the password of a URL, user:password@, in any value:
-// a database URL or a git URL with a token.
+// a database URL or a git URL with a token. A password may hold an @ that is
+// not escaped: it ends at the last one before a slash.
 var urlPassword = regexp.MustCompile(
-	`([a-zA-Z][a-zA-Z0-9+.-]*://[^/:@\s]*):[^/@\s]*@`)
+	`([a-zA-Z][a-zA-Z0-9+.-]*://[^/:@\s]*):[^/\s]*@`)
 
 // urlUser matches the user of an http(s) URL without a password, user@:
 // git takes a token there too, as in https://<token>@github.com/. The user
 // of an ssh URL, as git@, stays.
 var urlUser = regexp.MustCompile(`(?i)(https?://)[^/:@\s]+@`)
+
+// plainPassword matches the password of a connection string without a
+// scheme, as user:password@tcp(db:3306)/shop of MySQL. The user is a word of
+// its own, so git@host:path and the rest of a URL do not match; the password
+// ends at the last @ of the word.
+var plainPassword = regexp.MustCompile(
+	`(^|[\s"'=,;])([^\s"'=,;:/@()]+):([^\s/][^\s]*|/[^\s/][^\s]*)@`)
+
+// imageDigest starts what follows the @ of an image pinned by its digest,
+// name:tag@sha256:..., which plainPassword matches too.
+const imageDigest = "sha256:"
+
+// namedPassword matches password=value inside a value, with the names that
+// end in one, as sslpassword and --db-password: a connection string of
+// PostgreSQL, the query of a URL, the environment or a flag of a command.
+var namedPassword = regexp.MustCompile(
+	`(?i)((?:password|passwd|passphrase|pass|pwd|secret|token)\s*=\s*)` +
+		`('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;&'"]+)`)
 
 // hidden stands for the value of a secret.
 const hidden = "(hidden)"
@@ -288,8 +307,8 @@ const hidden = "(hidden)"
 // configRows returns the values of m in the order of its keys: those a file
 // writes, also when empty, and those stend sets by default. A list gives a
 // row for each item, a map one for each key in order. Values of map keys
-// that secretKey matches are hidden, and so are the passwords of URLs and
-// the users of http(s) URLs.
+// that secretKey matches are hidden, and so are the passwords in the other
+// values (see hidePasswords).
 func configRows(m *manifest.Manifest) []configRow {
 	w := &configWalk{m: m}
 	w.walk(reflect.ValueOf(m).Elem(), "", false, false)
@@ -369,12 +388,11 @@ func originText(m *manifest.Manifest, o manifest.Origin) string {
 // configValue shows a value: a string as it is, unless it is empty, starts
 // or ends with a space or holds characters a terminal would not show as
 // they are, which are quoted; a secret that is not empty as hidden, and the
-// password of a URL and the user of an http(s) URL in any string too.
+// passwords in any string too (see hidePasswords).
 func configValue(v reflect.Value, secret bool) string {
 	switch v.Kind() {
 	case reflect.String:
-		s := urlPassword.ReplaceAllString(v.String(), "$1:"+hidden+"@")
-		s = urlUser.ReplaceAllString(s, "${1}"+hidden+"@")
+		s := hidePasswords(v.String())
 		switch {
 		case secret && s != "":
 			return hidden
@@ -389,4 +407,31 @@ func configValue(v reflect.Value, secret bool) string {
 		return strconv.FormatBool(v.Bool())
 	}
 	return fmt.Sprint(v.Interface())
+}
+
+// hidePasswords returns s with the passwords it holds hidden: of a URL, of a
+// connection string and of a name=value, and the user of an http(s) URL,
+// which may be a token.
+func hidePasswords(s string) string {
+	s = urlPassword.ReplaceAllString(s, "$1:"+hidden+"@")
+	s = urlUser.ReplaceAllString(s, "${1}"+hidden+"@")
+	s = hidePlainPasswords(s)
+	return namedPassword.ReplaceAllString(s, "${1}"+hidden)
+}
+
+// hidePlainPasswords returns s with what plainPassword matches hidden, but the
+// tag of an image pinned by its digest.
+func hidePlainPasswords(s string) string {
+	var b strings.Builder
+	end := 0
+	for _, m := range plainPassword.FindAllStringSubmatchIndex(s, -1) {
+		if strings.HasPrefix(s[m[1]:], imageDigest) {
+			continue
+		}
+		b.WriteString(s[end:m[6]])
+		b.WriteString(hidden)
+		end = m[7]
+	}
+	b.WriteString(s[end:])
+	return b.String()
 }

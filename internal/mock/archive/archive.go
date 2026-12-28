@@ -1,15 +1,19 @@
 // Package archive keeps the mock sessions on disk so they survive a
 // restart. The directory holds sessions.yml (the session index) and, per
-// session, <id>/mocks.yml and <id>/history.yml.
+// session, <id>/mocks.yml and <id>/history.yml. The ids come from outside, with
+// an import or the index, so the files are opened through an os.Root: neither an
+// id nor a symbolic link leads out of the directory.
 package archive
 
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"go.yaml.in/yaml/v3"
@@ -24,39 +28,60 @@ const (
 	historyFile = "history.yml"
 )
 
+// CheckID reports why id cannot be the id of an archived session: it names the
+// directory of the session, so it is a single file name, and not the one of the
+// index.
+func CheckID(id string) error {
+	if filepath.IsLocal(id) && id != "." && !strings.ContainsAny(id, `/\`) &&
+		!strings.EqualFold(id, indexFile) {
+		return nil
+	}
+	return fmt.Errorf("session id %q: an id names a directory: it has no / or \\"+
+		" and is not empty, \".\", \"..\" or %q", id, indexFile)
+}
+
 // Load reads the sessions saved in dir. An empty dir means no archive.
-// Any missing or broken file fails the whole load.
+// Any missing or broken file fails the whole load. A session whose id CheckID
+// refuses is left out: Load returns the others together with the error.
 func Load(dir string) ([]*mock.Session, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	if _, err := os.Stat(dir); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = root.Close() }()
 	var sessions []*mock.Session
-	if err := readYAML(filepath.Join(dir, indexFile), &sessions); err != nil {
+	if err := readYAML(root, indexFile, &sessions); err != nil {
 		return nil, fmt.Errorf("read the session index: %w", err)
 	}
-	// A null entry of the index names no session and no directory.
+	var refused []error
 	sessions = slices.DeleteFunc(sessions, func(s *mock.Session) bool {
-		return s == nil
+		if s == nil { // names no session and no directory
+			return true
+		}
+		err := CheckID(s.ID)
+		if err != nil {
+			refused = append(refused, fmt.Errorf("leave out a session: %w", err))
+		}
+		return err != nil
 	})
 	for _, sess := range sessions {
-		folder := filepath.Join(dir, sess.ID)
-		if err := readYAML(filepath.Join(folder, historyFile), &sess.History); err != nil {
+		if err := readYAML(root, filepath.Join(sess.ID, historyFile), &sess.History); err != nil {
 			return nil, fmt.Errorf("read the history of session %q: %w", sess.ID, err)
 		}
-		if err := readYAML(filepath.Join(folder, stubsFile), &sess.Mocks); err != nil {
+		if err := readYAML(root, filepath.Join(sess.ID, stubsFile), &sess.Mocks); err != nil {
 			return nil, fmt.Errorf("read the mocks of session %q: %w", sess.ID, err)
 		}
 		// The file lists stubs oldest first; the session matches newest first.
 		slices.Reverse(sess.Mocks)
 	}
-	return sessions, nil
+	return sessions, errors.Join(refused...)
 }
 
-func readYAML(path string, v any) error {
-	data, err := os.ReadFile(path)
+func readYAML(root *os.Root, name string, v any) error {
+	data, err := root.ReadFile(name)
 	if err != nil {
 		return err
 	}
@@ -186,49 +211,56 @@ func (a *Archive) flush() {
 	}
 }
 
+// write applies b to the archive directory, creating it if needed.
 func (a *Archive) write(b batch) error {
+	if !b.replace && !b.reindex && len(b.files) == 0 {
+		return nil // no directory for an archive that has nothing to keep
+	}
+	if err := os.MkdirAll(a.dir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(a.dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	if b.replace {
-		if err := a.emptyDir(); err != nil {
+		if err := emptyDir(root); err != nil {
 			return err
 		}
 	}
 	var errs []error
 	for name, content := range b.files {
-		errs = append(errs, a.writeFile(name, content))
+		errs = append(errs, writeFile(root, name, content))
 	}
 	if b.reindex { // last: it names sessions whose files are there
-		errs = append(errs, a.writeFile(indexFile, b.index))
+		errs = append(errs, writeFile(root, indexFile, b.index))
 	}
 	return errors.Join(errs...)
 }
 
-// emptyDir empties the archive directory, creating it if needed.
-func (a *Archive) emptyDir() error {
-	if err := os.MkdirAll(a.dir, 0o755); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(a.dir)
+// emptyDir removes everything in the directory of root.
+func emptyDir(root *os.Root) error {
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if err := os.RemoveAll(filepath.Join(a.dir, entry.Name())); err != nil {
+		if err := root.RemoveAll(entry.Name()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// writeFile writes v as YAML to the file name of the archive, creating its
-// directory.
-func (a *Archive) writeFile(name string, v any) error {
-	path := filepath.Join(a.dir, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// writeFile writes v as YAML to the file name in root, creating its directory.
+func writeFile(root *os.Root, name string, v any) error {
+	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
 	data, err := codec.YAML(v)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	return root.WriteFile(name, data, 0o644)
 }
