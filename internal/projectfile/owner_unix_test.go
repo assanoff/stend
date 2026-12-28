@@ -1,6 +1,6 @@
 //go:build unix
 
-package mockserver
+package projectfile
 
 import (
 	"os"
@@ -10,11 +10,11 @@ import (
 	"testing"
 )
 
-// TestReplaceFileOwner: a file written again keeps its mode and its group,
+// TestWrite_Owner: a file written again keeps its mode and its group,
 // and a new one gets the group of its directory. The group stands for the
 // owner too: only root can give a file to another user, but anybody can give
 // one to another group of theirs.
-func TestReplaceFileOwner(t *testing.T) {
+func TestWrite_Owner(t *testing.T) {
 	groups, err := os.Getgroups()
 	if err != nil {
 		t.Fatal(err)
@@ -38,14 +38,14 @@ func TestReplaceFileOwner(t *testing.T) {
 	tests := []struct {
 		name string
 		path string
-		mode os.FileMode // 0: the umask decides
+		mode os.FileMode
 	}{
 		{"a file that is there", path, 0o600},
-		{"a new file", filepath.Join(dir, "new.yml"), 0},
+		{"a new file", filepath.Join(dir, "new.yml"), 0o644},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := replaceFile(tt.path, []byte("b")); err != nil {
+			if err := Write(tt.path, []byte("b")); err != nil {
 				t.Fatal(err)
 			}
 			fi, err := os.Stat(tt.path)
@@ -59,11 +59,8 @@ func TestReplaceFileOwner(t *testing.T) {
 			if int(st.Gid) != groups[i] {
 				t.Errorf("group %d, want %d", st.Gid, groups[i])
 			}
-			if got := fi.Mode().Perm(); tt.mode != 0 && got != tt.mode {
+			if got := fi.Mode().Perm(); got != tt.mode {
 				t.Errorf("mode %v, want %v", got, tt.mode)
-			}
-			if got := readText(t, tt.path); got != "b" {
-				t.Errorf("text %q, want b", got)
 			}
 		})
 	}

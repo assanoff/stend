@@ -13,6 +13,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 
+	"github.com/assanoff/stend/internal/projectfile"
 	"github.com/assanoff/stend/internal/ui/shell"
 )
 
@@ -128,7 +129,7 @@ func (m *module) docSave(w http.ResponseWriter, r *http.Request) {
 		alertError(w, err.Error())
 		return
 	}
-	if err := atomicWrite(path, req.Content); err != nil {
+	if err := projectfile.Write(path, []byte(req.Content)); err != nil {
 		alertError(w, err.Error())
 		return
 	}

@@ -1,6 +1,6 @@
 //go:build unix
 
-package mockserver
+package projectfile
 
 import (
 	"io/fs"

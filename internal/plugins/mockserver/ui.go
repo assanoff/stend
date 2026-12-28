@@ -1,6 +1,7 @@
 package mockserver
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/mock/codec"
 	"github.com/assanoff/stend/internal/plugins/mockserver/templates"
+	"github.com/assanoff/stend/internal/projectfile"
 )
 
 // ui serves the HTML pages and htmx fragments of the mock server.
@@ -247,28 +249,62 @@ func (u *ui) mocksSource(w http.ResponseWriter, r *http.Request) error {
 	return templates.MocksSource(u.sourceFile, text, u.sourceFile == "").Render(r.Context(), w)
 }
 
+// maxFormMemory is how much of a multipart form is kept in memory; the rest goes
+// to temporary files.
+const maxFormMemory = 1 << 20
+
+// sourceText returns the YAML that r carries: the field raw of a form, the
+// whole body otherwise. The body is what tells them apart: curl names the type
+// of a form for any --data. A text without anything in it is an error: it is a
+// request gone wrong, not a wish to empty the file.
+func sourceText(r *http.Request) ([]byte, error) {
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		if err := r.ParseMultipartForm(maxFormMemory); err != nil {
+			return nil, fmt.Errorf("read the form: %w", err)
+		}
+		return notEmpty([]byte(r.PostFormValue("raw")))
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read the request: %w", err)
+	}
+	if !bytes.HasPrefix(body, []byte("raw=")) { // never the start of a list
+		return notEmpty(body)
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return nil, fmt.Errorf("read the form: %w (curl encodes it with --data-urlencode)", err)
+	}
+	return notEmpty([]byte(form.Get("raw")))
+}
+
+// notEmpty returns text, or an error when nothing is in it.
+func notEmpty(text []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(text)) == 0 {
+		return nil, errors.New("the text is empty; [] is a file without mocks")
+	}
+	return text, nil
+}
+
 // saveSource writes the raw YAML from the tab to the source file and
 // reloads the current session from it. Text that does not parse leaves
-// the file untouched and is answered with 409. A failure to write the file is
+// the file untouched and is answered with 409, one without anything in it or a
+// form that cannot be read with 400. A failure to write the file is
 // answered with 200, as in reloadSource.
 func (u *ui) saveSource(w http.ResponseWriter, r *http.Request) error {
 	if u.sourceFile == "" {
 		return alertError(w, http.StatusOK,
 			"File-first is not configured: STEND_INITIAL_MOCKS is empty")
 	}
-	text := []byte(r.FormValue("raw"))
-	if len(text) == 0 {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return alertError(w, http.StatusOK, "Failed to read the payload")
-		}
-		text = body
+	text, err := sourceText(r)
+	if err != nil {
+		return alertError(w, http.StatusBadRequest, "Nothing is saved: "+err.Error())
 	}
 	stubs, err := decodeSource(text)
 	if err != nil {
 		return alertError(w, http.StatusConflict, "YAML did not parse: "+err.Error())
 	}
-	if err := replaceFile(u.sourceFile, text); err != nil {
+	if err := projectfile.Write(u.sourceFile, text); err != nil {
 		return alertError(w, http.StatusOK, "Failed to write the file: "+err.Error())
 	}
 	return u.replaceMocks(w, text, stubs, "mocks.yml saved and reloaded")

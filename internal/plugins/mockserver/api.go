@@ -65,19 +65,11 @@ func (a *admin) listMocks(w http.ResponseWriter, r *http.Request) error {
 }
 
 // addMocks stores the posted stubs in the current session and answers
-// with all its stubs. "reset=true" resets first; "session=<name>" (or the
+// with all its stubs. A stub that is not valid refuses the request, which then
+// changes nothing. "reset=true" resets first; "session=<name>" (or the
 // older "newSession") starts a new session first. It returns the IDs of
 // the added stubs.
 func (a *admin) addMocks(w http.ResponseWriter, r *http.Request) ([]string, error) {
-	if queryBool(r, "reset") {
-		a.store.Reset(false)
-	}
-	q := r.URL.Query()
-	if name := cmp.Or(q.Get("session"), q.Get("newSession")); name != "" {
-		a.store.Open(name)
-	}
-	sid := a.store.CurrentID()
-
 	stubs, err := readStubs(r)
 	if err != nil {
 		return nil, err
@@ -87,6 +79,15 @@ func (a *admin) addMocks(w http.ResponseWriter, r *http.Request) ([]string, erro
 			return nil, fail(http.StatusBadRequest, err.Error())
 		}
 	}
+	// Only now: a request that is refused changes nothing.
+	if queryBool(r, "reset") {
+		a.store.Reset(false)
+	}
+	q := r.URL.Query()
+	if name := cmp.Or(q.Get("session"), q.Get("newSession")); name != "" {
+		a.store.Open(name)
+	}
+	sid := a.store.CurrentID()
 	ids, err := a.store.Add(sid, stubs...)
 	if err != nil {
 		return nil, fail(http.StatusNotFound, err.Error())

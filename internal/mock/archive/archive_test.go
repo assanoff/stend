@@ -305,3 +305,40 @@ func TestLoadDoesNotFollowLinkOut(t *testing.T) {
 		t.Errorf("got %+v %v, want no session and an error", sessions, err)
 	}
 }
+
+// TestResetKeepsForeignFiles: a reset removes the sessions of the archive, not
+// what somebody else keeps in the directory, in the one of a session too.
+func TestResetKeepsForeignFiles(t *testing.T) {
+	dir := t.TempDir()
+	a := New(dir)
+	store := mock.NewStore(nil, 0, a)
+	old := store.CurrentID()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	foreign := []string{"mocks.yml", "sub/prices.binpb", old + "/notes.txt"}
+	for _, name := range foreign {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a = New(dir)
+	store = mock.NewStore(nil, 0, a)
+	store.Reset(true)
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range foreign {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(got) != "mine" {
+			t.Errorf("%s = %q, %v, want it untouched", name, got, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, old, historyFile)); !os.IsNotExist(err) {
+		t.Errorf("the history of the dropped session: %v, want it removed", err)
+	}
+}

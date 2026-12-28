@@ -1,10 +1,14 @@
 package hurl
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +18,7 @@ import (
 
 	hurlcore "github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/plugins/hurl/templates"
+	"github.com/assanoff/stend/internal/projectfile"
 )
 
 // suiteNameRE matches a valid suite name: a single segment (no separators/`..`),
@@ -39,13 +44,59 @@ func alertError(w io.Writer, msg string) {
 	_, _ = fmt.Fprintf(w, `<div class="alert alert-error">%s</div>`, html.EscapeString(msg))
 }
 
+// textHash names the text of a file, so that an editor can say which one it had.
+func textHash(text []byte) string {
+	sum := sha256.Sum256(text)
+	return hex.EncodeToString(sum[:])
+}
+
+// errChanged is the error of an editor whose text is not the one on disk.
+var errChanged = errors.New("the file has changed since it was opened here:" +
+	" open it again, your text is not saved")
+
+// checkUnchanged returns errChanged when the file at path is not the text that
+// hash names any more: somebody edited or removed it, in an IDE say. A client
+// that gives no hash writes over whatever is there.
+func checkUnchanged(path, hash string) error {
+	if hash == "" {
+		return nil
+	}
+	text, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errChanged
+	}
+	if err != nil {
+		return err
+	}
+	if textHash(text) != hash {
+		return errChanged
+	}
+	return nil
+}
+
+// unchanged is checkUnchanged for a handler: it answers the error, 409 for
+// errChanged, and reports whether the handler goes on.
+func unchanged(w http.ResponseWriter, path, hash string) bool {
+	err := checkUnchanged(path, hash)
+	switch {
+	case errors.Is(err, errChanged):
+		jsonError(w, http.StatusConflict, err.Error())
+	case err != nil:
+		jsonError(w, http.StatusInternalServerError, err.Error())
+	}
+	return err == nil
+}
+
 // save validates the path (inside <serviceDir>/tests, .hurl), runs hurlfmt
-// --check and writes the file atomically (POST /api/hurl/save, JSON {service, path, content}).
+// --check and writes the file atomically (POST /api/hurl/save, JSON {service,
+// path, content, hash}). hash names the text the editor had opened; the answer
+// has the one of the new text.
 func (m *module) save(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Service string `json:"service"`
 		Path    string `json:"path"`
 		Content string `json:"content"`
+		Hash    string `json:"hash"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, http.StatusBadRequest, "malformed JSON")
@@ -70,16 +121,21 @@ func (m *module) save(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "hurlfmt --check failed", "diag": diag})
 		return
 	}
-	if err := atomicWrite(clean, req.Content); err != nil {
+	if !unchanged(w, clean, req.Hash) {
+		return
+	}
+	if err := projectfile.Write(clean, []byte(req.Content)); err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": clean})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": clean,
+		"hash": textHash([]byte(req.Content))})
 }
 
 // stepSave replaces one step of a file (POST /api/hurl/step, JSON {service, path,
-// index, content}): it rereads the file, finds the step's line range via
-// ParseSteps, splices the new text in and writes atomically. Returns the
+// index, content, hash}): it rereads the file, finds the step's line range via
+// ParseSteps, splices the new text in and writes atomically. hash names the text
+// the page was made of: in another one index may be another step. Returns the
 // updated entry-view fragment (htmx swap of #hurl-main).
 func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -87,6 +143,7 @@ func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 		Path    string `json:"path"`
 		Index   int    `json:"index"`
 		Content string `json:"content"`
+		Hash    string `json:"hash"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, http.StatusBadRequest, "malformed JSON")
@@ -114,6 +171,9 @@ func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "invalid hurl", "diag": diag})
 		return
 	}
+	if !unchanged(w, clean, req.Hash) {
+		return
+	}
 	orig, err := os.ReadFile(clean)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
@@ -134,7 +194,7 @@ func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 	out = append(out, lines[:st.StartLine-1]...)
 	out = append(out, strings.Split(req.Content, "\n")...)
 	out = append(out, lines[st.EndLine:]...)
-	if err := atomicWrite(clean, strings.Join(out, "\n")); err != nil {
+	if err := projectfile.Write(clean, []byte(strings.Join(out, "\n"))); err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -199,7 +259,7 @@ func (m *module) editPage(w http.ResponseWriter, r *http.Request) {
 		_ = templates.EditError(err.Error()).Render(r.Context(), w)
 		return
 	}
-	view := templates.EditView{Service: svc.Name, Path: clean, Name: filepath.Base(clean), Content: string(content)}
+	view := editView(svc.Name, clean, content)
 	// An htmx request from the entry view gets a fragment for #hurl-main (the
 	// tree stays); a direct link gets the whole page.
 	if r.Header.Get("HX-Request") != "" {
@@ -207,6 +267,14 @@ func (m *module) editPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = templates.EditPage(view).Render(r.Context(), w)
+}
+
+// editView is the editor of the file at path, whose text is content.
+func editView(service, path string, content []byte) templates.EditView {
+	return templates.EditView{
+		Service: service, Path: path, Name: filepath.Base(path),
+		Content: string(content), Hash: textHash(content),
+	}
 }
 
 // fileNameRE matches a valid test file name: a segment of letters/digits/._-
@@ -258,7 +326,7 @@ func (m *module) createSuite(w http.ResponseWriter, r *http.Request) {
 		alertError(w, "suite already exists: "+name)
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := projectfile.MkdirAll(dir); err != nil {
 		alertError(w, err.Error())
 		return
 	}
@@ -287,16 +355,17 @@ func (m *module) createFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := filepath.Join(svc.Dir, "tests", suite, name+".hurl")
-	if _, err := os.Stat(path); err == nil {
+	err = projectfile.Create(path, []byte(newFileSkeleton))
+	if errors.Is(err, fs.ErrExist) {
 		alertError(w, "file already exists: "+name+".hurl")
 		return
 	}
-	if err := atomicWrite(path, newFileSkeleton); err != nil {
+	if err != nil {
 		alertError(w, err.Error())
 		return
 	}
 	w.Header().Set("HX-Trigger", "hurl-refresh-nav")
-	view := templates.EditView{Service: svc.Name, Path: path, Name: filepath.Base(path), Content: newFileSkeleton}
+	view := editView(svc.Name, path, []byte(newFileSkeleton))
 	_ = templates.EditPane(view).Render(r.Context(), w)
 }
 
@@ -353,31 +422,9 @@ func (m *module) varsSave(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := atomicWrite(path, req.Content); err != nil {
+	if err := projectfile.Write(path, []byte(req.Content)); err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
-}
-
-// atomicWrite writes a file atomically: a temp file in the same directory +
-// rename. Creates the parent directory (within the already validated tests/).
-func atomicWrite(path, content string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".hurl-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
 }

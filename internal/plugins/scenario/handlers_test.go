@@ -100,3 +100,85 @@ func TestRefOutsideTests(t *testing.T) {
 		t.Errorf("preview of a test: %d %s", w.Code, w.Body)
 	}
 }
+
+// newBundle returns the module of a project with one service, orders, and the
+// path of its bundle flow, which holds text.
+func newBundle(t *testing.T, text string) (*module, string) {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, "orders", "scenarios", "flow.scenario.yaml")
+	for _, dir := range []string{filepath.Dir(path),
+		filepath.Join(root, "orders", "tests", "01.a")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	test := filepath.Join(root, "orders", "tests", "01.a", "01.get.hurl")
+	for name, text := range map[string]string{path: text, test: "GET http://a/\n"} {
+		if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return newModule(root), path
+}
+
+func postForm(t *testing.T, h http.HandlerFunc, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/",
+		strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h(w, r)
+	return w
+}
+
+// TestEditPage_BrokenFile: a file that cannot be read as a bundle opens as its
+// error, not as an empty form that a save would write over it.
+func TestEditPage_BrokenFile(t *testing.T) {
+	m, path := newBundle(t, "name: flow\nsteps:\n  - name: a\n   hurl: GET http://a/\n")
+	w := httptest.NewRecorder()
+	m.editPage(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/api/scenario/edit?service=orders&path="+url.QueryEscape(path), http.NoBody))
+	got := w.Body.String()
+	if !strings.Contains(got, "yaml: line") || strings.Contains(got, "<form") {
+		t.Errorf("page = %s\nwant the error with its line and no form", got)
+	}
+}
+
+// TestSaveNewBundle: a new bundle does not replace the one that has its name, and
+// the form learns the file of a bundle it has saved.
+func TestSaveNewBundle(t *testing.T) {
+	const text = "name: flow # mine\nsteps: []\n"
+	m, path := newBundle(t, text)
+	form := func(name, path string) url.Values {
+		return url.Values{"service": {"orders"}, "name": {name}, "path": {path},
+			"s0_kind": {"hurl"}, "s0_hurl": {"GET http://a/"}}
+	}
+	for name, h := range map[string]http.HandlerFunc{"save": m.save, "run": m.run} {
+		w := postForm(t, h, form("flow", ""))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "taken") {
+			t.Errorf("%s of a new flow: %d %s, want 409", name, w.Code, w.Body)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != text {
+			t.Errorf("%s: the file is %q, %v, want it untouched", name, got, err)
+		}
+
+		created := filepath.Join(filepath.Dir(path), name+".scenario.yaml")
+		w = postForm(t, h, form(name, ""))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(),
+			`id="sc-path" name="path" value="`+created+`"`) {
+			t.Errorf("%s of a new name: %d %s, want its path for the form",
+				name, w.Code, w.Body)
+		}
+		if w := postForm(t, h, form(name, created)); w.Code != http.StatusOK {
+			t.Errorf("%s again: %d %s", name, w.Code, w.Body)
+		}
+	}
+	fi, err := os.Stat(filepath.Join(filepath.Dir(path), "save.scenario.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o644 {
+		t.Errorf("a saved file has mode %v, want 0644", got)
+	}
+}

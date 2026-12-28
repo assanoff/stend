@@ -36,6 +36,17 @@
     return { ok: r.ok, status: r.status, data: await r.json().catch(function () { return {}; }) };
   }
 
+  // store saves the text over the one that was opened (data-hash names it): the
+  // server answers 409 when the file is another by now.
+  async function store() {
+    var c = el("editor-cfg");
+    var res = await postJSON("/api/hurl/save", {
+      service: service(), path: path(), content: getText(), hash: c ? (c.dataset.hash || "") : "",
+    });
+    if (res.data.ok && c) c.dataset.hash = res.data.hash;
+    return res;
+  }
+
   async function check() {
     try {
       var res = await postJSON("/api/hurl/check", { content: getText() });
@@ -54,7 +65,7 @@
   }
   async function save() {
     try {
-      var res = await postJSON("/api/hurl/save", { service: service(), path: path(), content: getText() });
+      var res = await store();
       var d = res.data;
       if (d.ok) note("alert-success", "✓ saved", true);
       else note("alert-error", "[" + res.status + "] " + escapeHtml(d.error || "") +
@@ -63,7 +74,7 @@
   }
   async function run() {
     try {
-      var res = await postJSON("/api/hurl/save", { service: service(), path: path(), content: getText() });
+      var res = await store();
       if (!res.data.ok) {
         note("alert-error", "saving before the run failed: " + escapeHtml(res.data.error || res.data.diag || ""));
         return;

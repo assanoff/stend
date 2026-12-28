@@ -288,7 +288,8 @@ Paths are relative to `/api/mockserver/api`. Unless noted, the same path also ex
 Details:
 
 - `POST /mocks`: `reset=true` resets first (as `POST /reset`); `session=<name>` first starts a new
-  session with that name. Each mock gets an id in `state.id`. One mock may be sent as a
+  session with that name. A mock that is not valid is a 400 for the whole request, which then changes
+  nothing. Each mock gets an id in `state.id`. One mock may be sent as a
   JSON object, which means the same as in a list. More JSON after the list or the object is a 400.
   An object with dotted keys, such as `{"request.path": "/x"}`, and a form-encoded body are a short
   form. It has only `request.method` (default `GET`), `request.path`, `response.status`,
@@ -317,7 +318,9 @@ UI-only routes under `/api/mockserver` (HTML):
 `mocks/source` and `mocks/reload` answer a **409** with the line and the reason when the file is not
 loaded whole. As at the start of a stand, a mock without an answer or with an unknown engine is
 skipped and the others are loaded; an error in the YAML or in a matcher loads nothing, and
-`mocks/source` does not save such a text.
+`mocks/source` does not save such a text. It takes the YAML as the body, whatever its
+`Content-Type` (`curl --data-binary @mocks.yml`), or as the form field `raw`. An empty text and a form
+that cannot be read are a **400**, and nothing is saved; `[]` is a file without mocks.
 
 Note: `GET /api/mockserver/mocks` and `GET /api/mockserver/history` are UI pages; JSON lives under
 `/api/mockserver/api/`.
@@ -830,7 +833,7 @@ when there is only one):
 | `GET /api/hurl/file`, `POST /api/hurl/file` | file view; create a file |
 | `GET /api/hurl/run` | run view; `suite=<name>\|all` or `file=<path>`, optional `index=<n>` (one step), `mode=http` (no asserts), `reset=none` (on the current data) |
 | `GET /api/hurl/events` | the run itself, with the parameters of the run view, as server-sent events (`line`, `summary`, `report`, `done`). It applies the `none` and `truncate` resets of `suite.conf`, a file the `before` of its suite; with `reset=none`, `index` or `mode=http` none. A suite that needs `remigrate` or a seed does not start without `reset=none`: the events say what it needs and the `stend suite` command that runs it |
-| `POST /api/hurl/save`, `/step`, `/check`, `/format` | save a file or one step; `hurlfmt --check`; `hurlfmt` |
+| `POST /api/hurl/save`, `/step`, `/check`, `/format` | save a file or one step (`hash`, the SHA-256 of the text that was opened, is optional: 409 when the file is another by now); `hurlfmt --check`; `hurlfmt` |
 | `GET /api/hurl/suite`, `POST /api/hurl/suite` | panel of a suite (`suite=<name>`, its files with their live results; `overview=1` adds its overview for the right panel, swapped out of band); create a suite |
 | `GET /api/hurl/vars`, `POST /api/hurl/vars` | read and save `vars.env` |
 | `GET /api/hurl/config`, `POST /api/hurl/config/file` | service `.env*` files and suite `vars.env` |

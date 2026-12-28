@@ -8,13 +8,26 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
 
-// Marshal serializes the scenario to YAML (Step's omitempty fields keep it clean).
+// Marshal serializes the scenario to YAML (Step's omitempty fields keep it
+// clean). Texts lose the blanks they start with, which mean nothing in them: the
+// yaml package writes such a text as a block that it cannot read back.
 func Marshal(s *Scenario) ([]byte, error) {
-	return yaml.Marshal(s)
+	c := *s
+	c.Description = trimStart(s.Description)
+	c.Steps = slices.Clone(s.Steps)
+	for i := range c.Steps {
+		c.Steps[i].Hurl = trimStart(c.Steps[i].Hurl)
+	}
+	return yaml.Marshal(&c)
+}
+
+func trimStart(text string) string {
+	return strings.TrimLeftFunc(text, unicode.IsSpace)
 }
 
 // Discover finds scenarios under <root>/scenarios (*.scenario.yaml files, sorted).

@@ -92,7 +92,7 @@ templ EditPage(v EditView) {
 templ FormFragment(v EditView) {
 	<form id="scenario-form" class="card sc-form">
 		<input type="hidden" name="service" value={ v.Service }/>
-		<input type="hidden" name="path" value={ v.Path }/>
+		<input type="hidden" id="sc-path" name="path" value={ v.Path }/>
 		<div class="form-group sc-name">
 			<label class="form-label" for="sc-name">Name</label>
 			<input class="form-input code" id="sc-name" name="name" value={ v.Name } placeholder="bundle name"/>
@@ -179,6 +179,12 @@ templ RunView(eventsURL string) {
 		<pre class="code-block code-scroll" data-sse-log></pre>
 		<div class="mt-1" data-sse-done></div>
 	</div>
+}
+
+// SavedPath gives the form the file it was saved to, so that the next save of a
+// new bundle writes the same file.
+templ SavedPath(path string) {
+	<input type="hidden" id="sc-path" name="path" value={ path } hx-swap-oob="true"/>
 }
 
 // Preview shows the compiled .hurl.

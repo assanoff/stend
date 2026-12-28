@@ -435,7 +435,9 @@ func (m *module) events(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !run.plain {
 		// A fresh report directory: hurl accumulates runs, so remove the old files.
-		cleanReportDir(m.reportDir())
+		if err := hurlcore.RemoveReport(m.reportDir()); err != nil {
+			run.emit("error: remove the former report: " + err.Error())
+		}
 		ctx = context.WithoutCancel(ctx)
 	}
 
@@ -580,19 +582,6 @@ func (u *uiRun) file(ctx context.Context, file string, vars []string) bool {
 		u.emit("error: " + err.Error())
 	}
 	return ok
-}
-
-// cleanReportDir cleans the report directory before a run, except for its
-// coverage subdirectory: that has the coverage report and, above all, the raw
-// counters (covmeta is written at process start; deleting it under a live app
-// loses the next flush too).
-func cleanReportDir(dir string) {
-	entries, _ := os.ReadDir(dir) // none before the first run
-	for _, e := range entries {
-		if e.Name() != coverageSubdir {
-			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
-		}
-	}
 }
 
 // coverageSubdir is the coverage report subdirectory inside report/ (filled by
@@ -786,7 +775,7 @@ func (m *module) entryData(svc *hurlcore.Service, clean string) templates.EntryV
 		data.Error = err.Error()
 		return data
 	}
-	data.Source = string(src)
+	data.Source, data.Hash = string(src), textHash(src)
 	pf := hurlcore.ParseSteps(string(src))
 	data.Header = pf.Header
 	for _, s := range pf.Steps {

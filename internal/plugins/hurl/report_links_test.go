@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	hurlcore "github.com/assanoff/stend/internal/hurl"
 )
 
 // TestReportLinkCoverage: the coverage report link shows up in the run header only
@@ -36,7 +38,8 @@ func TestReportLinkCoverage(t *testing.T) {
 	}
 }
 
-// TestCleanReportDir: the pre-run cleanup leaves the coverage report alone: it
+// TestCleanReportDir: the pre-run cleanup leaves alone what is not of the report:
+// files of the project, whose directory it may be, and the coverage report. That
 // holds the raw counters, and covmeta is written only once at process start.
 func TestCleanReportDir(t *testing.T) {
 	dir := t.TempDir()
@@ -50,18 +53,32 @@ func TestCleanReportDir(t *testing.T) {
 		}
 		return p
 	}
-	stale := mustWrite("index.html")
-	staleNested := mustWrite("tests", "report.json")
-	kept := mustWrite("coverage", "data", "covmeta.abc")
+	const id = "f9fe35f9-67ed-402c-a933-e6e205d2f8df"
+	removed := []string{
+		mustWrite("index.html"), mustWrite("report.json"), mustWrite("junit.xml"),
+		mustWrite("store", id+"-run.html"), mustWrite("store", id+"_response.json"),
+	}
+	kept := []string{
+		mustWrite("coverage", "data", "covmeta.abc"),
+		mustWrite("report.go"), mustWrite("templates", "a.tmpl"),
+		mustWrite("store", "store.go"),
+	}
 
-	cleanReportDir(dir)
+	if err := hurlcore.RemoveReport(dir); err != nil {
+		t.Fatal(err)
+	}
 
-	for _, p := range []string{stale, staleNested} {
+	for _, p := range removed {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("stale report not removed: %s", p)
 		}
 	}
-	if _, err := os.Stat(kept); err != nil {
-		t.Errorf("coverage data removed: %v", err)
+	for _, p := range kept {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("a file that is not of the report: %v", err)
+		}
+	}
+	if err := hurlcore.RemoveReport(filepath.Join(dir, "none")); err != nil {
+		t.Errorf("RemoveReport() without a report: %v", err)
 	}
 }

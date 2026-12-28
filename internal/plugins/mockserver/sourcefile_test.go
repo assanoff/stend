@@ -16,6 +16,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/projectfile"
 )
 
 const authored = `# =====================================================
@@ -784,10 +785,49 @@ func TestSourceText(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "File-first is not configured") {
 		t.Fatalf("no file configured: %d %s", w.Code, w.Body)
 	}
-	if err := replaceFile(missing, []byte("# raw\n")); err != nil {
+	if err := projectfile.Write(missing, []byte("# raw\n")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readText(t, missing); got != "# raw\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// TestSaveSourceBody: the text is saved whichever way a client sends it, and a
+// request that brings none leaves the file as it is.
+func TestSaveSourceBody(t *testing.T) {
+	const form = "application/x-www-form-urlencoded"
+	const text = "- request: { path: /new }\n  response: { body: 100% }\n"
+	for name, tc := range map[string]struct {
+		contentType, body string
+		status            int
+	}{
+		"curl --data-binary":     {form, text, 200},
+		"yaml":                   {"application/x-yaml", text, 200},
+		"form":                   {form, url.Values{"raw": {text}}.Encode(), 200},
+		"form with a bare %":     {form, "raw=" + text, 400},
+		"form without a text":    {form, "raw=", 400},
+		"nothing":                {form, "", 400},
+		"nothing but blank ones": {"application/x-yaml", " \n", 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeTemp(t, authored)
+			p, h := newTestPlugin(t, path)
+			p.loadInitialMocks()
+			want, mocks := authored, len(p.store.Current().Mocks)
+			if tc.status == 200 {
+				want, mocks = text, 1
+			}
+			w := do(h, "POST", "/api/mockserver/mocks/source", tc.contentType, tc.body)
+			if w.Code != tc.status {
+				t.Errorf("got %d %s, want %d", w.Code, w.Body, tc.status)
+			}
+			if got := readText(t, path); got != want {
+				t.Errorf("the file is\n%s\nwant\n%s", got, want)
+			}
+			if got := len(p.store.Current().Mocks); got != mocks {
+				t.Errorf("the session has %d mocks, want %d", got, mocks)
+			}
+		})
 	}
 }

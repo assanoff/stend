@@ -41,7 +41,7 @@
       var r = await fetch("/api/hurl/step", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ service: cfg("service"), path: cfg("path"), index: index, content: ta.value }),
+        body: JSON.stringify({ service: cfg("service"), path: cfg("path"), index: index, content: ta.value, hash: cfg("hash") }),
       });
       if (!r.ok) {
         var d = await r.json().catch(function () { return {}; });

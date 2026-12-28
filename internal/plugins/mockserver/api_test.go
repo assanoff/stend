@@ -210,3 +210,30 @@ func TestImportRefusesSessionID(t *testing.T) {
 		})
 	}
 }
+
+// TestAddMocksRefusedChangesNothing: a list with a mock that is not valid
+// neither resets the session nor starts the one it names.
+func TestAddMocksRefusedChangesNothing(t *testing.T) {
+	const good = `[{"request":{"path":"/a"},"response":{"status":200}}]`
+	const bad = `[{"request":{"path":"/b"}}]`
+	for _, query := range []string{"reset=true", "session=orders"} {
+		t.Run(query, func(t *testing.T) {
+			p, h := newTestPlugin(t, "")
+			const route = "/api/mockserver/api/mocks"
+			if w := do(h, "POST", route, "application/json", good); w.Code != 200 {
+				t.Fatalf("add a mock: %d %s", w.Code, w.Body)
+			}
+			before := p.store.CurrentID()
+			w := do(h, "POST", route+"?"+query, "application/json", bad)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("a bad mock: got %d %s, want 400", w.Code, w.Body)
+			}
+			if got := p.store.CurrentID(); got != before {
+				t.Errorf("current session %q, want still %q", got, before)
+			}
+			if got := len(p.store.Current().Mocks); got != 1 {
+				t.Errorf("got %d mocks, want the one that was there", got)
+			}
+		})
+	}
+}

@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/mock/codec"
+	"github.com/assanoff/stend/internal/projectfile"
 )
 
 // File-first mode: the mock configuration lives in a git-versioned file
@@ -51,28 +51,6 @@ func readSourceText(path string) (string, error) {
 		return "", nil
 	}
 	return string(data), err
-}
-
-// replaceFile atomically replaces path with data. The file keeps its mode
-// and owner; a new one gets the owner of its directory. In a stand this is
-// root writing into the checkout of a user, who goes on editing the file.
-func replaceFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	like, err := os.Stat(path)
-	if err == nil {
-		err = os.Chmod(tmp, like.Mode().Perm())
-	} else {
-		like, err = os.Stat(filepath.Dir(path))
-	}
-	if err != nil {
-		return err
-	}
-	// Only root may give a file away: written by another user it is theirs.
-	_ = copyOwner(tmp, like)
-	return os.Rename(tmp, path)
 }
 
 // fileForm returns the stub as written to the source file: without its
@@ -238,7 +216,7 @@ func syncSource(path string, stubs []*mock.Stub) error {
 	if _, _, err := parseSource(text); err != nil {
 		return fmt.Errorf("the file would not load after the change: %w", err)
 	}
-	return replaceFile(path, []byte(text))
+	return projectfile.Write(path, []byte(text))
 }
 
 // editText edits the text of the source file: entries has a node for each

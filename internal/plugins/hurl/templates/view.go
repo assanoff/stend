@@ -203,6 +203,7 @@ type EntryViewData struct {
 	Header     string // file description (the top comment)
 	Steps      []StepView
 	Source     string
+	Hash       string // names Source; a save of a step tells by it whether the file is still that
 	RunURL     string
 	HTTPRunURL string // "plain HTTP" run: no asserts, responses shown
 	EditURL    string

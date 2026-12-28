@@ -27,6 +27,37 @@ func HasReport(dir string) bool {
 	return FileExists(filepath.Join(dir, reportJSON))
 }
 
+// storeFile matches the files hurl puts into store: a page or a body of a
+// response, named by a UUID.
+var storeFile = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}[-_]`)
+
+// RemoveReport removes the report from the directory dir, and nothing else: the
+// directory may be one of the project, and coverage/ in it has the raw counters
+// of a service that is running. No report is no error.
+func RemoveReport(dir string) error {
+	store := filepath.Join(dir, reportStore)
+	entries, err := os.ReadDir(store)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	var files []string
+	for _, e := range entries {
+		if storeFile.MatchString(e.Name()) {
+			files = append(files, filepath.Join(store, e.Name()))
+		}
+	}
+	for _, name := range []string{reportJSON, reportHTML, reportJUnit} {
+		files = append(files, filepath.Join(dir, name))
+	}
+	for _, file := range files {
+		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	_ = os.Remove(store) // fails when it is not there or holds something else
+	return nil
+}
+
 // ReportPart is a report that MergeReports puts together with others.
 type ReportPart struct {
 	Dir string

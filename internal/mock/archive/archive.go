@@ -104,7 +104,7 @@ type Archive struct {
 
 // batch is the work collected since the last write.
 type batch struct {
-	replace bool           // empty the directory first
+	replace bool           // remove the sessions of the index first
 	files   map[string]any // the new content of session files, by path in the directory
 	reindex bool           // write index
 	index   []mock.Summary
@@ -225,7 +225,7 @@ func (a *Archive) write(b batch) error {
 	}
 	defer func() { _ = root.Close() }()
 	if b.replace {
-		if err := emptyDir(root); err != nil {
+		if err := removeSessions(root); err != nil {
 			return err
 		}
 	}
@@ -239,18 +239,33 @@ func (a *Archive) write(b batch) error {
 	return errors.Join(errs...)
 }
 
-// emptyDir removes everything in the directory of root.
-func emptyDir(root *os.Root) error {
-	entries, err := fs.ReadDir(root.FS(), ".")
+// removeSessions removes the index and the files of the sessions it lists.
+// Everything else in the directory belongs to somebody else and stays: the
+// directory may be one of the project. So do the files of the sessions when the
+// index cannot be read: nothing tells then which they are.
+func removeSessions(root *os.Root) error {
+	var sessions []*mock.Session
+	err := readYAML(root, indexFile, &sessions)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return err
+		slog.Warn("The files of the former mock sessions stay: their index cannot be read",
+			"dir", root.Name(), "error", err)
 	}
-	for _, entry := range entries {
-		if err := root.RemoveAll(entry.Name()); err != nil {
-			return err
+	for _, s := range sessions {
+		if s == nil || CheckID(s.ID) != nil {
+			continue
 		}
+		for _, name := range []string{stubsFile, historyFile} {
+			err := root.Remove(filepath.Join(s.ID, name))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		_ = root.Remove(s.ID) // fails when it holds something else
 	}
-	return nil
+	return root.Remove(indexFile)
 }
 
 // writeFile writes v as YAML to the file name in root, creating its directory.

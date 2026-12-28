@@ -22,6 +22,7 @@ import (
 
 	hurlcore "github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/plugins/hurl/templates"
+	"github.com/assanoff/stend/internal/projectfile"
 )
 
 // caseMD renders the context of a test case: GFM like md, a line break where
@@ -205,7 +206,7 @@ func (m *module) caseSave(w http.ResponseWriter, r *http.Request) {
 		alertError(w, err.Error())
 		return
 	}
-	if err := atomicWrite(t.file(), string(b)); err != nil {
+	if err := projectfile.Write(t.file(), b); err != nil {
 		alertError(w, err.Error())
 		return
 	}

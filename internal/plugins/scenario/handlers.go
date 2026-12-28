@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	hurlcore "github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/plugins/scenario/templates"
+	"github.com/assanoff/stend/internal/projectfile"
 	sc "github.com/assanoff/stend/internal/scenario"
 	"github.com/assanoff/stend/internal/ui/shell"
 	"github.com/assanoff/stend/internal/ui/sse"
@@ -65,8 +67,12 @@ func (m *module) editPage(w http.ResponseWriter, r *http.Request) {
 			_ = templates.Status(false, err.Error()).Render(r.Context(), w)
 			return
 		}
-		if loaded, err := sc.Load(clean); err == nil {
-			s = loaded
+		// No editor for a file it cannot show: its Save would write an empty form
+		// over the file.
+		s, err = sc.Load(clean)
+		if err != nil {
+			_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+			return
 		}
 		path = clean
 	}
@@ -177,6 +183,47 @@ func (m *module) preview(w http.ResponseWriter, r *http.Request) {
 	_ = templates.Preview(out.Hurl, diag).Render(r.Context(), w)
 }
 
+// errTaken is the error of a new bundle with the name of another one.
+var errTaken = errors.New("the name is taken")
+
+// saveForm writes the bundle of the form to its file and returns the path. A new
+// one gets the file <service>/scenarios/<name>.scenario.yaml, which must not be
+// there yet.
+func (m *module) saveForm(svc *hurlcore.Service, fd formData) (string, error) {
+	s := fd.toScenario()
+	if err := refusedRef(svc.Dir, s); err != nil {
+		return "", err
+	}
+	path, err := m.resolveSavePath(svc.Dir, fd.Path, s.Name)
+	if err != nil {
+		return "", err
+	}
+	data, err := sc.Marshal(s)
+	if err != nil {
+		return "", err
+	}
+	if fd.Path != "" {
+		return path, projectfile.Write(path, data)
+	}
+	err = projectfile.Create(path, data)
+	if errors.Is(err, fs.ErrExist) {
+		return "", fmt.Errorf("%w: %s has a bundle, open it or give another name",
+			errTaken, path)
+	}
+	return path, err
+}
+
+// saveError answers with the error of saveForm.
+func saveError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, sc.ErrRef):
+		w.WriteHeader(http.StatusBadRequest)
+	case errors.Is(err, errTaken):
+		w.WriteHeader(http.StatusConflict)
+	}
+	_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+}
+
 // save serializes the form to YAML and writes it to <service>/scenarios (POST /api/scenario/save).
 func (m *module) save(w http.ResponseWriter, r *http.Request) {
 	fd := parseForm(r.FormValue)
@@ -186,27 +233,13 @@ func (m *module) save(w http.ResponseWriter, r *http.Request) {
 		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
 		return
 	}
-	s := fd.toScenario()
-	if err := refusedRef(svc.Dir, s); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
-		return
-	}
-	clean, err := m.resolveSavePath(svc.Dir, fd.Path, s.Name)
+	clean, err := m.saveForm(svc, fd)
 	if err != nil {
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
-		return
-	}
-	data, err := sc.Marshal(s)
-	if err != nil {
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
-		return
-	}
-	if err := atomicWrite(clean, data); err != nil {
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+		saveError(w, r, err)
 		return
 	}
 	_ = templates.Status(true, "saved: "+clean).Render(r.Context(), w)
+	_ = templates.SavedPath(clean).Render(r.Context(), w)
 }
 
 // run saves the bundle and serves the SSE run fragment (POST /api/scenario/run).
@@ -218,28 +251,14 @@ func (m *module) run(w http.ResponseWriter, r *http.Request) {
 		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
 		return
 	}
-	s := fd.toScenario()
-	if err := refusedRef(svc.Dir, s); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
-		return
-	}
-	clean, err := m.resolveSavePath(svc.Dir, fd.Path, s.Name)
+	clean, err := m.saveForm(svc, fd)
 	if err != nil {
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
-		return
-	}
-	data, err := sc.Marshal(s)
-	if err != nil {
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
-		return
-	}
-	if err := atomicWrite(clean, data); err != nil {
-		_ = templates.Status(false, err.Error()).Render(r.Context(), w)
+		saveError(w, r, err)
 		return
 	}
 	events := "/api/scenario/events?service=" + url.QueryEscape(svc.Name) + "&path=" + url.QueryEscape(clean)
 	_ = templates.RunView(events).Render(r.Context(), w)
+	_ = templates.SavedPath(clean).Render(r.Context(), w)
 }
 
 // events compiles the saved bundle into ONE .hurl and streams the run line by line (SSE).
@@ -370,25 +389,4 @@ func (m *module) resolveSavePath(serviceDir, path, name string) (string, error) 
 		return "", fmt.Errorf("give a valid bundle name (letters/digits/._-)")
 	}
 	return filepath.Join(serviceDir, "scenarios", name+".scenario.yaml"), nil
-}
-
-// atomicWrite writes a file atomically (temp+rename), creating the directory.
-func atomicWrite(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".scenario-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
 }

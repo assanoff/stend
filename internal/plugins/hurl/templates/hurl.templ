@@ -406,7 +406,7 @@ templ RunTabs(v TabsView) {
 // (line numbers, saving a single step). Parsing uses ParseSteps (no hurlfmt), so
 // a syntax error doesn't break the list.
 templ EntryView(v EntryViewData) {
-	<div id="entry-cfg" data-path={ v.Path } data-service={ v.Service }></div>
+	<div id="entry-cfg" data-path={ v.Path } data-service={ v.Service } data-hash={ v.Hash }></div>
 	<div class="entry-head">
 		<h2 class="entry-title code" title={ v.Name }>{ v.Name }</h2>
 		if v.RunURL != "" {

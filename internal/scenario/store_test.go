@@ -57,3 +57,35 @@ func TestDirResolver(t *testing.T) {
 		t.Errorf("a missing test: %v, want only that it does not exist", err)
 	}
 }
+
+// TestMarshal_ReadsBack: what is saved can be read again, also a text that starts
+// with a blank line or a space, which it loses.
+func TestMarshal_ReadsBack(t *testing.T) {
+	const text = "GET http://a/\nHTTP 200\n"
+	for name, tt := range map[string]struct{ in, want string }{
+		"as is":        {text, text},
+		"blank line":   {"\n" + text, text},
+		"spaces":       {"  " + text, text},
+		"blank at end": {text + "\n\n", text + "\n\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := &Scenario{Name: "flow", Description: tt.in,
+				Steps: []Step{{Name: "x", Hurl: tt.in}, {Ref: "tests/01.a/a.hurl"}}}
+			data, err := Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Parse(data)
+			if err != nil {
+				t.Fatalf("read it back: %v\n%s", err, data)
+			}
+			if got.Description != tt.want || len(got.Steps) != 2 ||
+				got.Steps[0].Hurl != tt.want || got.Steps[1] != in.Steps[1] {
+				t.Errorf("got %+v, want the text %q\n%s", got, tt.want, data)
+			}
+			if in.Steps[0].Hurl != tt.in {
+				t.Errorf("Marshal() changed the step to %q", in.Steps[0].Hurl)
+			}
+		})
+	}
+}

@@ -2,15 +2,19 @@ package hurl
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	hurlcore "github.com/assanoff/stend/internal/hurl"
 	"github.com/assanoff/stend/internal/plugins/hurl/templates"
+	"github.com/assanoff/stend/internal/projectfile"
 )
 
 // configList serves the service config management fragment (GET
@@ -146,39 +150,14 @@ func (m *module) resolveConfigPath(serviceDir, name string) (string, error) {
 	return filepath.Join(serviceDir, clean), nil
 }
 
-// writeConfigFile writes a config atomically, keeping the permissions of an
-// existing file (new ones get 0644). This matters for .env (usually 0600): the
-// CreateTemp file would otherwise narrow them, and overwriting must not change them.
+// writeConfigFile writes a config. It is written in place where a file cannot be
+// replaced: in a directory that takes no new files, and at a mount point, as a
+// single file (.env.project) that is mounted into a container.
 func writeConfigFile(path, content string) error {
-	mode := os.FileMode(0o644)
-	if fi, err := os.Stat(path); err == nil {
-		mode = fi.Mode().Perm()
+	err := projectfile.Write(path, []byte(content))
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) ||
+		errors.Is(err, syscall.EBUSY) {
+		return os.WriteFile(path, []byte(content), 0o644)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cfg-*.tmp")
-	if err != nil {
-		// A read-only directory: try writing in place.
-		return os.WriteFile(path, []byte(content), mode)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		// A single-file bind mount (e.g. .env.project in a container): rename over
-		// a mount point fails, so write in place with truncation. os.WriteFile
-		// keeps an existing file's permissions (perm applies only on create).
-		return os.WriteFile(path, []byte(content), mode)
-	}
-	return nil
+	return err
 }
