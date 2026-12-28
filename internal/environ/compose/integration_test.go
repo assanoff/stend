@@ -243,6 +243,8 @@ func TestIntegration_Stand(t *testing.T) {
 	p.Must(t, "suite")
 	p.commands(t)
 
+	// the volumes go by their label, also when no container is left
+	p.Must(t, "down")
 	p.Must(t, "down", "-v")
 	standtest.CheckGone(t, p.ID(""))
 	p.checkNoState(t, "default")

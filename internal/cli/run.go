@@ -50,7 +50,7 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 	}
 	var st testedStand = makeStand{stdout: t.stdout, stderr: t.stderr}
 	if t.env != nil {
-		ms, err := t.openStand(ctx)
+		ms, err := t.openTests(ctx)
 		if err != nil {
 			return err
 		}

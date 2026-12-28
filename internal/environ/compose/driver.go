@@ -288,61 +288,27 @@ func makeDirs(env *environ.Env) error {
 	return os.Chmod(env.CoverDir(), 0o777)
 }
 
-// Destroy stops and removes the stand env, its volumes too with volumes. The
-// services of every profile go, whatever COMPOSE_PROFILES says now. It
-// refuses a stand of another directory. The files of the state
-// directory stay. When compose fails with the files of the stand, as after
-// a service of the stand was renamed in them or a variable they need was
-// unset, or the project directory has lost the compose files compose takes
-// by default, Destroy removes the stand by its project name alone, as
-// prune does: compose finds its containers, networks and volumes by their
-// label. So it does, without trying the files, when they need sources that
-// are not known (see address).
+// Destroy stops and removes the stand env, its volumes too with volumes. It
+// refuses a stand of another directory. The files of the state directory
+// stay. The stand goes by its project name alone, as in prune, without its
+// compose files: compose finds its containers, networks and volumes by their
+// label. With the files it would remove a volume by the name they give it,
+// which may be that of another stack, would leave out what they no longer
+// have, and would fail when it cannot read them.
 func (d *Driver) Destroy(ctx context.Context, env *environ.Env,
 	volumes bool) error {
-	c, err := d.address(env)
-	noFiles := errors.Is(err, errNoFiles)
-	if noFiles {
-		c = byName(env.ID(), env.Environ, d.Runner)
-	} else if err != nil {
+	if err := environ.CheckName(env.Name); err != nil {
 		return err
 	}
+	c := byName(env.ID(), env.Environ, d.Runner)
 	if err := checkOwner(ctx, c, env); err != nil {
 		return err
 	}
-	c.allProfiles = len(c.Files) > 0 // by its name compose sees them all
 	args := []string{"down", "--remove-orphans"}
 	if volumes {
 		args = append(args, "--volumes")
 	}
-	if noFiles {
-		return d.downByName(ctx, c, args, fmt.Sprintf("%v; removing the "+
-			"stand %s", err, c.Project))
-	}
-	err = c.Run(ctx, d.progress(), args...)
-	if err == nil {
-		return nil
-	}
-	if _, ok := errors.AsType[*Error](err); !ok || len(c.Files) == 0 {
-		return err
-	}
-	why := "compose failed with the files of the stand " + c.Project +
-		"; removing it"
-	if err2 := d.downByName(ctx, c, args, why); err2 != nil {
-		return errors.Join(err, err2)
-	}
-	return nil
-}
-
-// downByName runs docker compose args for the stand of c by its project
-// name alone, without its files; why, on the progress stream, says why.
-func (d *Driver) downByName(ctx context.Context, c *Command, args []string,
-	why string) error {
-	if d.Progress != nil {
-		_, _ = fmt.Fprintf(d.Progress, "[WARN] %s by its project name\n", why)
-	}
-	bare := byName(c.Project, c.Environ, c.Runner)
-	return bare.Run(ctx, d.progress(), args...)
+	return c.Run(ctx, d.progress(), args...)
 }
 
 // Restart recreates service with vars added to its environment, by an
@@ -377,12 +343,24 @@ func (d *Driver) Restart(ctx context.Context, env *environ.Env,
 	return d.wait(ctx, c, env, service)
 }
 
+// envPath returns the path of the environment file of Restart for service.
+func envPath(env *environ.Env, service string) string {
+	return filepath.Join(env.StateDir(), envFilePrefix+service+envFileSuffix)
+}
+
+// EnvChanged tells whether Restart gave service of the stand env other
+// environment than the compose files, and nothing gave it back since.
+func EnvChanged(env *environ.Env, service string) bool {
+	_, err := os.Stat(envPath(env, service))
+	return err == nil
+}
+
 // writeEnvFile writes the environment file of Restart for service, or
 // removes it when vars is empty. Its values may be secrets: only the owner
 // may read it.
 func writeEnvFile(env *environ.Env, service string,
 	vars map[string]string) error {
-	path := filepath.Join(env.StateDir(), envFilePrefix+service+envFileSuffix)
+	path := envPath(env, service)
 	if len(vars) == 0 {
 		err := os.Remove(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -530,7 +508,11 @@ func (d *Driver) Services(ctx context.Context,
 	}
 	services := make([]environ.Service, 0, len(containers))
 	for _, ct := range containers {
-		services = append(services, ct.service())
+		sv := ct.service()
+		if had, ok := ct.label(dirsLabel); ok {
+			sv.Replaced = replacedDirs(had, mountedDirs(env.Manifest))
+		}
+		services = append(services, sv)
 	}
 	slices.SortStableFunc(services, func(a, b environ.Service) int {
 		return strings.Compare(a.Name, b.Name)
@@ -548,6 +530,17 @@ func (ct container) service() environ.Service {
 		ExitCode: ct.ExitCode,
 		Ports:    published(ct.Publishers),
 	}
+}
+
+// label returns the value of the label name of the container ct; ok is
+// false without it.
+func (ct container) label(name string) (value string, ok bool) {
+	for l := range strings.SplitSeq(ct.Labels, ",") {
+		if v, ok := strings.CutPrefix(l, name+"="); ok {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // published returns the ports of pubs that are published on this machine,

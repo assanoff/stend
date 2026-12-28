@@ -242,7 +242,8 @@ FEATURE_X = off, on       # listed in env: the application is recreated with it
 ```
 
 - Before a combination of keys listed in `env`, `stend suite` recreates the application with that
-  environment, and with its own again after the suite.
+  environment, and with its own again after the suite, also when the run stops on an error or a
+  Ctrl-C. After a run that was killed the next one does it first, with a warning.
 - `""` is the empty value: `FEATURE_X = "", on` runs once with `FEATURE_X` set to the empty string.
   A value left out, as in `FEATURE_X =` or after a trailing comma, is none, and a key without
   values is not in the matrix.

@@ -199,7 +199,7 @@ func (c *testCommand) onCopies(ctx context.Context, s *stands, t *target, copies
 	suite := &suiteCommand{suiteOpts: c.suiteOpts}
 	err = eachCopy(ctx, copies, func(ctx context.Context,
 		sc *standCopy) error {
-		ms, err := sc.t.openStand(ctx)
+		ms, err := sc.t.openTests(ctx)
 		if err != nil {
 			return err
 		}

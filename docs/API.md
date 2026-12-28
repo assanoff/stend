@@ -621,13 +621,17 @@ All consumers: `{"orders": {"messages": [...], "count": 1}, ...}`.
 
 `body` is the message body as a string; parse it in assertions, for example with Hurl's
 `jsonpath "$.messages[0].body" jsonpath "$.id" == 42`. **400** invalid `limit`, **404** unknown
-consumer.
+consumer, **500** with the reason when the consumer has stopped: RabbitMQ refused its exchange or its
+queue, as when the exchange exists with another `exchange_type`. Without `consumer` one that has
+stopped is enough. `/api/health` is then 503.
 
 ### `GET /api/consumer/status`
 
 ```json
 {"orders": {"exchange": "orders", "queue": "stend.orders", "routing_key": "order.#", "message_count": 1}}
 ```
+
+**500** when a consumer has stopped, as above.
 
 ### `POST /api/consumer/clear[?consumer=<name>]`
 

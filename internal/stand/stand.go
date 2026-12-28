@@ -255,6 +255,18 @@ func RunningService(env *environ.Env, services []environ.Service, name string) (
 	return services[i], nil
 }
 
+// CheckDirs returns an error when the running service sv of the stand env
+// has other directories of the project than are there now: it would run the
+// tests that were there when it started.
+func CheckDirs(env *environ.Env, sv environ.Service) error {
+	if len(sv.Replaced) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s/ of the project replaced since the stand %s "+
+		"started, and %s still has the old state: %s takes the new one",
+		strings.Join(sv.Replaced, "/, "), env.ID(), sv.Name, upHint(env))
+}
+
 // ServiceURL returns the URL on this machine of the TCP port of the
 // running service name of the stand env, from its services: the port is
 // published where Docker put it when the container last started.

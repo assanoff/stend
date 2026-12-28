@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/assanoff/skit/broker/rabbitmq"
 
@@ -90,19 +92,7 @@ func (p *Plugin) startConsumer(ctx context.Context, cfg consumerConfig) error {
 	instance.consumer = consumer
 	p.consumers[cfg.Name] = instance
 
-	go func() {
-		slog.Info("Consumer started",
-			"name", cfg.Name,
-			"exchange", cfg.Exchange,
-			"queue", cfg.Queue,
-			"routing_key", cfg.RoutingKey,
-		)
-		if err := consumer.Start(ctx); err != nil {
-			slog.Error("Consumer stopped with error", "consumer", cfg.Name, "error", err)
-			return
-		}
-		slog.Info("Consumer stopped", "consumer", cfg.Name)
-	}()
+	go instance.run(ctx, consumer.Start)
 	return nil
 }
 
@@ -119,8 +109,14 @@ func (p *Plugin) HasUI() bool { return false }
 // UIPath returns the UI path.
 func (p *Plugin) UIPath() string { return "" }
 
-// HealthCheck is always fine: the plugin registers with its consumers started.
-func (p *Plugin) HealthCheck() error { return nil }
+// HealthCheck returns why consumers have stopped, nil while all consume.
+func (p *Plugin) HealthCheck() error {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(p.consumers)) {
+		errs = append(errs, p.consumers[name].stopped())
+	}
+	return errors.Join(errs...)
+}
 
 // Close stops the consumers. The connection is shared, so it stays open.
 func (p *Plugin) Close() error {

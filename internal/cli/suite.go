@@ -134,7 +134,7 @@ func (c *suiteCommand) recorded(ctx context.Context, t *target, rec *recorder) (
 	}
 	var ms *manifestStand
 	if t.env != nil {
-		ms, err = t.openStand(ctx)
+		ms, err = t.openTests(ctx)
 		if err != nil {
 			return err
 		}
@@ -273,6 +273,42 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target, st testedStand,
 		return nil
 	}
 
+	// runMatrix runs s once for each of variants, the application with the
+	// variables of the variant it takes, and with its own after the last one
+	// or an error.
+	runMatrix := func(s hurl.Suite, variants []hurl.Variant) (err error) {
+		usedAppEnv := false
+		defer func() {
+			if !usedAppEnv {
+				return
+			}
+			errReset := resetAppEnv(ctx, st)
+			switch {
+			case errReset == nil:
+			case err == nil:
+				err = fmt.Errorf("app-env-reset (%s): %w", s.Name, errReset)
+			default:
+				_, _ = fmt.Fprintf(t.stderr, "[WARN] app-env-reset (%s): %v\n",
+					s.Name, errReset)
+			}
+		}()
+		for _, v := range variants {
+			_, _ = fmt.Fprintf(t.stderr, "[INFO] ── %s variant: %s ──\n",
+				s.Name, v.Label)
+			appEnv, hurlExtra := splitVars(v.Vars, s.AppEnv)
+			if len(appEnv) > 0 {
+				usedAppEnv = true
+				if err := st.appEnv(ctx, appEnv); err != nil {
+					return fmt.Errorf("app-env-set %v (%s): %w", appEnv, s.Name, err)
+				}
+			}
+			if err := runFiles(s, v.Label, hurlExtra); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	for s := range queue {
 		variants, dropped := hurl.ExpandMatrix(s.Matrix)
 		if len(variants) == 0 {
@@ -287,25 +323,8 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target, st testedStand,
 		}
 		_, _ = fmt.Fprintf(t.stderr, "[INFO] %s: matrix, %d variant(s)\n",
 			s.Name, len(variants))
-		usedAppEnv := false
-		for _, v := range variants {
-			_, _ = fmt.Fprintf(t.stderr, "[INFO] ── %s variant: %s ──\n",
-				s.Name, v.Label)
-			appEnv, hurlExtra := splitVars(v.Vars, s.AppEnv)
-			if len(appEnv) > 0 {
-				if err := st.appEnv(ctx, appEnv); err != nil {
-					return ran, fmt.Errorf("app-env-set %v (%s): %w", appEnv, s.Name, err)
-				}
-				usedAppEnv = true
-			}
-			if err := runFiles(s, v.Label, hurlExtra); err != nil {
-				return ran, err
-			}
-		}
-		if usedAppEnv {
-			if err := st.appEnv(ctx, nil); err != nil {
-				return ran, fmt.Errorf("app-env-reset (%s): %w", s.Name, err)
-			}
+		if err := runMatrix(s, variants); err != nil {
+			return ran, err
 		}
 	}
 

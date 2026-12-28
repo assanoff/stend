@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -165,6 +166,10 @@ func TestWriteSidecar_Golden(t *testing.T) {
 				}
 				data := bytes.ReplaceAll(mustRead(t, file), []byte(root),
 					[]byte("/src/orders-api"))
+				if dirs := mountedDirs(env.Manifest); dirs != "" {
+					data = bytes.ReplaceAll(data, []byte(dirs),
+						[]byte(regexp.MustCompile(`\d+`).ReplaceAllString(dirs, "N")))
+				}
 				golden(t, filepath.Join("sidecar", tt.name, name), data)
 			}
 		})

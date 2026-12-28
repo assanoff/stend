@@ -921,6 +921,155 @@ func TestSuite_Interrupted(t *testing.T) {
 	}
 }
 
+// TestSuite_AppEnvBack: a run that stops within a matrix, by an error or a
+// Ctrl-C, gives the application its own environment back: the next run would
+// test it with that of the variant.
+func TestSuite_AppEnvBack(t *testing.T) {
+	const refused = "app refused FLAG=on"
+	tests := []struct {
+		name   string
+		stop   string // the event at which it stops: a Ctrl-C at hurl
+		err    string
+		events []string
+	}{
+		{"interrupted", "hurl", "interrupted at ", []string{"app-env FLAG=on",
+			"hurl tests/01.e/01.a.hurl", "app-env reset"}},
+		{"app does not start", "set", refused, []string{"app-env FLAG=on",
+			"app-env reset"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := newEvents(t)
+			srv := newSidecar(t, ev, http.StatusOK)
+			root := t.TempDir()
+			writeTests(t, root, map[string]string{"01.e/01.a.hurl": "",
+				"01.e/suite.conf": "before = none\nenv = FLAG\n" +
+					"[matrix]\nFLAG = on, off\n"})
+			tb := manifestBed(t, root, ev, srv)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			events := tb.d.hook
+			tb.d.hook = func(method string, args []string) {
+				events(method, args)
+				if method == "Restart" && tt.stop == "set" {
+					tb.d.errs = nil
+					if len(args) > 1 {
+						tb.d.errs = map[string]error{
+							"Restart": errors.New(refused)}
+					}
+				}
+			}
+			tb.d.exec = func(_ string, cmd []string, _ environ.Stdio) int {
+				if isHurl(cmd) && tt.stop == "hurl" {
+					cancel()
+				}
+				return 0
+			}
+			tb.open(t, "")
+			err := (&suiteCommand{}).run(ctx, tb.tg)
+			if err == nil || !strings.Contains(err.Error(), tt.err) {
+				t.Fatalf("err = %v, want %q", err, tt.err)
+			}
+			got := slices.DeleteFunc(ev.list(t, tb.tg.root), func(e string) bool {
+				return !strings.HasPrefix(e, "app-env ") &&
+					!strings.HasPrefix(e, "hurl ") // the stop of hurl
+			})
+			if !slices.Equal(got, tt.events) {
+				t.Errorf("events %q, want %q", got, tt.events)
+			}
+			if strings.Contains(tb.err.String(), "[WARN] app-env-reset") {
+				t.Errorf("stderr:\n%s\nwant no warning", tb.err)
+			}
+		})
+	}
+}
+
+// TestResetAppEnv_Bounded: the restart after a Ctrl-C does not hold up the
+// exit for ever.
+func TestResetAppEnv_Bounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := time.Now()
+		err := resetAppEnv(ctx, hangingStand{})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		if got := time.Since(start); got != appEnvTimeout {
+			t.Errorf("took %v, want %v", got, appEnvTimeout)
+		}
+	})
+}
+
+// hangingStand is a stand whose application never gets ready.
+type hangingStand struct{ testedStand }
+
+func (hangingStand) appEnv(ctx context.Context, _ []string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestOpenTests: a run of tests gives the application its own environment
+// back when a run that was killed left another, and refuses a sidecar that
+// has not the test files of the project. The commands that run no tests do
+// neither.
+func TestOpenTests(t *testing.T) {
+	open := func(t *testing.T, prepare func(tb *testbed, root string),
+		openIt func(tg *target) error) (*testbed, []string, error) {
+		t.Helper()
+		ev := newEvents(t)
+		srv := newSidecar(t, ev, http.StatusOK)
+		root := t.TempDir()
+		tb := manifestBed(t, root, ev, srv)
+		prepare(tb, root)
+		tb.open(t, "")
+		err := openIt(tb.tg)
+		return tb, ev.list(t, tb.tg.root), err
+	}
+	openTests := func(tg *target) error {
+		_, err := tg.openTests(t.Context())
+		return err
+	}
+	openStand := func(tg *target) error {
+		_, err := tg.openStand(t.Context())
+		return err
+	}
+	left := func(_ *testbed, root string) {
+		writeProject(t, root, map[string]string{
+			".stend/state/envs/default/env-app.yml": "services: {}\n"})
+	}
+	replaced := func(tb *testbed, _ string) {
+		services := tb.d.services["stend-orders-api"]
+		i := slices.IndexFunc(services, func(sv environ.Service) bool {
+			return sv.Name == "stend"
+		})
+		services[i].Replaced = []string{"mocks", "tests"}
+	}
+
+	tb, events, err := open(t, left, openTests)
+	if err != nil || !slices.Equal(events, []string{"app-env reset"}) ||
+		!strings.Contains(tb.err.String(), "[WARN] app has the environment "+
+			"of a matrix of an earlier run\n") {
+		t.Errorf("left environment: err = %v, events %q, stderr:\n%s", err,
+			events, tb.err)
+	}
+	_, events, err = open(t, left, openStand)
+	if err != nil || len(events) != 0 {
+		t.Errorf("openStand: err = %v, events %q, want none", err, events)
+	}
+	_, events, err = open(t, replaced, openTests)
+	const want = "mocks/, tests/ of the project replaced since the stand " +
+		"stend-orders-api started, and stend still has the old state: " +
+		"stend up takes the new one"
+	if err == nil || err.Error() != want || len(events) != 0 {
+		t.Errorf("replaced directories: err = %v, events %q, want %q", err,
+			events, want)
+	}
+	if _, _, err = open(t, replaced, openStand); err != nil {
+		t.Errorf("openStand with replaced directories: %v", err)
+	}
+}
+
 // TestSuite_AppEnvResetFails: an application that does not come back with
 // its own environment after a matrix stops the run.
 func TestSuite_AppEnvResetFails(t *testing.T) {

@@ -97,8 +97,11 @@ stend down -v     # also the volumes and the state
 stend prune       # the stands of this machine whose project directory is gone
 ```
 
-- `down` removes the services of every compose profile, also those only `COMPOSE_PROFILES` turned
-  on.
+- `down` finds the containers, networks and volumes of the stand by its compose project, not by the
+  compose files. It removes the services of every profile, works when the files are broken or gone,
+  and leaves the volumes of your other stacks alone, whatever names the files give. Compose before
+  2.27 fails here when the container of a service another one depends on was removed by hand: `stend
+  up` first.
 - `down` also removes the copies [`stend test --parallel`](tests.md#parallel-runs) added:
   `default--2`, `default--3` and so on, or `b--2` with `--name b`. `--name default--2` removes that
   copy alone. Copies you started with `stend up --name` need their own `stend down --name`.
@@ -165,7 +168,8 @@ manifest says these things.
 When the compose files have no service `stend.service`, stend adds the sidecar. It:
 
 - mounts `tests/`, `mocks/` and `scenarios/` of `dir` at `/opt/stend`: `stend run` and
-  `stend suite` take only files of these three;
+  `stend suite` take only files of these three. A directory that was removed and made again, as by a
+  switch of branches, is another one: the runs refuse until `stend up` mounts it;
 - gets the config files of its modules from the manifest: after a change there `stend up` recreates
   the sidecar;
 - joins the networks of the application that are not external, with `stend.aliases`;

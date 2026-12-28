@@ -32,6 +32,9 @@ const (
 	// closeTimeout bounds the cleanup in the sidecar after a run, which may
 	// follow a Ctrl-C.
 	closeTimeout = 10 * time.Second
+	// appEnvTimeout bounds, after a Ctrl-C, the restart that gives the
+	// application its own environment back.
+	appEnvTimeout = time.Minute
 	// reportTimeout bounds the copy of the report out of the sidecar, and
 	// stoppedTimeout that of a run that was stopped: its user
 	// waits.
@@ -226,10 +229,13 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{m.Stend.Service, m.App.Service} {
-		if _, err := stand.RunningService(env, services, name); err != nil {
-			return nil, err
-		}
+	sidecar, err := stand.RunningService(env, services, m.Stend.Service)
+	if err != nil {
+		return nil, err
+	}
+	_, err = stand.RunningService(env, services, m.App.Service)
+	if err != nil {
+		return nil, err
 	}
 	base, err := stand.ServiceURL(env, services, m.Stend.Service,
 		m.Stend.Port)
@@ -237,15 +243,37 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 		return nil, err
 	}
 	return &manifestStand{
-		driver: t.s.driver,
-		env:    env,
-		base:   base,
-		hurl:   compose.NewHurl(t.s.driver, env),
-		vars:   varArgs(m.Vars),
-		report: t.report,
-		stdout: t.stdout,
-		stderr: t.stderr,
+		driver:  t.s.driver,
+		env:     env,
+		sidecar: sidecar,
+		base:    base,
+		hurl:    compose.NewHurl(t.s.driver, env),
+		vars:    varArgs(m.Vars),
+		report:  t.report,
+		stdout:  t.stdout,
+		stderr:  t.stderr,
 	}, nil
+}
+
+// openTests is openStand for a run of test files: it refuses a sidecar that
+// has not the test files of the project, and gives the application its own
+// environment back when a run that was killed left that of a matrix.
+func (t *target) openTests(ctx context.Context) (*manifestStand, error) {
+	st, err := t.openStand(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := stand.CheckDirs(t.env, st.sidecar); err != nil {
+		return nil, err
+	}
+	if app := t.env.Manifest.App.Service; compose.EnvChanged(t.env, app) {
+		_, _ = fmt.Fprintf(t.stderr, "[WARN] %s has the environment of a "+
+			"matrix of an earlier run\n", app)
+		if err := st.appEnv(ctx, nil); err != nil {
+			return nil, fmt.Errorf("app-env-reset: %w", err)
+		}
+	}
+	return st, nil
 }
 
 // sourcesUnknown returns why the sources of the stand env are not known:
@@ -273,6 +301,8 @@ func varArgs(vars map[string]string) []string {
 type manifestStand struct {
 	driver environ.Driver
 	env    *environ.Env
+	// sidecar is its sidecar as openStand found it.
+	sidecar environ.Service
 	// base is the base URL of the sidecar's API on this machine.
 	base string
 	hurl *compose.Hurl
@@ -330,6 +360,23 @@ func (s *manifestStand) appEnv(ctx context.Context, vars []string) error {
 	_, _ = fmt.Fprintf(s.stderr, "[INFO] app-env: recreating %s with %s\n", app,
 		strings.Join(vars, " "))
 	return s.driver.Restart(ctx, s.env, app, env)
+}
+
+// resetAppEnv gives the application of st the environment it started with
+// after a matrix, also when ctx has ended: the next run would test it with
+// that of the last variant. The end of ctx leaves it appEnvTimeout.
+func resetAppEnv(ctx context.Context, st testedStand) error {
+	resetCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(appEnvTimeout):
+			cancel()
+		case <-resetCtx.Done():
+		}
+	})
+	defer stop()
+	return st.appEnv(resetCtx, nil)
 }
 
 // options runs hurl in the sidecar, with the vars of the manifest before

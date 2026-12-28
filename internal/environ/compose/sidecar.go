@@ -48,6 +48,13 @@ const (
 // with the label it recreates the sidecar when one of them changes.
 const modulesLabel = "stend.io/modules"
 
+// dirsLabel names the directories of the project a generated sidecar mounts,
+// as mountedDirs gives them. A mount holds on to the directory, not to its
+// path: when tests/ is removed and made again, as by a switch of branches,
+// the container keeps the old one. With the label compose recreates the
+// sidecar on the next up, and Services tells which were replaced.
+const dirsLabel = "stend.io/dirs"
+
 // The health check of a generated sidecar in its compose file: compose
 // runs it every healthInterval, and the sidecar is unhealthy after
 // healthRetries checks that failed or took longer than healthTimeout.
@@ -253,6 +260,9 @@ func sidecar(env *environ.Env, cfg *Config, image string, files map[string][]byt
 	if len(files) > 0 {
 		add(labels, modulesLabel, str(hashFiles(files)))
 	}
+	if dirs := mountedDirs(m); dirs != "" {
+		add(labels, dirsLabel, str(dirs))
+	}
 	add(sidecarService, "labels", labels)
 
 	healthy := mapping()
@@ -334,6 +344,37 @@ func sidecarMounts(env *environ.Env, files map[string][]byte) *yaml.Node {
 		mounts = append(mounts, bind(dockerSocket, dockerSocket, false))
 	}
 	return seq(mounts...)
+}
+
+// mountedDirs returns those of sidecarDirs the project m has, each with its
+// inode, "mocks:12 tests:34", for dirsLabel. The device is left out: that of
+// a btrfs changes with a restart of the machine.
+func mountedDirs(m *manifest.Manifest) string {
+	var dirs []string
+	for _, sub := range sidecarDirs {
+		fi, err := os.Stat(filepath.Join(m.Path(m.Dir), sub))
+		if err == nil && fi.IsDir() {
+			dirs = append(dirs, sub+":"+inode(fi))
+		}
+	}
+	slices.Sort(dirs)
+	return strings.Join(dirs, " ")
+}
+
+// replacedDirs returns the names of the directories in which had and now,
+// both of mountedDirs, differ, sorted.
+func replacedDirs(had, now string) []string {
+	before, after := strings.Fields(had), strings.Fields(now)
+	var names []string
+	for _, d := range slices.Concat(before, after) {
+		if slices.Contains(before, d) && slices.Contains(after, d) {
+			continue
+		}
+		name, _, _ := strings.Cut(d, ":")
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // hashFiles returns a hash of the names and the contents of files.

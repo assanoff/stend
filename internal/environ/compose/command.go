@@ -104,10 +104,6 @@ type Command struct {
 	// a later one wins. Without them compose does not read .env either, so
 	// the compose files see the variables the manifest sees.
 	EnvFiles []string
-	// allProfiles turns on every profile of the compose files. Without it
-	// compose sees those of COMPOSE_PROFILES, which may be others than when
-	// the stand started, and down leaves the services of the rest.
-	allProfiles bool
 	// Vars are extra variables for the compose files: environ.SourceVar
 	// and compose.env. They win over the environment and the env files.
 	Vars map[string]string
@@ -173,8 +169,8 @@ func composeFiles(m *manifest.Manifest) ([]string, error) {
 	}
 	files := DefaultFiles(m.Paths.Root)
 	if len(files) == 0 {
-		return nil, fmt.Errorf("%s: %w, and %s has none of %s",
-			m.Paths.Rel(m.Paths.Manifest()), errNoFiles, m.Paths.Root,
+		return nil, fmt.Errorf("%s: compose.files: not set, and %s has none of %s",
+			m.Paths.Rel(m.Paths.Manifest()), m.Paths.Root,
 			strings.Join(defaultFiles, ", "))
 	}
 	return files, nil
@@ -239,10 +235,6 @@ func byName(id string, environ []string, run Runner) *Command {
 	return &Command{Project: id, Environ: environ, Runner: run}
 }
 
-// errNoFiles means that the manifest names no compose files, and the
-// project directory has none of those compose takes by default.
-var errNoFiles = errors.New("compose.files: not set")
-
 // DefaultFiles returns the compose files compose itself takes in dir when
 // it is given none, as absolute paths: the first of its usual names, then
 // the first override file. It is nil when dir has none of the usual names.
@@ -282,9 +274,6 @@ func (c *Command) args(args ...string) []string {
 	}
 	for _, f := range c.EnvFiles {
 		a = append(a, "--env-file", f)
-	}
-	if c.allProfiles {
-		a = append(a, "--profile", "*")
 	}
 	return append(a, args...)
 }

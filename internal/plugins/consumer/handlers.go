@@ -44,6 +44,36 @@ type consumerInstance struct {
 
 	mu       sync.RWMutex
 	messages []message
+	err      error // why it stopped
+}
+
+// run consumes with start, the Start of the consumer, until ctx ends, and
+// keeps the error of a consumer that stopped before: the broker refused its
+// exchange or its queue, or the connection is gone for good.
+func (c *consumerInstance) run(ctx context.Context,
+	start func(context.Context) error) {
+	slog.Info("Consumer started",
+		"name", c.config.Name,
+		"exchange", c.config.Exchange,
+		"queue", c.config.Queue,
+		"routing_key", c.config.RoutingKey,
+	)
+	if err := start(ctx); err != nil {
+		slog.Error("Consumer stopped with error",
+			"consumer", c.config.Name, "error", err)
+		c.mu.Lock()
+		c.err = fmt.Errorf("consumer %s stopped: %w", c.config.Name, err)
+		c.mu.Unlock()
+		return
+	}
+	slog.Info("Consumer stopped", "consumer", c.config.Name)
+}
+
+// stopped returns why the consumer stopped, nil while it consumes.
+func (c *consumerInstance) stopped() error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.err
 }
 
 // message is a recorded message, as the API answers it.
@@ -125,7 +155,8 @@ func (c *consumerInstance) clear() {
 }
 
 // messagesHandler answers with the last messages of ?consumer=, or of every
-// consumer without it.
+// consumer without it; with 500 when one of them has stopped: an empty list
+// would say that nothing was published.
 func (p *Plugin) messagesHandler(w http.ResponseWriter, r *http.Request) {
 	limit, err := parseLimit(r.URL.Query().Get("limit"))
 	if err != nil {
@@ -139,6 +170,10 @@ func (p *Plugin) messagesHandler(w http.ResponseWriter, r *http.Request) {
 			notFound(w, r, name)
 			return
 		}
+		if err := instance.stopped(); err != nil {
+			core.RespondError(w, r, http.StatusInternalServerError, err.Error())
+			return
+		}
 		messages := instance.last(limit)
 		_ = rest.Respond(r.Context(), w, rest.JSON(map[string]any{
 			"consumer": name,
@@ -148,6 +183,10 @@ func (p *Plugin) messagesHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := p.HealthCheck(); err != nil {
+		core.RespondError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
 	all := make(map[string]any, len(p.consumers))
 	for name, instance := range p.consumers {
 		messages := instance.last(limit)
@@ -159,6 +198,10 @@ func (p *Plugin) messagesHandler(w http.ResponseWriter, r *http.Request) {
 // statusHandler answers with the settings of the consumers and the size of
 // their histories.
 func (p *Plugin) statusHandler(w http.ResponseWriter, r *http.Request) {
+	if err := p.HealthCheck(); err != nil {
+		core.RespondError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
 	status := make(map[string]any, len(p.consumers))
 	for name, instance := range p.consumers {
 		status[name] = map[string]any{

@@ -252,6 +252,10 @@ type Service struct {
 	ExitCode int
 	// Ports are its ports published on this machine.
 	Ports []Port
+	// Replaced names the directories of the project, such as tests, that
+	// are others now than those its container was started with, and still
+	// has.
+	Replaced []string
 }
 
 // Addr returns the address on this machine, host:port, of the TCP port

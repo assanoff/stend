@@ -902,49 +902,59 @@ func TestDriver_Wait_Canceled(t *testing.T) {
 	}
 }
 
+// TestDriver_Destroy removes a stand by its project name alone, whatever its
+// compose files say, or when they are gone: with them compose would remove a
+// volume of another stack, whose name they give.
 func TestDriver_Destroy(t *testing.T) {
-	root := t.TempDir()
-	env := driverStand(root)
-	for _, f := range []string{sidecarFile, overrideFile, "env-worker.yml",
-		"env-app.yml", "postgres.env"} {
-		writeFile(t, filepath.Join(env.StateDir(), f), "services: {}\n")
+	down := "compose down --remove-orphans"
+	tests := []struct {
+		name    string
+		files   map[string]string
+		volumes bool
+		want    string
+	}{
+		{"no files", nil, false, down},
+		{"volumes", nil, true, down + " --volumes"},
+		{"a fixed volume name, no override file", map[string]string{
+			"docker-compose.yml": "services: {}\n" +
+				"volumes: {data: {name: orders-devdata}}\n",
+		}, true, down + " --volumes"},
+		{"files of the stand", map[string]string{
+			"docker-compose.yml":                          "services: {}\n",
+			".stend/state/envs/default/" + overrideFile:   "services: {}\n",
+			".stend/state/envs/default/env-app.yml":       "services: {}\n",
+			".stend/state/envs/default/covdata/covmeta.1": "",
+		}, true, down + " --volumes"},
 	}
-	if err := os.MkdirAll(filepath.Join(env.StateDir(), "env-dir.yml"),
-		0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, volumes := range []bool{false, true} {
-		s := &script{}
-		d := &Driver{Runner: s.run}
-		if err := d.Destroy(context.Background(), env, volumes); err != nil {
-			t.Fatal(err)
-		}
-		down := "compose down --remove-orphans"
-		if volumes {
-			down += " --volumes"
-		}
-		if got := s.lines(); !slices.Equal(got, []string{ownerCheck, down}) {
-			t.Errorf("volumes %v: commands %q", volumes, got)
-		}
-		state := env.StateDir()
-		want := []string{filepath.Join(root, "docker-compose.yml"),
-			filepath.Join(state, overrideFile), filepath.Join(state, sidecarFile),
-			filepath.Join(state, "env-app.yml"),
-			filepath.Join(state, "env-worker.yml")}
-		c := s.find(t, "compose down")
-		if !slices.Equal(c.files, want) {
-			t.Errorf("files:\n got %q\nwant %q", c.files, want)
-		}
-		// the services of a profile that COMPOSE_PROFILES of stend up
-		// turned on go too: compose leaves out those of the other profiles
-		if !strings.Contains(strings.Join(c.cmd.Args, " "),
-			" --profile * down ") {
-			t.Errorf("down: %q, want all profiles", c.cmd.Args)
-		}
-	}
-	// the state stays
-	if got := len(stateFiles(t, env)); got != 6 {
-		t.Errorf("state directory has %d files, want 6", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			env := driverStand(root)
+			for name, body := range tt.files {
+				writeFile(t, filepath.Join(root, name), body)
+			}
+			s := &script{}
+			d := &Driver{Runner: s.run}
+			if err := d.Destroy(t.Context(), env, tt.volumes); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.lines(); !slices.Equal(got,
+				[]string{ownerCheck, tt.want}) {
+				t.Errorf("commands %q, want %q", got, tt.want)
+			}
+			c := s.find(t, "compose down")
+			if len(c.files) != 0 || !slices.Contains(c.cmd.Args,
+				"stend-orders-api") || slices.Contains(c.cmd.Args,
+				"--project-directory") {
+				t.Errorf("down: %q, want the project name without files",
+					c.cmd.Args)
+			}
+			for name := range tt.files { // the state stays
+				if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
 	}
 }
 
@@ -983,113 +993,24 @@ func TestDriver_Destroy_Fails(t *testing.T) {
 		return reply{}
 	}}
 	d := &Driver{Runner: s.run}
-	err := d.Destroy(context.Background(), driverStand(t.TempDir()), false)
-	want := "docker compose down: network in use\n" +
-		"docker compose down: network in use"
+	err := d.Destroy(t.Context(), driverStand(t.TempDir()), false)
+	want := "docker compose down: network in use"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
-
-	// docker itself fails: nothing to try without the files
-	s = &script{answer: func(line string) reply {
-		if strings.HasPrefix(line, "compose down") {
-			return reply{code: -1, err: errors.New("no docker")}
-		}
-		return reply{}
-	}}
-	d = &Driver{Runner: s.run}
-	err = d.Destroy(context.Background(), driverStand(t.TempDir()), false)
-	if err == nil || !strings.Contains(err.Error(), "no docker") ||
-		len(s.lines()) != 2 {
-		t.Fatalf("err = %v, commands %q", err, s.lines())
-	}
 }
 
-// TestDriver_Destroy_BrokenFiles removes a stand whose compose files compose
-// no longer takes: by its project name alone.
-func TestDriver_Destroy_BrokenFiles(t *testing.T) {
-	root := t.TempDir()
-	env := driverStand(root)
-	writeFile(t, filepath.Join(env.StateDir(), overrideFile), "services: {}\n")
-	n := 0
+// TestDriver_Destroy_Foreign: a stand of another directory stays.
+func TestDriver_Destroy_Foreign(t *testing.T) {
 	s := &script{answer: func(line string) reply {
-		if strings.HasPrefix(line, "compose down") {
-			if n++; n == 1 {
-				return reply{code: 15, stderr: `service "app" has neither ` +
-					`an image nor a build context specified`}
-			}
-		}
-		return reply{}
-	}}
-	var progress bytes.Buffer
-	d := &Driver{Runner: s.run, Progress: &progress}
-	if err := d.Destroy(context.Background(), env, true); err != nil {
-		t.Fatal(err)
-	}
-	down := "compose down --remove-orphans --volumes"
-	if got := s.lines(); !slices.Equal(got, []string{ownerCheck, down, down}) {
-		t.Fatalf("commands %q", got)
-	}
-	s.mu.Lock()
-	bare := s.calls[2]
-	s.mu.Unlock()
-	if len(bare.files) != 0 || !slices.Contains(bare.cmd.Args,
-		"stend-orders-api") {
-		t.Errorf("second down: %q, want the project name without files",
-			bare.cmd.Args)
-	}
-	want := "[WARN] compose failed with the files of the stand " +
-		"stend-orders-api; removing it by its project name\n"
-	if !strings.Contains(progress.String(), want) {
-		t.Errorf("progress %q, want %q", progress.String(), want)
-	}
-}
-
-// TestDriver_Destroy_NoFiles removes a stand whose project directory has
-// lost the compose files compose takes by default: by its project name
-// alone, after the owner check.
-func TestDriver_Destroy_NoFiles(t *testing.T) {
-	env := driverStand(t.TempDir())
-	env.Manifest.Compose.Files = nil
-	writeFile(t, filepath.Join(env.StateDir(), overrideFile), "services: {}\n")
-	s := &script{}
-	var progress bytes.Buffer
-	d := &Driver{Runner: s.run, Progress: &progress}
-	if err := d.Destroy(context.Background(), env, false); err != nil {
-		t.Fatal(err)
-	}
-	down := "compose down --remove-orphans"
-	if got := s.lines(); !slices.Equal(got, []string{ownerCheck, down}) {
-		t.Fatalf("commands %q", got)
-	}
-	s.mu.Lock()
-	bare := s.calls[1]
-	s.mu.Unlock()
-	if len(bare.files) != 0 || !slices.Contains(bare.cmd.Args,
-		"stend-orders-api") {
-		t.Errorf("down: %q, want the project name without files",
-			bare.cmd.Args)
-	}
-	want := "compose.files: not set, and " + env.Manifest.Paths.Root +
-		" has none of compose.yaml"
-	if !strings.Contains(progress.String(), want) ||
-		!strings.HasSuffix(progress.String(), "; removing the stand "+
-			"stend-orders-api by its project name\n") {
-		t.Errorf("progress %q, want %q and the stand", progress.String(),
-			want)
-	}
-
-	// a stand of another directory stays
-	s = &script{answer: func(line string) reply {
 		if line == ownerCheck {
 			return reply{stdout: "true\t/elsewhere\n"}
 		}
 		return reply{}
 	}}
-	d = &Driver{Runner: s.run}
-	var foreign *ForeignError
-	if err := d.Destroy(context.Background(), env, true); !errors.As(err,
-		&foreign) {
+	d := &Driver{Runner: s.run}
+	err := d.Destroy(t.Context(), driverStand(t.TempDir()), true)
+	if _, ok := errors.AsType[*ForeignError](err); !ok {
 		t.Fatalf("err = %v, want a ForeignError", err)
 	}
 	if got := s.lines(); !slices.Equal(got, []string{ownerCheck}) {
@@ -1398,14 +1319,15 @@ func TestDriver_NoSource(t *testing.T) {
 					t.Errorf("progress %q, want none", progress.String())
 				}
 				got := s.find(t, "compose ")
-				if (len(got.files) > 0) != src.files {
+				files := src.files && method != "Destroy" // it needs none
+				if (len(got.files) > 0) != files {
 					t.Errorf("%q: files %q, want files: %v", got.line,
-						got.files, src.files)
+						got.files, files)
 				}
 				if !slices.Contains(got.cmd.Args, "stend-orders-api") {
 					t.Errorf("%q does not name the project", got.cmd.Args)
 				}
-				if !src.files && slices.Contains(got.cmd.Args,
+				if !files && slices.Contains(got.cmd.Args,
 					"--project-directory") {
 					t.Errorf("%q names a project directory", got.cmd.Args)
 				}
@@ -1871,5 +1793,78 @@ func TestParsePS(t *testing.T) {
 				t.Errorf("got %+v\nwant %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestDriver_Services_Replaced: a mount holds on to a directory, not to its
+// path, so the sidecar does not see tests/ that was made again.
+func TestDriver_Services_Replaced(t *testing.T) {
+	root := t.TempDir()
+	env := driverStand(root)
+	dir := env.Manifest.Path(env.Manifest.Dir)
+	tests := filepath.Join(dir, "tests")
+	for _, name := range []string{"tests", "mocks"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels := "a=b," + dirsLabel + "=" + mountedDirs(env.Manifest) + ",c=d"
+	replaced := func(labels string) []string {
+		t.Helper()
+		data, err := json.Marshal(container{Service: "stend",
+			State: "running", Labels: labels})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &script{answer: func(line string) reply {
+			if strings.HasPrefix(line, "compose ps") {
+				return reply{stdout: string(data)}
+			}
+			return reply{}
+		}}
+		services, err := (&Driver{Runner: s.run}).Services(t.Context(), env)
+		if err != nil || len(services) != 1 {
+			t.Fatalf("Services() = %v, %v, want one", services, err)
+		}
+		return services[0].Replaced
+	}
+	writeFile(t, filepath.Join(tests, "01.a", "01.a.hurl"), "")
+	if got := replaced(labels); len(got) != 0 {
+		t.Errorf("a new file: %q replaced, want none", got)
+	}
+	// the old one stays beside it, as in the mount: its inode is taken
+	if err := os.Rename(tests, tests+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if got := replaced(labels); !slices.Equal(got, []string{"tests"}) {
+		t.Errorf("tests/ gone: %q replaced, want tests", got)
+	}
+	if err := os.Mkdir(tests, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := replaced(labels); !slices.Equal(got, []string{"tests"}) {
+		t.Errorf("tests/ made again: %q replaced, want tests", got)
+	}
+	if got := replaced("a=b"); len(got) != 0 {
+		t.Errorf("no label: %q replaced, want none", got)
+	}
+}
+
+func TestEnvChanged(t *testing.T) {
+	env := driverStand(t.TempDir())
+	if EnvChanged(env, "app") {
+		t.Error("a stand without a state directory: changed")
+	}
+	if err := writeEnvFile(env, "app", map[string]string{"A": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !EnvChanged(env, "app") || EnvChanged(env, "db") {
+		t.Error("after a restart of app with A=1: want app changed, not db")
+	}
+	if err := writeEnvFile(env, "app", nil); err != nil {
+		t.Fatal(err)
+	}
+	if EnvChanged(env, "app") {
+		t.Error("after a restart without variables: changed")
 	}
 }
