@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -195,17 +196,21 @@ func (s *Server) Run(ctx context.Context) error {
 		"plugins", len(plugins),
 	)
 
-	srv := httpserver.New(httpserver.Config{
-		Name:            "stend",
-		Addr:            ":" + strconv.Itoa(s.config.Port),
-		Logger:          s.log,
-		ShutdownTimeout: shutdownTimeout,
-	}, s.buildHandler())
-
 	return app.Run(ctx, app.RunConfig{
 		Logger:          s.log,
 		ShutdownTimeout: shutdownTimeout,
-	}, s.runnables(srv)...)
+	}, s.runnables(s.httpServer())...)
+}
+
+// httpServer returns the server of the API and the UI, at the address of the
+// configuration. It does not listen yet.
+func (s *Server) httpServer() *httpserver.Server {
+	return httpserver.New(httpserver.Config{
+		Name:            "stend",
+		Addr:            net.JoinHostPort(s.config.Host, strconv.Itoa(s.config.Port)),
+		Logger:          s.log,
+		ShutdownTimeout: shutdownTimeout,
+	}, s.buildHandler())
 }
 
 // runnables are what app.Run supervises: the HTTP server srv and the streams of

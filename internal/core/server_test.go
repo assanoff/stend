@@ -48,3 +48,27 @@ func TestRegisterPlugin(t *testing.T) {
 		t.Errorf("plugins = %v, want mocks alone", all)
 	}
 }
+
+// TestServer_Host: the API is on 127.0.0.1 alone unless the options name
+// another address; an empty one is not every address.
+func TestServer_Host(t *testing.T) {
+	tests := []struct{ host, addr string }{
+		{"", "127.0.0.1:0"},
+		{"127.0.0.1", "127.0.0.1:0"},
+		{"0.0.0.0", "0.0.0.0:0"},
+		{"::", "[::]:0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			config := LoadConfig(Options{Host: tt.host})
+			s := NewServer(config, slog.New(slog.DiscardHandler))
+			if got := s.httpServer().Addr(); got != tt.addr {
+				t.Errorf("the API listens on %s, want %s", got, tt.addr)
+			}
+			if got := config.Plugins.MockServer.Host; got != config.Host {
+				t.Errorf("the mocks are on %q, the API on %q", got, config.Host)
+			}
+		})
+	}
+}

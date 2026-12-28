@@ -2,9 +2,10 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/assanoff/skit/app"
@@ -74,6 +75,16 @@ func newSkitLogger(level string) *slog.Logger {
 	return logger.New(os.Stdout, logger.Config{Service: "stend", Level: lvl})
 }
 
+// selfURL returns the URL at which the server of config reaches its own API:
+// the address it listens on, or localhost when that is every address.
+func selfURL(config *core.Config) string {
+	host := config.Host
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(config.Port))
+}
+
 // registerPlugins registers the modules that config enables. One that does not
 // start is logged, and the server goes on without it.
 func registerPlugins(ctx context.Context, server *core.Server, config *core.Config, d *deps.Deps) {
@@ -84,12 +95,12 @@ func registerPlugins(ctx context.Context, server *core.Server, config *core.Conf
 	}
 
 	// The runner resets the database through the querier of this stend.
-	selfBase := fmt.Sprintf("http://localhost:%d", config.Port)
-	register("Hurl", hurlmod.New(config.Workspace, selfBase), nil)
+	register("Hurl", hurlmod.New(config.Workspace, selfURL(config)), nil)
 	register("Scenario", scenariomod.New(config.Workspace), nil)
 
 	mocks := config.Plugins.MockServer
 	register("MockServer", mockserver.New(), map[string]any{
+		"mock_host":             mocks.Host,
 		"mock_port":             mocks.MockPort,
 		"history_retention":     mocks.HistoryRetention,
 		"persistence_directory": mocks.PersistenceDir,

@@ -294,15 +294,22 @@ expiry; the agent removes orphans after a restart.
 Tests stay in hurl, which speaks only HTTP. The sidecar bridges JSON to gRPC:
 `POST /api/grpc/<service>/<method>` with `x-grpc-meta-*` and `x-grpc-timeout` headers, descriptors
 from server reflection or from a descriptor set. It answers `{code, message, details, headers,
-trailers, body}`: HTTP 200 when the call was made, 502 when the service was not reached
-([API.md](../API.md#9-grpc-apigrpc)). It calls one address, `GRPC_TARGET` of the manifest, and no
-request can change it, so the bridge is not a proxy into the stand. Unary calls only: streaming
-methods are refused. How it was decided: [the plan](../plans/20261227-grpc-bridge.md).
+trailers, body}`: HTTP 200 when the call was made, whatever its gRPC code, 502 when the service was
+not reached ([API.md](../API.md#9-grpc-apigrpc)). With gRPC codes mapped to HTTP statuses,
+`UNAVAILABLE` answered by the service and a service that is down would look the same. It calls one
+address, `GRPC_TARGET` of the manifest, and no request can change it, so the bridge is not a proxy
+into the stand. Unary calls only: streaming methods are refused. hurl sends one request at a time,
+so a conversation needs a stream kept open between requests, with routes and state of its own, and
+no suite asks for it.
 
 The gRPC upstreams of a service are played by the mock engine, on its one port: a call is turned into
 a JSON request for the rules of the HTTP mocks, and their answer into a message
-([API.md](../API.md#510-grpc-calls), [the plan](../plans/20261227-grpc-mocks.md)). Both sides share
-`internal/grpctypes`, which finds the types in descriptors.
+([API.md](../API.md#510-grpc-calls)). On the wire a gRPC call is an HTTP/2 `POST`, so the matchers,
+quotas, delays, scripts and history of the HTTP mocks work for it as they are; a module of its own
+would add a second rule format, API and history to learn. The types come from descriptor sets beside
+the mocks file: with `.proto` files the user would also have to provide every import and its root,
+which buf and protoc already solve. Both sides share `internal/grpctypes`, which finds the types in
+descriptors.
 
 ## UI
 

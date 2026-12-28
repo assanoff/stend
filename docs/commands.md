@@ -168,7 +168,7 @@ start of the id of a run, in any case, when no other run starts so. See [history
 | `STEND_SAFE_DIRS` | directories whose `.stend/` may belong to [another user](manifest.md#files-of-another-user) |
 | `STEND_URL` | `--url` of `suite`, `mocks`, `db` and `publish` |
 | `STEND_SERVER_ADDR` | `--addr` of `server` |
-| `STEND_PORT`, `STEND_LOG_LEVEL`, `STEND_WORKSPACE`, `STEND_MOCKS_DIR`, `STEND_INITIAL_MOCKS` | the flags of [`stend serve`](sidecar.md#stend-without-a-stand) |
+| `STEND_HOST`, `STEND_PORT`, `STEND_LOG_LEVEL`, `STEND_WORKSPACE`, `STEND_MOCKS_DIR`, `STEND_INITIAL_MOCKS` | the flags of [`stend serve`](sidecar.md#stend-without-a-stand) |
 | `STEND_DOCKER_PROJECT`, `STEND_DOCKER_SOCKET` | the [Docker module](sidecar.md#docker) of `stend serve` |
 | `HURL_VAR_<name>` | a hurl variable of the runs started in the UI |
 | `NO_COLOR` | set, hurl in a stand prints no colors |

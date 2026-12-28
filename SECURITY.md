@@ -8,11 +8,13 @@ it to an untrusted network:
 - `stend up` publishes the ports of a stand on 127.0.0.1. With `--fixed-ports` the services of your
   compose files get the addresses written there, which may be open to the network.
 - `stend server` listens on a loopback address and refuses any other.
-- `stend serve`, run by hand, listens on **every** address of the machine, ports 8080 and 8081.
+- `stend serve`, run by hand, listens on 127.0.0.1, ports 8080 and 8081. `--host` opens both to the
+  network. The image of stend listens on every address of its container: publish its ports on
+  127.0.0.1 (`-p 127.0.0.1:8081:8081`), and do not run it with `--network host`.
 
 What the sidecar does for whoever reaches its port is not a vulnerability. These are:
 
-- a stand of `stend up`, or `stend server`, that other machines can reach by default;
+- a stand of `stend up`, `stend serve` or `stend server` that other machines can reach by default;
 - a request to the sidecar that gets at files or containers that are not of its stand;
 - a page of another site that reads or changes something through `stend server`;
 - a known hole in the published image that using stend exposes.

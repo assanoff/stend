@@ -13,6 +13,9 @@ ARG HURL_VERSION=8.0.1
 FROM ghcr.io/orange-opensource/hurl:${HURL_VERSION}
 WORKDIR /opt/stend
 EXPOSE 8080 8081
+# stend serve listens on 127.0.0.1 by default. In a container that is the
+# container alone: other containers and the published ports need every address.
+ENV STEND_HOST=0.0.0.0
 
 COPY build/stend ./stend
 

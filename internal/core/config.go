@@ -11,6 +11,11 @@ import (
 	skitconfig "github.com/assanoff/skit/config"
 )
 
+// DefaultHost is the address stend serve listens on when it is given none: the
+// server has no authentication, so only this machine reaches it. The image of
+// stend sets STEND_HOST to every address of its container.
+const DefaultHost = "127.0.0.1"
+
 // Options are stend's global settings: flags+env+dotenv through a single
 // go-flags tag (the skit idiom; internal/cli parses them with skit `config`).
 // Embedded into the CLI Opts as the serve surface. Plugin infrastructure
@@ -18,6 +23,7 @@ import (
 // files (postgres.env/rabbitmq.env/centrifugo.env/grpc.env) — see
 // loadPluginsConfig.
 type Options struct {
+	Host         string `long:"host"          env:"STEND_HOST"          default:"127.0.0.1" description:"address to listen on, for the API and the mocks; 0.0.0.0: every address, as the image of stend sets"`
 	Port         int    `long:"port"          env:"STEND_PORT"          default:"8081" description:"HTTP server port (admin + API)"`
 	LogLevel     string `long:"log-level"     env:"STEND_LOG_LEVEL"     default:"info" description:"log level: debug|info|warn|error"`
 	MocksDir     string `long:"mocks-dir"     env:"STEND_MOCKS_DIR"     description:"mock persistence directory (default: sessions)"`
@@ -27,6 +33,9 @@ type Options struct {
 
 // Config holds the global application configuration.
 type Config struct {
+	// Host is the address the HTTP server listens on.
+	Host string
+
 	// Port is the HTTP server port (admin UI and API).
 	Port int
 
@@ -54,6 +63,7 @@ type PluginsConfig struct {
 
 // MockServerConfig is the MockServer plugin configuration.
 type MockServerConfig struct {
+	Host             string
 	MockPort         int
 	HistoryRetention int
 	PersistenceDir   string
@@ -122,7 +132,11 @@ type GRPCConfig struct {
 // Flags and arguments are parsed by the CLI layer (internal/cli); this function
 // receives already resolved values.
 func LoadConfig(opts Options) *Config {
+	// An empty host would listen on every address: one given so, as with
+	// STEND_HOST= in the environment, is the default.
+	opts.Host = cmp.Or(opts.Host, DefaultHost)
 	return &Config{
+		Host:      opts.Host,
 		Port:      opts.Port,
 		LogLevel:  opts.LogLevel,
 		Workspace: opts.Workspace,
@@ -134,6 +148,7 @@ func loadPluginsConfig(opts Options) PluginsConfig {
 	plugins := PluginsConfig{
 		// The mock server is always on.
 		MockServer: MockServerConfig{
+			Host:             opts.Host,
 			MockPort:         8080,
 			HistoryRetention: 0,
 			PersistenceDir:   cmp.Or(opts.MocksDir, "sessions"),

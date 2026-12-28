@@ -234,6 +234,33 @@ func TestExecute_ServicePort(t *testing.T) {
 	}
 }
 
+// TestExecute_ServeHost: both ports of stend serve follow STEND_HOST, and
+// --host before it. No machine has the addresses, which are for documentation
+// (RFC 5737), so the server says where it would listen and ends.
+func TestExecute_ServeHost(t *testing.T) {
+	env := []string{"STEND_HOST=192.0.2.1"}
+	for _, tt := range []struct {
+		name, host string
+		args       []string
+	}{
+		{"variable", "192.0.2.1", nil},
+		{"flag", "192.0.2.2", []string{"--host", "192.0.2.2"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := runStend(t, t.TempDir(), env,
+				append([]string{"serve", "--port", "18081"}, tt.args...)...)
+			api := "listen tcp " + tt.host + ":18081: "
+			mocks := `"addr":"` + tt.host + `:8080"`
+			if r.code != 1 || !strings.Contains(r.stderr, api) ||
+				!strings.Contains(r.stdout, mocks) {
+				t.Errorf("exit %d, want 1, %q on stderr and %s on stdout\n"+
+					"stderr:\n%s\nstdout:\n%s", r.code, api, mocks, r.stderr,
+					r.stdout)
+			}
+		})
+	}
+}
+
 // TestExecute_SuiteURL: the suites of a project with a manifest run in its
 // stand, so --url is an error before anything runs, also with STEND_URL of the
 // same value, and STEND_URL alone, which the client commands take, is a

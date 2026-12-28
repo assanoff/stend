@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,5 +59,20 @@ func writeOptions(b *strings.Builder, g *flags.Group) {
 	}
 	for _, sub := range g.Groups() {
 		writeOptions(b, sub)
+	}
+}
+
+// The images set STEND_HOST: without it stend serve in a container listens on
+// 127.0.0.1 there, and neither other containers nor the published ports reach
+// it, whatever command: a compose file gives.
+func TestImagesListenOnEveryAddress(t *testing.T) {
+	for _, name := range []string{"Dockerfile", "Dockerfile.local"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "\nENV STEND_HOST=0.0.0.0\n") {
+			t.Errorf("%s does not set STEND_HOST=0.0.0.0", name)
+		}
 	}
 }

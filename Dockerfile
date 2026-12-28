@@ -30,6 +30,9 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 make VERSION=$VERSION RELEAS
 FROM ghcr.io/orange-opensource/hurl:${HURL_VERSION}
 WORKDIR /opt/stend
 EXPOSE 8080 8081
+# stend serve listens on 127.0.0.1 by default. In a container that is the
+# container alone: other containers and the published ports need every address.
+ENV STEND_HOST=0.0.0.0
 
 COPY LICENSE NOTICE.md /usr/share/licenses/stend/
 COPY --from=backend /go/src/stend/build/stend ./stend

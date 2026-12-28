@@ -65,6 +65,34 @@ func TestPlugin_MockPort(t *testing.T) {
 	}
 }
 
+// TestPlugin_MockHost: the mock port, of HTTP and gRPC alike, is on 127.0.0.1
+// alone unless the settings name another address.
+func TestPlugin_MockHost(t *testing.T) {
+	for host, want := range map[string]string{
+		"":        "127.0.0.1:0",
+		"0.0.0.0": "0.0.0.0:0",
+		"::1":     "[::1]:0",
+	} {
+		t.Run(host, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("STEND_INITIAL_MOCKS", "")
+			p := New()
+			err := p.Initialize(core.PluginConfig{Config: map[string]any{
+				"mock_host": host, "mock_port": 0,
+				"persistence_directory": t.TempDir()}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.engine.Addr; got != want {
+				t.Errorf("the mocks listen on %s, want %s", got, want)
+			}
+			if err := p.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 // startPlugin starts the plugin with the mocks file and returns a loopback
 // address of its mock port.
 func startPlugin(t *testing.T, file string) string {

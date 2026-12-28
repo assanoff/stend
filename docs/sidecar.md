@@ -361,11 +361,15 @@ stend serve --initial-mocks mocks/mocks.yml
 client ([examples/mocks-only](../examples/mocks-only/)), or a container beside an environment stend
 did not start ([examples/running-env](../examples/running-env/)). It logs JSON on stdout.
 
-Run by hand it listens on every address of the machine, ports 8080 and 8081: do so only on a network
-you trust.
+Run by hand it listens on 127.0.0.1, ports 8080 (the mocks) and 8081. For a client on another
+machine, a phone, or a container, give `--host 0.0.0.0`, which is every address, or one address of
+this machine; it has no authentication, so do so only on a network you trust. The image of stend sets
+`STEND_HOST=0.0.0.0`, also for a `command:` of yours with other flags. An image of your own that only
+copies the binary has to set it too, or nothing outside the container reaches stend.
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
+| `--host` | `STEND_HOST` | `127.0.0.1` | the address to listen on, for both ports |
 | `--port` | `STEND_PORT` | `8081` | the API and the UI |
 | `--log-level` | `STEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `--workspace` | `STEND_WORKSPACE` | working directory | the root of the tests of the UI |
