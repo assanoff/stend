@@ -625,7 +625,7 @@ One consumer:
   "consumer": "orders",
   "messages": [
     {"exchange": "orders", "queue": "stend.orders", "routing_key": "order.created",
-     "headers": null, "body": "{\"id\": 42}", "timestamp": "2026-01-01T10:00:00Z"}
+     "headers": {}, "body": "{\"id\": 42}", "timestamp": "2026-01-01T10:00:00Z"}
   ],
   "count": 1
 }

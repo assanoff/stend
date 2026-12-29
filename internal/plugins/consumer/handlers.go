@@ -274,7 +274,7 @@ func loadConfig(path string) ([]consumerConfig, error) {
 // routing-key, which skit adds from the delivery properties. skit returns only
 // string headers.
 func amqpHeaders(headers map[string]string) map[string]any {
-	var result map[string]any // nil, null in JSON, without headers
+	var result map[string]any // nil without headers: {} in JSON
 	for key, value := range headers {
 		if key == "content-type" || key == rabbitmq.RoutingKeyHeader {
 			continue

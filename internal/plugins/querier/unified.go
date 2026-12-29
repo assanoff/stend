@@ -247,7 +247,7 @@ func (p *Plugin) truncate(ctx context.Context, tables []string, restartIdentity 
 }
 
 // rowObjects returns rows as the objects of the answer, keyed by columns; nil,
-// null in JSON, when there are none.
+// [] in JSON, when there are none.
 func rowObjects(columns []string, rows [][]any) []map[string]any {
 	var objects []map[string]any
 	for _, values := range rows {
