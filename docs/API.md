@@ -479,7 +479,10 @@ either in Lua.
 |---|---|
 | `go_template`, `go_template_yaml` | Go template rendering a YAML response |
 | `go_template_json` | Go template rendering a JSON response; a non-string `body` is serialised to JSON |
-| `lua` | Lua script that returns a table; a table `body` is serialised to JSON |
+| `lua` | Lua script that returns a table; a table `body` is serialised to JSON, and so is a part of the request, such as `request.body.order` |
+
+An output that is not such a response is a 601 with the reason: YAML that does not parse, a `status`
+that is not a number, a `body` list with a hole.
 
 Go templates get `.Request` (fields as in the history entry: `.Path`, `.Method`, `.Origin`,
 `.Body`, `.BodyString`, `.Date`; `.QueryParams.Get "name"` and `.Headers.Get "Name"`). Available
@@ -526,7 +529,7 @@ functions: [Sprig](https://masterminds.github.io/sprig/) plus fake-data helpers:
 
 In Lua the request is the global `request` with the JSON field names of the history entry
 (`path`, `method`, `query_params`, `headers`, `body_string`, `body`). A number of Lua holds integers
-up to 2^53: take a longer id from `body_string`. The `os`, `io`, `debug`
+up to 2^53: take a longer id from `body_string`, or answer with the object it is in. The `os`, `io`, `debug`
 and `coroutine` libraries are not available. A script that runs longer than 3 seconds is stopped,
 and the answer is 601.
 

@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/assanoff/stend/internal/mock"
+	"github.com/assanoff/stend/internal/mock/codec"
 )
 
 func request(body string) *mock.Incoming {
@@ -21,7 +22,7 @@ func request(body string) *mock.Incoming {
 		QueryParams: url.Values{"limit": {"3"}},
 		Headers:     http.Header{"Authorization": {"Bearer at.42"}},
 	}
-	if obj := map[string]any{}; json.Unmarshal([]byte(body), &obj) == nil {
+	if obj, err := codec.ParseObject([]byte(body)); err == nil {
 		req.Body = obj
 	}
 	return req
@@ -52,11 +53,62 @@ body: '{{ .Request.Headers.Get "Authorization" | trimPrefix "Bearer " }} {{ seq 
 		strings.Join(r.Headers["X-Path"], ",") != "/orders/7" {
 		t.Fatalf("got %+v", r.Headers)
 	}
+}
 
-	// Output that does not decode leaves the rest of the reply usable.
-	broken := render(t, mock.EngineGoTemplateYAML, "body: partial\nstatus: nope\n", request(""))
-	if broken.Body != "partial" || broken.Status != 0 {
-		t.Fatalf("got %+v", broken)
+// TestNotAReply: what does not decode as a reply is an error, never an answer
+// without the part that is wrong.
+func TestNotAReply(t *testing.T) {
+	const body = `{"order":{"id":1}}`
+	for _, tt := range []struct {
+		name   string
+		engine mock.Engine
+		src    string
+		want   string // the error has it
+	}{
+		{"yaml status", mock.EngineGoTemplateYAML, "body: partial\nstatus: nope\n", "nope"},
+		{"yaml quotes of the request", mock.EngineGoTemplateYAML,
+			"status: 503\nbody: \"{{ .Request.BodyString }}\"", "yaml:"},
+		{"yaml apostrophe", mock.EngineGoTemplateYAML, "status: 503\nbody: 'it's broken'", "yaml:"},
+		{"json status as text", mock.EngineGoTemplateJSON, `{"status":"503"}`,
+			`status: "503" is not a whole number`},
+		{"json fractional status", mock.EngineGoTemplateJSON, `{"status":201.5}`,
+			"201.5 is not a whole number"},
+		{"json delay", mock.EngineGoTemplateJSON, `{"delay":"5ms"}`, `delay: "5ms" is not`},
+		{"json delay bound", mock.EngineGoTemplateJSON, `{"delay":{"min":1,"max":"2"}}`,
+			`delay: max: "2" is not`},
+		{"json header", mock.EngineGoTemplateJSON, `{"headers":{"A":"a","B":5}}`,
+			"headers: B: 5 is not a string"},
+		{"json headers", mock.EngineGoTemplateJSON, `{"headers":["A"]}`, "is not an object"},
+		{"lua list with a hole", mock.EngineLua, `return {body = {1, 2, nil, 4}}`, "sparse array"},
+		{"lua mixed keys", mock.EngineLua, `return {body = {1, a = 2}}`, "mixed or invalid key"},
+		{"lua function", mock.EngineLua, `return {body = {f = function() end}}`, "cannot encode function"},
+		{"lua table in itself", mock.EngineLua, `local t = {}
+t.t = t
+return {body = t}`, "a table that has itself inside"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := Render(t.Context(), &mock.Script{Engine: tt.engine, Source: tt.src}, request(body))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %+v, %v; want an error with %q", r, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestLuaBody: a script answers with a part of the request, and with one table
+// in two places.
+func TestLuaBody(t *testing.T) {
+	const body = `{"order":{"id":9007199254740993,"lines":[1,"a",null]}}`
+	for src, want := range map[string]string{
+		`return {body = {got = request.body.order}}`:        `{"got":{"id":9007199254740993,"lines":[1,"a",null]}}`,
+		`return {body = request.body.order.lines}`:          `[1,"a",null]`,
+		`return {body = request.body}`:                      body,
+		`local t = {a = 1}; return {body = {x = t, y = t}}`: `{"x":{"a":1},"y":{"a":1}}`,
+		`return {body = {}}`:                                `[]`,
+	} {
+		if r := render(t, mock.EngineLua, src, request(body)); r.Body != want {
+			t.Errorf("%s: got %s, want %s", src, r.Body, want)
+		}
 	}
 }
 
@@ -70,14 +122,8 @@ func TestJSONTemplate(t *testing.T) {
 		{"string body", `{"status":200,"body":"text"}`, mock.Reply{Status: 200, Body: "text"}},
 		{"no body", `{"status":204}`, mock.Reply{Status: 204, Body: "null"}},
 		{"null document", `null`, mock.Reply{Body: "null"}},
-		{"status as string is skipped", `{"status":"201","body":"x","headers":{"A":"a"}}`,
-			mock.Reply{Body: "x", Headers: mock.Headers{"A": {"a"}}}},
-		{"fractional status is skipped", `{"status":201.5}`, mock.Reply{Body: "null"}},
-		{"bad delay is skipped", `{"status":201,"delay":"5ms","body":"b","headers":{"A":"a"}}`,
-			mock.Reply{Status: 201, Body: "b", Headers: mock.Headers{"A": {"a"}}}},
-		{"bad header has no values", `{"status":201,"headers":{"A":"a","B":5,"C":"c"}}`,
-			mock.Reply{Status: 201, Body: "null",
-				Headers: mock.Headers{"A": {"a"}, "B": nil, "C": {"c"}}}},
+		{"null is a field left out", `{"status":null,"delay":null,"headers":null,"body":"x"}`,
+			mock.Reply{Body: "x"}},
 		{"inverted delay is kept", `{"delay":{"min":5,"max":1}}`,
 			mock.Reply{Body: "null", Delay: mock.Delay{Min: 5, Max: 1}}},
 		{"names ignore case", `{"Status":209,"status":210,"BODY":"upper"}`,
@@ -155,11 +201,6 @@ elseif v == "delay" then
   return {status = "0x10", body = 1.5, delay = {min = "5ms", max = "7ms"}}
 elseif v == "plain-delay" then
   return {status = true, delay = "5ms"}
-elseif v == "sparse" then
-  local t = {}
-  t[1] = 1
-  t[3] = 3
-  return {body = t}
 elseif v == "array" then
   return {200}
 elseif v == "nothing" then
@@ -184,9 +225,6 @@ error("boom")`
 	r = render(t, mock.EngineLua, src, request(`{"variant":"plain-delay"}`))
 	if r.Status != 1 || r.Delay.Min != 0 {
 		t.Fatalf("a plain delay has no effect: %+v", r)
-	}
-	if r := render(t, mock.EngineLua, src, request(`{"variant":"sparse"}`)); r.Body != "" {
-		t.Fatalf("a sparse array body cannot be encoded: %q", r.Body)
 	}
 	for _, v := range []string{"array", "nothing", "boom"} {
 		if _, err := Render(t.Context(), &mock.Script{Engine: mock.EngineLua, Source: src},

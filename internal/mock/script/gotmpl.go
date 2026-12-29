@@ -2,7 +2,7 @@ package script
 
 import (
 	"bytes"
-	"log/slog"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -38,8 +38,10 @@ func execute(src string, req *mock.Incoming) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// renderYAML reads the rendered template as a YAML reply. Whatever does not
-// decode is left empty: a template mistake still yields an answer.
+// errOutput is what a template that rendered no reply was doing.
+const errOutput = "failed to unmarshal response from dynamic template"
+
+// renderYAML reads the rendered template as a YAML reply.
 func renderYAML(src string, req *mock.Incoming) (*mock.Reply, error) {
 	out, err := execute(src, req)
 	if err != nil {
@@ -47,7 +49,7 @@ func renderYAML(src string, req *mock.Incoming) (*mock.Reply, error) {
 	}
 	r := &mock.Reply{}
 	if err := yaml.Unmarshal(out, r); err != nil {
-		slog.Warn("Template output is not a complete YAML reply", "error", err)
+		return nil, failed(errOutput, err)
 	}
 	return r, nil
 }
@@ -62,7 +64,7 @@ func renderJSON(src string, req *mock.Incoming) (*mock.Reply, error) {
 	}
 	doc, err := codec.ParseObject(out)
 	if err != nil {
-		return nil, failed("failed to unmarshal response from dynamic template", err)
+		return nil, failed(errOutput, err)
 	}
 	if doc == nil {
 		doc = map[string]any{}
@@ -74,115 +76,109 @@ func renderJSON(src string, req *mock.Incoming) (*mock.Reply, error) {
 		}
 		doc["body"] = string(text)
 	}
-	return replyFromDoc(doc), nil
+	r, err := replyFromDoc(doc)
+	if err != nil {
+		return nil, failed(errOutput, err)
+	}
+	return r, nil
 }
 
-// replyFromDoc fills a reply from a decoded JSON object leniently: members
-// are read in name order and matched to the reply fields ignoring case; a
-// member that does not decode is skipped and the reading goes on.
-func replyFromDoc(doc map[string]any) *mock.Reply {
+// replyFromDoc fills a reply from a decoded JSON object: members are read in
+// name order and matched to the reply fields ignoring case. A null is a field
+// left out, and a value of another type an error.
+func replyFromDoc(doc map[string]any) (*mock.Reply, error) {
 	r := &mock.Reply{}
 	for _, name := range slices.Sorted(maps.Keys(doc)) {
 		v := doc[name]
+		if v == nil {
+			continue
+		}
+		var err error
 		switch {
 		case strings.EqualFold(name, "body"):
 			if s, ok := v.(string); ok {
 				r.Body = s
 			}
 		case strings.EqualFold(name, "status"):
-			if n, ok := wholeNumber(v); ok {
-				r.Status = int(n)
-			}
+			var n int64
+			n, err = wholeNumber(v)
+			r.Status = int(n)
 		case strings.EqualFold(name, "delay"):
-			readDelay(v, &r.Delay)
+			r.Delay, err = readDelay(v)
 		case strings.EqualFold(name, "headers"):
-			readHeaders(v, r)
+			r.Headers, err = readHeaders(v)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	return r
+	return r, nil
 }
 
-// wholeNumber returns v as an int64 when it is an integral number in range.
-func wholeNumber(v any) (int64, bool) {
-	if i, ok := v.(int64); ok {
-		return i, true
-	}
-	f, ok := v.(float64)
-	if !ok || f != math.Trunc(f) || f < math.MinInt64 || f >= -math.MinInt64 {
-		return 0, false
-	}
-	return int64(f), true
-}
-
-// readDelay decodes a delay given in nanoseconds or as {min, max}; null
-// clears it. A value that does not decode leaves the delay unchanged. The
-// range is not validated: the engine treats a max below min as min.
-func readDelay(v any, d *mock.Delay) {
+// wholeNumber returns v, an integral number in range, as an int64.
+func wholeNumber(v any) (int64, error) {
 	switch v := v.(type) {
-	case nil:
-		*d = mock.Delay{}
-	case float64, int64:
-		if n, ok := wholeNumber(v); ok {
-			*d = mock.Delay{Min: time.Duration(n), Max: time.Duration(n)}
+	case int64:
+		return v, nil
+	case float64:
+		if v == math.Trunc(v) && v >= math.MinInt64 && v < -math.MinInt64 {
+			return int64(v), nil
 		}
-	case map[string]any:
-		var next mock.Delay
-		for _, name := range slices.Sorted(maps.Keys(v)) {
-			var bound *time.Duration
-			switch {
-			case strings.EqualFold(name, "min"):
-				bound = &next.Min
-			case strings.EqualFold(name, "max"):
-				bound = &next.Max
-			}
-			if bound == nil || v[name] == nil {
-				continue
-			}
-			n, ok := wholeNumber(v[name])
-			if !ok {
-				return
-			}
-			*bound = time.Duration(n)
-		}
-		*d = next
 	}
+	return 0, fmt.Errorf("%#v is not a whole number", v)
 }
 
-// readHeaders adds the headers of v to r. A value must be a string, null
-// (an empty value) or a list of those; any other value leaves the header
-// without values. A v that is not an object is skipped.
-func readHeaders(v any, r *mock.Reply) {
+// readDelay decodes a delay given in nanoseconds or as {min, max}. The range is
+// not validated: the engine treats a max below min as min.
+func readDelay(v any) (mock.Delay, error) {
 	obj, ok := v.(map[string]any)
 	if !ok {
-		return
+		n, err := wholeNumber(v)
+		return mock.Delay{Min: time.Duration(n), Max: time.Duration(n)}, err
 	}
-	if r.Headers == nil {
-		r.Headers = mock.Headers{}
+	var d mock.Delay
+	for _, name := range slices.Sorted(maps.Keys(obj)) {
+		var bound *time.Duration
+		switch {
+		case strings.EqualFold(name, "min"):
+			bound = &d.Min
+		case strings.EqualFold(name, "max"):
+			bound = &d.Max
+		}
+		if bound == nil || obj[name] == nil {
+			continue
+		}
+		n, err := wholeNumber(obj[name])
+		if err != nil {
+			return mock.Delay{}, fmt.Errorf("%s: %w", name, err)
+		}
+		*bound = time.Duration(n)
 	}
-	for name, item := range obj {
-		r.Headers[name] = headerValues(item)
-	}
+	return d, nil
 }
 
-func headerValues(v any) mock.OneOrMany[string] {
-	switch v := v.(type) {
-	case nil:
-		return mock.OneOrMany[string]{""}
-	case string:
-		return mock.OneOrMany[string]{v}
-	case []any:
-		out := make(mock.OneOrMany[string], 0, len(v))
-		for _, item := range v {
-			switch item := item.(type) {
-			case nil:
-				out = append(out, "")
-			case string:
-				out = append(out, item)
-			default:
-				return nil
-			}
-		}
-		return out
+// readHeaders returns the headers of v, an object. A value must be a string,
+// null (an empty value) or a list of those.
+func readHeaders(v any) (mock.Headers, error) {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%#v is not an object", v)
 	}
-	return nil
+	h := mock.Headers{}
+	for name, item := range obj {
+		list, ok := item.([]any)
+		if !ok {
+			list = []any{item}
+		}
+		values := make(mock.OneOrMany[string], len(list))
+		for i, value := range list {
+			text, ok := value.(string)
+			if !ok && value != nil {
+				return nil, fmt.Errorf("%s: %#v is not a string", name, value)
+			}
+			values[i] = text
+		}
+		h[name] = values
+	}
+	return h, nil
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"regexp"
@@ -41,8 +40,8 @@ var errLuaTimeout = fmt.Errorf("the script ran longer than %s", luaTimeout)
 
 // renderLua runs a Lua script with the request in the global "request"
 // (the JSON form of the captured request) and maps the returned table to a
-// reply: status, headers, body (a table body is sent as JSON, or empty when
-// it has none) and delay (only its min and max take effect). The script is
+// reply: status, headers, body (a table, or an object or a list of the request,
+// is sent as JSON) and delay (only its min and max take effect). The script is
 // stopped at the end of ctx and after luaTimeout.
 func renderLua(ctx context.Context, src string, req *mock.Incoming) (*mock.Reply, error) {
 	state := lua.NewState(lua.Options{SkipOpenLibs: true})
@@ -77,10 +76,11 @@ func renderLua(ctx context.Context, src string, req *mock.Incoming) (*mock.Reply
 		return nil, errors.New("invalid result from Lua script: a table is expected")
 	}
 
-	if body, ok := result.RawGetString("body").(*lua.LTable); ok {
+	switch body := result.RawGetString("body").(type) {
+	case *lua.LTable, *lua.LUserData:
 		text, err := luaBodyJSON(body)
 		if err != nil {
-			slog.Warn("Body table of a Lua script is sent empty", "error", err)
+			return nil, failed("invalid body from Lua script", err)
 		}
 		result.RawSetString("body", lua.LString(text))
 	}
@@ -109,7 +109,6 @@ func plainRequest(req *mock.Incoming) (map[string]any, error) {
 }
 
 var (
-	errLuaCycle  = errors.New("cannot encode recursively nested tables to JSON")
 	errLuaSparse = errors.New("cannot encode sparse array")
 	errLuaKeys   = errors.New("cannot encode mixed or invalid key types")
 	errLuaInside = errors.New("a table that has itself inside")
@@ -130,9 +129,9 @@ func (p luaPath) enter(t *lua.LTable) error {
 
 func (p luaPath) leave(t *lua.LTable) { delete(p, t) }
 
-// luaBodyJSON returns the JSON text of a table.
-func luaBodyJSON(t *lua.LTable) (string, error) {
-	v, err := luaJSONValue(t, map[*lua.LTable]bool{})
+// luaBodyJSON returns the JSON text of a table or a part of the request.
+func luaBodyJSON(body lua.LValue) (string, error) {
+	v, err := luaJSONValue(body, luaPath{})
 	if err != nil {
 		return "", err
 	}
@@ -143,8 +142,8 @@ func luaBodyJSON(t *lua.LTable) (string, error) {
 // luaJSONValue converts a Lua value to plain Go values for JSON. A table is
 // an array when its first key is 1 (keys must then run 1, 2, 3, ...), an
 // object when its first key is a string (all keys must be strings), and an
-// empty array when empty. A table may appear only once in the value.
-func luaJSONValue(v lua.LValue, seen map[*lua.LTable]bool) (any, error) {
+// empty array when empty. An object or a list of the request is what it was.
+func luaJSONValue(v lua.LValue, path luaPath) (any, error) {
 	switch v := v.(type) {
 	case *lua.LNilType:
 		return nil, nil
@@ -159,16 +158,21 @@ func luaJSONValue(v lua.LValue, seen map[*lua.LTable]bool) (any, error) {
 		}
 		return f, nil
 	case *lua.LTable:
-		if seen[v] {
-			return nil, errLuaCycle
+		if err := path.enter(v); err != nil {
+			return nil, err
 		}
-		seen[v] = true
-		return luaTableJSON(v, seen)
+		defer path.leave(v)
+		return luaTableJSON(v, path)
+	case *lua.LUserData:
+		switch part := v.Value.(type) {
+		case map[string]any, []any:
+			return part, nil
+		}
 	}
 	return nil, fmt.Errorf("cannot encode %s to JSON", v.Type())
 }
 
-func luaTableJSON(t *lua.LTable, seen map[*lua.LTable]bool) (any, error) {
+func luaTableJSON(t *lua.LTable, path luaPath) (any, error) {
 	key, val := t.Next(lua.LNil)
 	switch key.Type() {
 	case lua.LTNil:
@@ -182,7 +186,7 @@ func luaTableJSON(t *lua.LTable, seen map[*lua.LTable]bool) (any, error) {
 			if key != want {
 				return nil, errLuaSparse
 			}
-			item, err := luaJSONValue(val, seen)
+			item, err := luaJSONValue(val, path)
 			if err != nil {
 				return nil, err
 			}
@@ -196,7 +200,7 @@ func luaTableJSON(t *lua.LTable, seen map[*lua.LTable]bool) (any, error) {
 			if key.Type() != lua.LTString {
 				return nil, errLuaKeys
 			}
-			item, err := luaJSONValue(val, seen)
+			item, err := luaJSONValue(val, path)
 			if err != nil {
 				return nil, err
 			}
