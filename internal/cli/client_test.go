@@ -130,3 +130,19 @@ func TestDBTruncate_Manifest(t *testing.T) {
 			got, r.stdout, r.stderr)
 	}
 }
+
+// TestDBMutate_NotObject: a body that is not a JSON object, such as the null of
+// jq for a missing key, is an error and no request.
+func TestDBMutate_NotObject(t *testing.T) {
+	for _, args := range [][]string{
+		{"insert", "null"}, {"update", "null"}, {"insert", "[1]"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			r := runStend(t, t.TempDir(), nil, append([]string{"db"}, args...)...)
+			if r.code != 1 || !strings.Contains(r.stderr, "parse the JSON body") ||
+				strings.Contains(r.stderr, "goroutine") {
+				t.Errorf("exit %d, want 1 and why; stderr:\n%s", r.code, r.stderr)
+			}
+		})
+	}
+}

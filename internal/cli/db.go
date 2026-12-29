@@ -89,6 +89,9 @@ func (c *dbMutateJSON) run(op string) error {
 	if err := json.Unmarshal([]byte(c.Args.Body), &m); err != nil {
 		return fmt.Errorf("parse the JSON body: %w", err)
 	}
+	if m == nil {
+		return errors.New("parse the JSON body: want an object, got null")
+	}
 	m["operation"] = op
 	return c.sendJSON("/api/querier", m)
 }
