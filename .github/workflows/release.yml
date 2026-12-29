@@ -3,9 +3,18 @@ name: release
 # A vX.Y.Z tag publishes the multi-arch image ghcr.io/<owner>/<repo>:X.Y.Z
 # (plus X.Y and latest). The binary needs no release step:
 # `go install github.com/<owner>/<repo>/cmd/stend@vX.Y.Z`.
+#
+# A pull request that changes what the image is built with builds it too, and
+# publishes nothing: a break shows before the tag of a release.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .dockerignore
+      - Dockerfile
+      - go.mod # a module without a license stops the build
 
 permissions:
   contents: read
@@ -19,6 +28,7 @@ jobs:
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -34,7 +44,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ github.event_name == 'push' }}
           build-args: VERSION=${{ github.ref_name }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

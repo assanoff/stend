@@ -1,7 +1,11 @@
-# Updates the commits the actions of .github/workflows are pinned by.
+# Updates the commits the actions of .github/workflows are pinned by,
+# all in one pull request.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
