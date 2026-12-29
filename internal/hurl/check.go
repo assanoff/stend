@@ -7,12 +7,12 @@ import (
 	"strings"
 )
 
-// CheckContent runs `hurlfmt --check` on the content (via stdin).
-// ok=true means the syntax is valid and the text is as hurlfmt formats it;
-// otherwise diag holds hurlfmt's diagnostics (stderr). err is set only on
-// startup problems (no hurlfmt binary).
+// CheckContent reports whether the content is valid hurl; diag holds hurlfmt's
+// diagnostics (stderr) of one that is not. The formatting is not judged: a text
+// that hurlfmt would write in another way is valid. err is set only on startup
+// problems (no hurlfmt binary).
 func CheckContent(ctx context.Context, content string) (ok bool, diag string, err error) {
-	_, ok, diag, err = hurlfmt(ctx, content, "--check")
+	_, ok, diag, err = hurlfmt(ctx, content)
 	return ok, diag, err
 }
 
@@ -24,11 +24,11 @@ func FormatContent(ctx context.Context, content string) (formatted, diag string,
 	return formatted, diag, err
 }
 
-// hurlfmt runs hurlfmt with args on content and returns its stdout. ok is
+// hurlfmt runs hurlfmt on content and returns its stdout. ok is
 // false when hurlfmt refused the content: diag then says why, and out is
 // empty. err is for a hurlfmt that could not run.
-func hurlfmt(ctx context.Context, content string, args ...string) (out string, ok bool, diag string, err error) {
-	cmd := exec.CommandContext(ctx, "hurlfmt", args...)
+func hurlfmt(ctx context.Context, content string) (out string, ok bool, diag string, err error) {
+	cmd := exec.CommandContext(ctx, "hurlfmt")
 	cmd.Stdin = strings.NewReader(content)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

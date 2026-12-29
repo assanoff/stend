@@ -12,7 +12,7 @@ import "github.com/assanoff/stend/internal/ui/shell"
 
 // EditPane is the .hurl text editor fragment (swapped into #hurl-main, like
 // view/run): a header with the name and actions + <textarea> + status + run box.
-// The <textarea> is the source of truth. The actions (hurlfmt --check/--format,
+// The <textarea> is the source of truth. The actions (check, format,
 // save, run) live in assets/hurl-editor.js (loaded by the Page).
 func EditPane(v EditView) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {

@@ -852,7 +852,7 @@ when there is only one):
 | `GET /api/hurl/file`, `POST /api/hurl/file` | file view; create a file |
 | `GET /api/hurl/run` | run view; `suite=<name>\|all` or `file=<path>`, optional `index=<n>` (one step), `mode=http` (no asserts), `reset=none` (on the current data) |
 | `GET /api/hurl/events` | the run itself, with the parameters of the run view, as server-sent events (`line`, `summary`, `report`, `done`). It applies the `none` and `truncate` resets of `suite.conf`, a file the `before` of its suite; with `reset=none`, `index` or `mode=http` none. A suite that needs `remigrate` or a seed does not start without `reset=none`: the events say what it needs and the `stend suite` command that runs it |
-| `POST /api/hurl/save`, `/step`, `/check`, `/format` | save a file or one step (`hash`, the SHA-256 of the text that was opened, is optional: 409 when the file is another by now); `hurlfmt --check`; `hurlfmt` |
+| `POST /api/hurl/save`, `/step`, `/check`, `/format` | save a file or one step (`hash`, the SHA-256 of the text that was opened, is optional: 409 when the file is another by now); a check of the syntax; `hurlfmt`. The formatting is never a reason to refuse a text |
 | `GET /api/hurl/suite`, `POST /api/hurl/suite` | panel of a suite (`suite=<name>`, its files with their live results; `overview=1` adds its overview for the right panel, swapped out of band); create a suite |
 | `GET /api/hurl/vars`, `POST /api/hurl/vars` | read and save `vars.env` |
 | `GET /api/hurl/config`, `POST /api/hurl/config/file` | service `.env*` files and suite `vars.env` |

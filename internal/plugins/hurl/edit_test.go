@@ -122,3 +122,69 @@ func TestSaveOverNewerFile(t *testing.T) {
 		})
 	}
 }
+
+// A valid text that hurlfmt would write in another way passes the check and is
+// saved as it is; one with an error of syntax is refused with the reason.
+func TestCheckIsAboutSyntax(t *testing.T) {
+	if _, err := exec.LookPath("hurlfmt"); err != nil {
+		t.Skip("no hurlfmt binary")
+	}
+	tests := []struct {
+		name, content string
+		valid         bool
+	}{
+		{"formatted", "GET http://localhost/a\nHTTP 200\n", true},
+		{"spaces", "GET   http://localhost/a\nHTTP    200\n", true},
+		{"syntax error", "GET http://localhost/a\nHTTP 200\n[Asserts]\nstatus ===\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "tests", "01.s", "01.a.hurl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// A directory is a service when it has a test.
+			other := filepath.Join(filepath.Dir(path), "02.b.hurl")
+			if err := os.WriteFile(other, []byte("GET http://localhost/b\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			New(root, "").Install(func(p string, h http.Handler) { mux.Handle(p, h) })
+			post := func(route string) (int, string, bool) {
+				t.Helper()
+				body, err := json.Marshal(map[string]any{"service": filepath.Base(root),
+					"path": path, "content": tt.content})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, route,
+					strings.NewReader(string(body))))
+				var answer struct {
+					OK   bool   `json:"ok"`
+					Diag string `json:"diag"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+					t.Fatalf("%s: %v in %s", route, err, w.Body)
+				}
+				return w.Code, answer.Diag, answer.OK
+			}
+
+			if _, diag, ok := post("/api/hurl/check"); ok != tt.valid || (diag == "") != tt.valid {
+				t.Errorf("check: ok %v, diag %q, want ok %v", ok, diag, tt.valid)
+			}
+			code, diag, ok := post("/api/hurl/save")
+			got, err := os.ReadFile(path)
+			if !tt.valid {
+				if code != http.StatusUnprocessableEntity || diag == "" || !os.IsNotExist(err) {
+					t.Errorf("save: %d, diag %q, file %q, want a refusal", code, diag, got)
+				}
+				return
+			}
+			if code != http.StatusOK || !ok || err != nil || string(got) != tt.content {
+				t.Errorf("save: %d, diag %q, file %q, %v, want the text as it is", code, diag, got, err)
+			}
+		})
+	}
+}

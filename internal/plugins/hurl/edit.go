@@ -87,8 +87,8 @@ func unchanged(w http.ResponseWriter, path, hash string) bool {
 	return err == nil
 }
 
-// save validates the path (inside <serviceDir>/tests, .hurl), runs hurlfmt
-// --check and writes the file atomically (POST /api/hurl/save, JSON {service,
+// save validates the path (inside <serviceDir>/tests, .hurl), checks the syntax
+// and writes the text as it is, atomically (POST /api/hurl/save, JSON {service,
 // path, content, hash}). hash names the text the editor had opened; the answer
 // has the one of the new text.
 func (m *module) save(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +118,7 @@ func (m *module) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "hurlfmt --check failed", "diag": diag})
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "invalid hurl", "diag": diag})
 		return
 	}
 	if !unchanged(w, clean, req.Hash) {
@@ -203,7 +203,7 @@ func (m *module) stepSave(w http.ResponseWriter, r *http.Request) {
 	_ = templates.EntryView(m.entryData(svc, clean)).Render(r.Context(), w)
 }
 
-// check runs hurlfmt --check on the content (POST /api/hurl/check, JSON {content}).
+// check checks the syntax of the content (POST /api/hurl/check, JSON {content}).
 func (m *module) check(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Content string `json:"content"`
