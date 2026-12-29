@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // varFileArgs returns the paths from "--variables-file <path>" pairs in args order.
@@ -546,6 +547,39 @@ func TestRun_LocalLines(t *testing.T) {
 	}
 	if len(lines) != 18 {
 		t.Errorf("got %d lines %q, want 18", len(lines), lines)
+	}
+}
+
+// TestRun_LocalLongLine: a line over maxLine comes cut, and hurl, which writes
+// on, is read to its end.
+func TestRun_LocalLongLine(t *testing.T) {
+	bin := t.TempDir()
+	out := filepath.Join(bin, "out")
+	writeFile(t, out, strings.Repeat("x", 2<<20)+"\nafter\n"+
+		strings.Repeat("y", 2<<20))
+	writeFile(t, filepath.Join(bin, "hurl"), "#!/bin/sh\nexec cat '"+out+"'\n")
+	if err := os.Chmod(filepath.Join(bin, "hurl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var lines []string
+	ok, err := Run(ctx, "a.hurl", Options{},
+		func(l string) { lines = append(lines, l) })
+	if !ok || err != nil || ctx.Err() != nil {
+		t.Fatalf("Run = %v, %v, context %v; want true, nil, nil", ok, err,
+			ctx.Err())
+	}
+	const mark = " ... (cut, the line has 2097152 bytes)"
+	want := []string{strings.Repeat("x", 1<<20) + mark, "after",
+		strings.Repeat("y", 1<<20) + mark}
+	if !slices.Equal(lines, want) {
+		t.Errorf("got %d lines, want the first MiB of x, after, that of y",
+			len(lines))
+		for _, l := range lines {
+			t.Logf("%d bytes, ends with %q", len(l), l[max(0, len(l)-50):])
+		}
 	}
 }
 

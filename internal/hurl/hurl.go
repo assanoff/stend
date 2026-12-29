@@ -8,6 +8,7 @@ package hurl
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -227,22 +228,53 @@ func runLocal(ctx context.Context, args []string, onLine func(string)) (bool, er
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}
-	const maxLine = 1 << 20 // bounds a line of the output that onLine takes
-	var mu sync.Mutex       // onLine takes a line at a time, whichever pipe has it
-	scan := func(r io.Reader) {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(nil, maxLine)
-		for sc.Scan() {
-			mu.Lock()
-			onLine(sc.Text())
-			mu.Unlock()
-		}
+	var mu sync.Mutex // onLine takes a line at a time, whichever pipe has it
+	locked := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		onLine(line)
 	}
 	var wg sync.WaitGroup
-	wg.Go(func() { scan(stdout) })
-	wg.Go(func() { scan(stderr) })
+	wg.Go(func() { eachLine(stdout, locked) })
+	wg.Go(func() { eachLine(stderr, locked) })
 	wg.Wait()
 	return runResult(cmd.Wait())
+}
+
+// maxLine bounds a line of the output of hurl that a callback takes: a failed
+// assert prints the whole value, which may be a response of megabytes.
+const maxLine = 1 << 20
+
+// eachLine calls onLine with each line of r, one over maxLine cut and marked.
+// It reads r to its end: a program whose output nobody reads never exits.
+func eachLine(r io.Reader, onLine func(string)) {
+	br := bufio.NewReader(r)
+	var line []byte
+	size := 0 // of the whole line, with what line leaves out
+	for {
+		part, more, err := br.ReadLine()
+		if err != nil {
+			if size > 0 { // the output ended inside a line
+				onLine(cutLine(line, size))
+			}
+			return
+		}
+		line = append(line, part[:min(len(part), maxLine-len(line))]...)
+		size += len(part)
+		if !more {
+			onLine(cutLine(line, size))
+			line, size = line[:0], 0
+		}
+	}
+}
+
+// cutLine returns line, marked when the whole line has more: size bytes.
+func cutLine(line []byte, size int) string {
+	if size == len(line) {
+		return string(line)
+	}
+	return fmt.Sprintf("%s ... (cut, the line has %d bytes)",
+		bytes.ToValidUTF8(line, nil), size)
 }
 
 // reportDir is the HTML/JSON report directory (ModeReport); empty → "report".
