@@ -129,7 +129,11 @@ func doRequest(ctx context.Context, method, base, path, contentType string, body
 			base, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	out, _ := io.ReadAll(resp.Body)
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read the answer of stend (%s %s%s): %w", method,
+			base, path, err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("stend %d: %s", resp.StatusCode,
 			bytes.TrimSpace(out))

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,23 @@ func TestDoRequest_Canceled(t *testing.T) {
 // talk to the sidecar of its stand, or of the copy --name names; --url and
 // STEND_URL, both in URL, win, and a project without a manifest keeps the
 // default.
+// An answer that is cut off is an error, not a shorter answer.
+func TestDoRequest_CutAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"rows":[{"id":1}`))
+		}))
+	defer srv.Close()
+	out, err := doRequest(t.Context(), "QUERY", srv.URL, "/api/querier", "", nil)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || out != nil {
+		t.Fatalf("doRequest = %q, %v, want no answer and an unexpected EOF", out, err)
+	}
+	if want := "QUERY " + srv.URL + "/api/querier"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want it to name %q", err, want)
+	}
+}
+
 func TestSidecarOpts_Find(t *testing.T) {
 	const upB = "the stand stend-orders-api_b is not up: stend up --name b " +
 		"starts it; --url names a stend that runs elsewhere"
