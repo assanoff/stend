@@ -43,6 +43,9 @@ func readStubs(r *http.Request) ([]*mock.Stub, error) {
 	if errors.Is(err, errNotEditorForm) {
 		st, err = singleStub(ct, body)
 	}
+	if _, ok := errors.AsType[*apiError](err); ok {
+		return nil, err // it has its status
+	}
 	if err != nil {
 		return nil, fail(http.StatusBadRequest, err.Error())
 	}
@@ -346,7 +349,7 @@ func shortStub(ct string, body []byte) (*mock.Stub, error) {
 			return nil, err
 		}
 		s.flatten("", doc)
-	case strings.Contains(ct, "application/x-www-form-urlencoded"):
+	case mock.IsForm(ct):
 		values, err := url.ParseQuery(string(body))
 		if err != nil {
 			return nil, err
@@ -375,7 +378,9 @@ func (s short) flatten(prefix string, v any) {
 	case string:
 		s.set(prefix, v)
 	case float64:
-		s.set(prefix, strconv.Itoa(int(v)))
+		s.set(prefix, strconv.FormatFloat(v, 'f', -1, 64))
+	case int64, uint64:
+		s.set(prefix, fmt.Sprint(v))
 	case bool:
 		s.set(prefix, strconv.FormatBool(v))
 	}

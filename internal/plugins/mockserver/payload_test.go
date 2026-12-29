@@ -3,6 +3,7 @@ package mockserver
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -133,8 +134,9 @@ func TestReadStubsShortForm(t *testing.T) {
 		t.Fatalf("dotted keys: got %+v %v", stubs, err)
 	}
 	for body, ct := range map[string]string{
-		`{"response.status":200}`:                  "application/json",
-		`{"request.path":"/x","context.times":-1}`: "application/json",
+		`{"response.status":200}`:                       "application/json",
+		`{"request.path":"/x","response.status":200.9}`: "application/json",
+		`{"request.path":"/x","context.times":-1}`:      "application/json",
 		`[]`:              "application/json",
 		"- request: {}\n": "text/plain",
 		"   ":             "application/json",
@@ -142,6 +144,35 @@ func TestReadStubsShortForm(t *testing.T) {
 		if _, err := post(body, ct); err == nil {
 			t.Errorf("%q (%s): want an error", body, ct)
 		}
+	}
+}
+
+// A number of the short form is the text of the answer, all of it.
+func TestReadStubsShortFormNumbers(t *testing.T) {
+	for number, want := range map[string]string{
+		"1.5":              "1.5",
+		"7":                "7",
+		"1e20":             "100000000000000000000",
+		"9007199254740993": "9007199254740993",
+	} {
+		stubs, err := post(`{"request.path":"/x","response.body":`+number+`}`, "application/json")
+		if err != nil || stubs[0].Reply.Body != want {
+			t.Errorf("%s: got %+v %v, want the body %s", number, stubs, err, want)
+		}
+	}
+}
+
+func TestReadStubsContentType(t *testing.T) {
+	const form = "request.path=/f"
+	for _, ct := range []string{"Application/X-WWW-Form-Urlencoded",
+		"application/x-www-form-urlencoded; charset=utf-8"} {
+		if stubs, err := post(form, ct); err != nil || len(stubs) != 1 {
+			t.Errorf("a form as %q: got %d stubs and %v", ct, len(stubs), err)
+		}
+	}
+	_, err := post(`{"request":{"path":"/a"},"response":{"status":200}}`, "text/plain")
+	if e, ok := errors.AsType[*apiError](err); !ok || e.status != http.StatusUnsupportedMediaType {
+		t.Errorf("a mock as text/plain: got %v, want a 415", err)
 	}
 }
 
