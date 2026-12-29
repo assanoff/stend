@@ -200,8 +200,12 @@ services:
 
 ### The image of the sidecar
 
-It is `stend.image`, else `ghcr.io/assanoff/stend` at the version of this binary. A stend built
-from a checkout is not a release and has no image. Build one from the stend repository:
+It is `stend.image`, else `ghcr.io/assanoff/stend` at the version of this binary. The image holds
+stend and hurl, for `linux/amd64` and `linux/arm64`. Its tags have no `v`: release v0.9.0 is
+`0.9.0`; `0.9` is the last release of 0.9, `latest` the last of all.
+
+A stend built from a checkout is not a release and has no image. Build one from the stend
+repository:
 
 ```sh
 GOOS=linux CGO_ENABLED=0 go build -o build/stend ./cmd/stend

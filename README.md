@@ -19,7 +19,12 @@ go install github.com/assanoff/stend/cmd/stend@latest
 ```
 
 It needs Go 1.27 or later, and Docker with compose 2.24 or later. The tests run inside the
-stand, in the image of stend, which has hurl.
+stand, in the image `ghcr.io/assanoff/stend`, which has hurl. A stand takes the image of the same
+version as the binary, and Docker pulls it on the first run
+([more about the image](docs/stands.md#the-image-of-the-sidecar)).
+
+The mock server alone needs no install, `docker run` is enough: see
+[examples/mocks-only](examples/mocks-only/).
 
 ## Quick start
 
