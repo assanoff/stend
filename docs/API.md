@@ -573,7 +573,7 @@ A mock answers it with the same fields as an HTTP request:
 | `headers` | the metadata; the value of a `-bin` name is base64; `Content-Type` is ignored |
 | `headers`: `grpc-status` | the name of the code, `NOT_FOUND`, or its number; none is `OK` |
 | `headers`: `grpc-message` | the message of the status |
-| `delay` | as for HTTP; when the deadline of the client is shorter, it gets `DEADLINE_EXCEEDED` |
+| `delay` | as for HTTP; when the deadline of the client is shorter, it gets `DEADLINE_EXCEEDED`, and the history shows the answer it did not wait for |
 | `status` | leave it out: any value but 200 is an error |
 
 `dynamic_response` returns the same fields. A rule with conditions on metadata and nested fields:

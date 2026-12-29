@@ -121,9 +121,15 @@ func (c *caller) serve(_ any, stream grpc.ServerStream) (err error) {
 			Message: msgCallFailed + ": " + text})
 	}
 
+	end := out.status
 	if out.delay > 0 {
 		record.Hit.Delay = out.delay.String()
 		pause(stream.Context(), out.delay)
+		// grpc-go ends the context at the deadline of the client. The client
+		// may read an answer sent then before it notices the deadline itself.
+		if err := stream.Context().Err(); err != nil {
+			end, out.message = status.FromContextError(err), nil
+		}
 	}
 	if out.message != nil {
 		if err := stream.SendMsg(out.message); err != nil {
@@ -137,10 +143,10 @@ func (c *caller) serve(_ any, stream grpc.ServerStream) (err error) {
 	}
 	slog.Info("Handled call",
 		"method", path,
-		"code", out.status.Code().String(),
+		"code", end.Code().String(),
 		"latency", time.Since(start).String(),
 	)
-	return out.status.Err()
+	return end.Err()
 }
 
 // receive reads the request message of the method in path, as JSON. With an

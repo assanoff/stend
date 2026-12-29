@@ -479,6 +479,43 @@ func TestCall_DelayOverDeadline(t *testing.T) {
 	})
 }
 
+// A call that is over at its deadline gets no answer of the mock, not even a
+// client that has not noticed the deadline: this one does not watch it.
+func TestCall_NoAnswerAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := bufconn.Listen(1 << 16)
+		mockPort(t, New(ruleStore(t, `
+- request: { path: /prices.v1.Prices/Get }
+  response: { delay: 1h, body: '{"priceCents": "1"}' }
+`), grpctypes.FromDir("testdata")), l)
+		p := &http.Protocols{}
+		p.SetUnencryptedHTTP2(true)
+		transport := &http.Transport{Protocols: p,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return l.DialContext(ctx)
+			}}
+		defer transport.CloseIdleConnections()
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+			"http://mock"+getPrice, strings.NewReader("\x00\x00\x00\x00\x00"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header = http.Header{"Content-Type": {"application/grpc"}, "Te": {"trailers"},
+			"Grpc-Timeout": {"300m"}}
+		resp, err := transport.RoundTrip(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body) // the trailers come after it
+		_ = resp.Body.Close()
+		code := resp.Trailer.Get("Grpc-Status") + resp.Header.Get("Grpc-Status")
+		if err != nil || len(body) > 0 || code != "4" {
+			t.Errorf("got %q, grpc-status %q, %v; want no message and 4, DEADLINE_EXCEEDED",
+				body, code, err)
+		}
+	})
+}
+
 // One port answers HTTP/1.1, HTTP/2 without TLS and gRPC.
 func TestCall_OnePort(t *testing.T) {
 	s := ruleStore(t, priceRules+`
