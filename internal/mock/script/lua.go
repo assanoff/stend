@@ -1,6 +1,7 @@
 package script
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,13 +33,23 @@ var luaLibs = []struct {
 	{name: lua.TabLibName, open: lua.OpenTable},
 }
 
+// luaTimeout bounds the run of a script. A usual one takes milliseconds, and a
+// client should get the 601 of an endless one before it gives up waiting.
+const luaTimeout = 3 * time.Second
+
+var errLuaTimeout = fmt.Errorf("the script ran longer than %s", luaTimeout)
+
 // renderLua runs a Lua script with the request in the global "request"
 // (the JSON form of the captured request) and maps the returned table to a
 // reply: status, headers, body (a table body is sent as JSON, or empty when
-// it has none) and delay (only its min and max take effect).
-func renderLua(src string, req *mock.Incoming) (*mock.Reply, error) {
+// it has none) and delay (only its min and max take effect). The script is
+// stopped at the end of ctx and after luaTimeout.
+func renderLua(ctx context.Context, src string, req *mock.Incoming) (*mock.Reply, error) {
 	state := lua.NewState(lua.Options{SkipOpenLibs: true})
 	defer state.Close()
+	ctx, cancel := context.WithTimeoutCause(ctx, luaTimeout, errLuaTimeout)
+	defer cancel()
+	state.SetContext(ctx)
 	for _, lib := range luaLibs {
 		state.Push(state.NewFunction(lib.open))
 		state.Push(lua.LString(lib.name))
@@ -56,6 +67,9 @@ func renderLua(src string, req *mock.Incoming) (*mock.Reply, error) {
 	}
 	state.SetGlobal("request", luar.New(state, plain))
 	if err := state.DoString(src); err != nil {
+		if ctx.Err() != nil {
+			err = context.Cause(ctx) // without the stack of Lua
+		}
 		return nil, failed("failed to execute Lua script", err)
 	}
 	result, ok := state.Get(-1).(*lua.LTable)
@@ -71,7 +85,7 @@ func renderLua(src string, req *mock.Incoming) (*mock.Reply, error) {
 		result.RawSetString("body", lua.LString(text))
 	}
 	bounds := map[string]float64{}
-	if err := luaDelay(result, "delay", bounds, "value"); err != nil {
+	if err := luaDelay(result, "delay", bounds, "value", luaPath{}); err != nil {
 		return nil, failed("invalid delay from Lua script", err)
 	}
 	r, err := luaReply(result)
@@ -98,7 +112,23 @@ var (
 	errLuaCycle  = errors.New("cannot encode recursively nested tables to JSON")
 	errLuaSparse = errors.New("cannot encode sparse array")
 	errLuaKeys   = errors.New("cannot encode mixed or invalid key types")
+	errLuaInside = errors.New("a table that has itself inside")
 )
+
+// luaPath holds the tables from the result of a script down to the value being
+// converted. A table that comes again on its own path would never end.
+type luaPath map[*lua.LTable]bool
+
+// enter adds t to the path; the caller removes it by leave.
+func (p luaPath) enter(t *lua.LTable) error {
+	if p[t] {
+		return errLuaInside
+	}
+	p[t] = true
+	return nil
+}
+
+func (p luaPath) leave(t *lua.LTable) { delete(p, t) }
 
 // luaBodyJSON returns the JSON text of a table.
 func luaBodyJSON(t *lua.LTable) (string, error) {
@@ -181,7 +211,7 @@ func luaTableJSON(t *lua.LTable, seen map[*lua.LTable]bool) (any, error) {
 // luaDelay collects the delay bounds of src[key] into out. A number or a
 // duration string is stored under outKey; a table contributes its
 // "value", "min" and "max" members, recursively.
-func luaDelay(src *lua.LTable, key string, out map[string]float64, outKey string) error {
+func luaDelay(src *lua.LTable, key string, out map[string]float64, outKey string, path luaPath) error {
 	switch v := src.RawGetString(key).(type) {
 	case *lua.LNilType:
 	case lua.LNumber:
@@ -193,8 +223,12 @@ func luaDelay(src *lua.LTable, key string, out map[string]float64, outKey string
 		}
 		out[outKey] = float64(d)
 	case *lua.LTable:
+		if err := path.enter(v); err != nil {
+			return err
+		}
+		defer path.leave(v)
 		for _, k := range []string{"value", "min", "max"} {
-			if err := luaDelay(v, k, out, k); err != nil {
+			if err := luaDelay(v, k, out, k, path); err != nil {
 				return err
 			}
 		}
@@ -218,34 +252,76 @@ func fieldCase(s string) string {
 	return strings.ToUpper(string(rune(s[0]))) + rest
 }
 
-// luaGo converts a Lua value for luaReply. A table without an array part
+// luaGo converts a Lua value for luaFields. A table without an array part
 // becomes a map keyed by fieldCase of its keys, otherwise a list of its
 // array part. Other Lua values (functions, userdata) are kept as is.
-func luaGo(v lua.LValue) any {
+func luaGo(v lua.LValue, path luaPath) (any, error) {
 	switch v := v.(type) {
 	case *lua.LNilType:
-		return nil
+		return nil, nil
 	case lua.LBool:
-		return bool(v)
+		return bool(v), nil
 	case lua.LString:
-		return string(v)
+		return string(v), nil
 	case lua.LNumber:
-		return float64(v)
+		return float64(v), nil
 	case *lua.LTable:
-		if n := v.MaxN(); n > 0 {
-			list := make([]any, 0, n)
-			for i := 1; i <= n; i++ {
-				list = append(list, luaGo(v.RawGetInt(i)))
-			}
-			return list
+		if err := path.enter(v); err != nil {
+			return nil, err
 		}
-		obj := map[string]any{}
-		v.ForEach(func(k, item lua.LValue) {
-			obj[fieldCase(fmt.Sprint(luaGo(k)))] = luaGo(item)
-		})
-		return obj
+		defer path.leave(v)
+		return luaTableGo(v, path)
 	}
-	return v
+	return v, nil
+}
+
+func luaTableGo(t *lua.LTable, path luaPath) (any, error) {
+	if n := t.MaxN(); n > 0 {
+		list := make([]any, 0, n)
+		for i := 1; i <= n; i++ {
+			item, err := luaGo(t.RawGetInt(i), path)
+			if err != nil {
+				return nil, err
+			}
+			list = append(list, item)
+		}
+		return list, nil
+	}
+	obj := map[string]any{}
+	for k, v := t.Next(lua.LNil); k != lua.LNil; k, v = t.Next(k) {
+		name, err := luaGo(k, path)
+		if err != nil {
+			return nil, err
+		}
+		if obj[fieldCase(fmt.Sprint(name))], err = luaGo(v, path); err != nil {
+			return nil, err
+		}
+	}
+	return obj, nil
+}
+
+// luaFields converts the fields of the result table that a reply has. The
+// others may hold anything: a script that keeps its functions in the table it
+// returns often has it as its own metatable.
+func luaFields(t *lua.LTable) (map[string]any, error) {
+	fields := map[string]any{}
+	for k, v := t.Next(lua.LNil); k != lua.LNil; k, v = t.Next(k) {
+		key, ok := k.(lua.LString)
+		if !ok {
+			continue
+		}
+		name := fieldCase(string(key))
+		if !slices.ContainsFunc([]string{"Body", "Status", "Headers"},
+			func(s string) bool { return strings.EqualFold(s, name) }) {
+			continue
+		}
+		field, err := luaGo(v, luaPath{t: true})
+		if err != nil {
+			return nil, fmt.Errorf("'%s' %w", name, err)
+		}
+		fields[name] = field
+	}
+	return fields, nil
 }
 
 // luaReply maps the result table to a reply. Fields are found by name
@@ -255,7 +331,10 @@ func luaReply(t *lua.LTable) (*mock.Reply, error) {
 	if t.MaxN() > 0 {
 		return nil, errors.New("arguments #1 must be a table, but got an array")
 	}
-	fields := luaGo(t).(map[string]any)
+	fields, err := luaFields(t)
+	if err != nil {
+		return nil, err
+	}
 	r := &mock.Reply{}
 	if v := pickField(fields, "Body"); v != nil {
 		s, err := looseString(v)

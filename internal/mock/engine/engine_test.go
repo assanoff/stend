@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -160,5 +161,90 @@ func TestPanicIsAnEmpty500(t *testing.T) {
 	}
 	if hist, _ := s.History(s.CurrentID()); len(hist) != 0 {
 		t.Fatal("a crashed answer is not recorded")
+	}
+}
+
+// luaStub answers GET /lua with a script.
+func luaStub(src string) *mock.Stub {
+	return &mock.Stub{
+		Expect: mock.Expect{Path: mock.Equal("/lua")},
+		Script: &mock.Script{Engine: mock.EngineLua, Source: src},
+	}
+}
+
+// TestLuaTableInItself: a table that has itself inside is an answer or a 601,
+// not a stack overflow, which no recover stops.
+func TestLuaTableInItself(t *testing.T) {
+	const cycle = "a table that has itself inside"
+	for _, tt := range []struct {
+		name, src string
+		status    int
+		body      string // the answer has it
+	}{
+		{"its own metatable", `local r = {status = 201, body = "ok"}
+r.__index = r
+return r`, 201, "ok"},
+		{"the globals", `return _G`, 200, ""},
+		{"headers", `local h = {}
+h.A = h
+return {headers = h}`, StatusScriptFailed, cycle},
+		{"a list of headers", `local h = {}
+h[1] = h
+return {headers = h}`, StatusScriptFailed, cycle},
+		{"delay", `local d = {}
+d.value = d
+return {delay = d}`, StatusScriptFailed, cycle},
+		{"one table twice", `local v = {"a"}
+return {headers = {A = v, B = v}, body = "ok"}`, 200, "ok"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := serve(New(newStore(t, luaStub(tt.src)), nil), "GET", "/lua", "")
+			if w.Code != tt.status || !strings.Contains(w.Body.String(), tt.body) {
+				t.Errorf("got %d %s, want %d with %q", w.Code, w.Body, tt.status,
+					tt.body)
+			}
+		})
+	}
+}
+
+// TestLuaEndless: a script that does not end is stopped, at its limit or when
+// the client leaves, and the history has the call.
+func TestLuaEndless(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		leave time.Duration // the client leaves after it; 0 is a client that waits
+		want  string
+	}{
+		{"limit", 0, "ran longer than"},
+		{"client left", 50 * time.Millisecond, "context deadline exceeded"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStore(t, luaStub(`while true do pcall(function() while true do end end) end`))
+			ctx := t.Context()
+			if tt.leave > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.leave)
+				defer cancel()
+			}
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				New(s, nil).ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", "/lua", nil))
+			}()
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the script still runs after 20s")
+			}
+			if w.Code != StatusScriptFailed || !strings.Contains(w.Body.String(), tt.want) {
+				t.Errorf("got %d %s, want %d with %q", w.Code, w.Body,
+					StatusScriptFailed, tt.want)
+			}
+			if hist, err := s.History(s.CurrentID()); err != nil || len(hist) != 1 {
+				t.Errorf("history has %d records, %v; want 1", len(hist), err)
+			}
+		})
 	}
 }

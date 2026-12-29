@@ -105,7 +105,7 @@ func (c *caller) serve(_ any, stream grpc.ServerStream) (err error) {
 	session := c.engine.store.CurrentID()
 	var out outcome
 	if err == nil {
-		session, record.Hit, out, err = c.answer(in, req)
+		session, record.Hit, out, err = c.answer(stream.Context(), in, req)
 		if err == nil {
 			err = stream.SetHeader(out.metadata)
 		}
@@ -193,13 +193,15 @@ func incoming(ctx context.Context, path string, body []byte) *mock.Incoming {
 
 // answer returns the answer to the call in by the stub that matches req. The
 // session and the hit are valid with an error too, for the caller to release.
-func (c *caller) answer(in call, req *mock.Incoming) (session string, hit mock.Hit, out outcome, err error) {
+func (c *caller) answer(ctx context.Context, in call, req *mock.Incoming) (
+	session string, hit mock.Hit, out outcome, err error,
+) {
 	claim := c.engine.store.Claim(req)
 	if st := claim.Stub; st != nil && st.Kind() == "proxy" {
 		hit = mock.Hit{MockID: st.Meta.ID, MockType: st.Kind()}
 		return claim.SessionID, hit, outcome{}, errors.New("a proxy mock: calls are not passed on")
 	}
-	reply, hit, failed := c.engine.reply(req, claim)
+	reply, hit, failed := c.engine.reply(ctx, req, claim)
 	if failed != nil {
 		return claim.SessionID, hit, refuseCall(failed), nil
 	}

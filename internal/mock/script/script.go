@@ -3,21 +3,22 @@
 package script
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/assanoff/stend/internal/mock"
 )
 
 // Render runs a stub script against a captured request and returns the
-// reply it describes.
-func Render(s *mock.Script, req *mock.Incoming) (*mock.Reply, error) {
+// reply it describes. The end of ctx stops a Lua script.
+func Render(ctx context.Context, s *mock.Script, req *mock.Incoming) (*mock.Reply, error) {
 	switch s.Engine {
 	case mock.EngineGoTemplate, mock.EngineGoTemplateYAML:
 		return renderYAML(s.Source, req)
 	case mock.EngineGoTemplateJSON:
 		return renderJSON(s.Source, req)
 	case mock.EngineLua:
-		return renderLua(s.Source, req)
+		return renderLua(ctx, s.Source, req)
 	}
 	return nil, fmt.Errorf("invalid engine: %q", s.Engine)
 }

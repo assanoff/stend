@@ -29,7 +29,7 @@ func request(body string) *mock.Incoming {
 
 func render(t *testing.T, engine mock.Engine, src string, req *mock.Incoming) *mock.Reply {
 	t.Helper()
-	r, err := Render(&mock.Script{Engine: engine, Source: src}, req)
+	r, err := Render(t.Context(), &mock.Script{Engine: engine, Source: src}, req)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -92,11 +92,11 @@ func TestJSONTemplate(t *testing.T) {
 		}
 	}
 
-	if _, err := Render(&mock.Script{Engine: mock.EngineGoTemplateJSON, Source: "[1]"},
+	if _, err := Render(t.Context(), &mock.Script{Engine: mock.EngineGoTemplateJSON, Source: "[1]"},
 		request("")); err == nil {
 		t.Fatal("a non-object document is an error")
 	}
-	if _, err := Render(&mock.Script{Engine: mock.EngineGoTemplateJSON, Source: "{{ if }"},
+	if _, err := Render(t.Context(), &mock.Script{Engine: mock.EngineGoTemplateJSON, Source: "{{ if }"},
 		request("")); err == nil || !strings.Contains(err.Error(), "template: engine:") {
 		t.Fatalf("parse errors name the template: %v", err)
 	}
@@ -189,12 +189,12 @@ error("boom")`
 		t.Fatalf("a sparse array body cannot be encoded: %q", r.Body)
 	}
 	for _, v := range []string{"array", "nothing", "boom"} {
-		if _, err := Render(&mock.Script{Engine: mock.EngineLua, Source: src},
+		if _, err := Render(t.Context(), &mock.Script{Engine: mock.EngineLua, Source: src},
 			request(`{"variant":"`+v+`"}`)); err == nil {
 			t.Errorf("%s: want an error", v)
 		}
 	}
-	if _, err := Render(&mock.Script{Engine: mock.EngineLua, Source: `return os.time()`},
+	if _, err := Render(t.Context(), &mock.Script{Engine: mock.EngineLua, Source: `return os.time()`},
 		request("")); err == nil {
 		t.Fatal("os is not available")
 	}

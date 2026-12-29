@@ -71,7 +71,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // answer writes the response for a claimed (or missing) stub.
 func (h *handler) answer(ctx context.Context, w http.ResponseWriter, req *mock.Incoming, claim mock.Claim) sent {
-	reply, hit, failed := h.reply(req, claim)
+	reply, hit, failed := h.reply(ctx, req, claim)
 	if failed != nil {
 		return refuse(w, hit, failed)
 	}
@@ -95,7 +95,7 @@ func (h *handler) answer(ctx context.Context, w http.ResponseWriter, req *mock.I
 
 // reply returns the answer of the claimed stub, or the failure when there is no
 // stub or it has no answer; the stub then keeps its quota.
-func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (mock.Reply, mock.Hit, *failure) {
+func (h *handler) reply(ctx context.Context, req *mock.Incoming, claim mock.Claim) (mock.Reply, mock.Hit, *failure) {
 	st := claim.Stub
 	if st == nil {
 		msg := msgNoMatch
@@ -116,7 +116,7 @@ func (h *handler) reply(req *mock.Incoming, claim mock.Claim) (mock.Reply, mock.
 	status, msg := StatusScriptFailed, msgScriptFailed
 	switch hit.MockType {
 	case "dynamic":
-		reply, err = script.Render(st.Script, req)
+		reply, err = script.Render(ctx, st.Script, req)
 	case "proxy":
 		status, msg = StatusForwardFailed, msgForwardFailed
 		reply, err = forward(st.Forward, req)
