@@ -461,6 +461,9 @@ func (t *target) buildCoverage(ctx context.Context, stands []*manifestStand) (bo
 		}
 	}
 	if len(with) == 0 {
+		if off := coverOff(t.env); off != "" {
+			_, _ = fmt.Fprintf(t.stderr, "[INFO] coverage: no report: %s\n", off)
+		}
 		return false, nil
 	}
 	for _, s := range without {
@@ -490,6 +493,21 @@ func (t *target) buildCoverage(ctx context.Context, stands []*manifestStand) (bo
 			Title:    t.env.Manifest.Project,
 		})
 	return err == nil, err
+}
+
+// coverOff says that the stand env runs without the coverage its manifest has,
+// and how to turn it on; it is empty for any other stand. The stand was up
+// before the manifest had coverage, or stend up got --no-cover: its record
+// does not tell which, so coverage is not turned on here.
+func coverOff(env *environ.Env) string {
+	if env.Cover || env.Manifest.Coverage == nil {
+		return ""
+	}
+	up := "stend up"
+	if env.Name != "" {
+		up += " --name " + env.Name
+	}
+	return env.ID() + " was started without coverage, " + up + " turns it on"
 }
 
 // counts tells whether the application of the stand runs with coverage: it

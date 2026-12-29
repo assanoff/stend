@@ -202,8 +202,8 @@ func (c *openCommand) url(ctx context.Context, s *stands, env *environ.Env) (str
 			"index.html"), suite+" writes it")
 	case "coverage":
 		return filePath(env, "the coverage report", filepath.Join(
-			env.CoverReportDir(), "index.html"),
-			"stend suite writes it when the manifest has coverage")
+			env.CoverReportDir(), "index.html"), cmp.Or(coverOff(env),
+			"stend suite writes it when the manifest has coverage"))
 	case "app":
 		services, err := stand.LiveServices(ctx, s.driver, env)
 		if err != nil {

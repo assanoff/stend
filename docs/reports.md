@@ -85,8 +85,8 @@ the report into `coverage/` of the report directory. `stend suite` does it after
 `stend test` only with `--report`.
 
 - An application built by its own Dockerfile needs `go build -cover` there.
-- A stand that was up before the manifest had `coverage` goes on without it, also in `stend test`,
-  which says nothing: run `stend up` once after you add the key.
+- A stand that was up before the manifest had `coverage` goes on without it, also in `stend test`.
+  The run says so: run `stend up` once after you add the key.
 - `stend up --no-cover` starts a stand without coverage.
 - When `stend up` builds another binary, it drops the counters of the one before.
 - In a parallel run the counters of all copies add up. When one copy does not write its counters,

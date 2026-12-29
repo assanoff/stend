@@ -321,6 +321,51 @@ func TestTest_Coverage(t *testing.T) {
 	}
 }
 
+// TestTest_CoverageOff: a stand that stend up started without the coverage of
+// the manifest says so, and how to turn it on, when a report is asked for; a
+// manifest without coverage has nothing to say.
+func TestTest_CoverageOff(t *testing.T) {
+	const off = "stend-orders-api was started without coverage, stend up turns it on"
+	for _, tt := range []struct{ name, manifest, want, open string }{
+		{"in the manifest", "coverage: {}\n", "[INFO] coverage: no report: " + off + "\n", off},
+		{"not in the manifest", "", "", "stend suite writes it when the manifest has coverage"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tc := newTestCase(t, standManifest+tt.manifest, "01.a.hurl", "", true)
+			env, err := tc.tb.s.find("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.Cover = false
+			if err := env.SaveStarted(); err != nil {
+				t.Fatal(err)
+			}
+			stream := reportTar(t)
+			tc.d.exec = func(_ string, cmd []string, s environ.Stdio) int {
+				if cmd[0] == "tar" {
+					_, _ = s.Stdout.Write(stream)
+				}
+				return 0
+			}
+			_, errOut, err := tc.run(t, &testCommand{NoBuild: true, Report: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, line, _ := strings.Cut(errOut, "[INFO] coverage: ")
+			if line != "" {
+				line = "[INFO] coverage: " + line
+			}
+			if line != tt.want {
+				t.Errorf("about coverage %q, want %q; stderr:\n%s", line, tt.want, errOut)
+			}
+			err = openCmd("", "coverage").run(t.Context(), tc.tb.s)
+			if err == nil || !strings.Contains(err.Error(), "("+tt.open+")") {
+				t.Errorf("stend open coverage: %v, want %q", err, tt.open)
+			}
+		})
+	}
+}
+
 // TestTest_Name: --name brings up and tests a copy of the stand.
 func TestTest_Name(t *testing.T) {
 	tc := newTestCase(t, standManifest, "01.a.hurl", "b", false)
