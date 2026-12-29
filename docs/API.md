@@ -139,7 +139,7 @@ Body formats, detected by the first non-whitespace character:
 | `match` | select, update | `all` (AND, default) or `any` (OR) |
 | `order_by` | select | `{column, dir: asc\|desc, nulls: first\|last}` |
 | `limit`, `offset` | select | `limit` default 100, maximum 2000; `offset` default 0 |
-| `rows` | insert | rows to insert; every row must have the keys of the first row |
+| `rows` | insert | rows to insert; every row must have the keys of the first row, no more and no less |
 | `on_conflict` | insert | empty or `do_nothing` (`ON CONFLICT DO NOTHING`) |
 | `set` | update | columns to set |
 | `tables` | truncate | tables to truncate (or a single `table`) |

@@ -424,6 +424,11 @@ func buildInsert(q *QuerierRequest) (string, []any, error) {
 		if rowIdx > 0 {
 			b.WriteString(", ")
 		}
+		for _, col := range sortedKeys(row) {
+			if _, ok := q.Rows[0][col]; !ok {
+				return "", nil, fmt.Errorf("row %d has column %q, which row 0 does not", rowIdx, col)
+			}
+		}
 		b.WriteString("(")
 		for colIdx, col := range columns {
 			val, ok := row[col]

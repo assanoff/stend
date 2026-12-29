@@ -31,6 +31,10 @@ func TestErrorAnswers(t *testing.T) {
 		call("post-bad-truncate", http.MethodPost, `{"operation":"truncate","tables":["a;b"]}`),
 		call("post-empty-truncate", http.MethodPost, `{"operation":"truncate"}`),
 		call("post-unknown-operation", http.MethodPost, `{"operation":"drop"}`),
+		call("post-insert-extra-column", http.MethodPost, `{"operation":"insert","table":"users",`+
+			`"rows":[{"id":1},{"id":2,"status":"paid"}]}`),
+		call("post-insert-missing-column", http.MethodPost, `{"operation":"insert","table":"users",`+
+			`"rows":[{"id":1,"status":"paid"},{"id":2}]}`),
 		call("post-misspelled-where", http.MethodPost, `{"operation":"update","table":"users",`+
 			`"set":{"status":"x"},"wehre":[{"column":"id","value":1}]}`),
 		call("query-misspelled-value", "QUERY", `{"operation":"select","table":"users",`+
