@@ -49,9 +49,6 @@ Enabled modules.
 }
 ```
 
-The `ui_path` of the mock server is wrong today, `/plugins/mockserver`: its page is
-`/api/mockserver`.
-
 ### `GET /api/health`
 
 Health of all enabled modules: **200** when all are healthy, **503** otherwise. The querier pings

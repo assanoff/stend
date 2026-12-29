@@ -1,9 +1,15 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/assanoff/stend/internal/core"
+	hurlmod "github.com/assanoff/stend/internal/plugins/hurl"
+	"github.com/assanoff/stend/internal/plugins/mockserver"
+	"github.com/assanoff/stend/internal/plugins/querier"
+	scenariomod "github.com/assanoff/stend/internal/plugins/scenario"
 )
 
 // TestSelfURL: stend serve calls its own API where it listens; every address
@@ -19,5 +25,20 @@ func TestSelfURL(t *testing.T) {
 		if got := selfURL(&core.Config{Host: host, Port: 8081}); got != want {
 			t.Errorf("selfURL of %s = %s, want %s", host, got, want)
 		}
+	}
+}
+
+// The page that /api/plugins gives for a module is a route of the module.
+func TestUIPathIsRoute(t *testing.T) {
+	for _, p := range []core.Plugin{hurlmod.New(t.TempDir(), ""),
+		scenariomod.New(t.TempDir()), mockserver.New(), querier.New(nil)} {
+		t.Run(p.Name(), func(t *testing.T) {
+			mux := http.NewServeMux()
+			p.Install(mux.Handle)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, p.UIPath(), http.NoBody)
+			if _, pattern := mux.Handler(r); !p.HasUI() || pattern == "" {
+				t.Errorf("HasUI %v, no route GET %s", p.HasUI(), p.UIPath())
+			}
+		})
 	}
 }

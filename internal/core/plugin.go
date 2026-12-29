@@ -29,7 +29,7 @@ type Plugin interface {
 	HasUI() bool
 
 	// UIPath returns the path to the plugin's UI component for the frontend,
-	// such as "/plugins/mockserver".
+	// such as "/api/mockserver".
 	UIPath() string
 
 	// HealthCheck returns nil if the plugin works normally.

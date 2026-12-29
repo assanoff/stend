@@ -78,7 +78,7 @@ func (p *Plugin) DisplayName() string { return "Mock Server" }
 func (p *Plugin) HasUI() bool { return true }
 
 // UIPath returns the path of the module in the UI.
-func (p *Plugin) UIPath() string { return "/plugins/mockserver" }
+func (p *Plugin) UIPath() string { return "/api/mockserver" }
 
 // Icon returns the icon of the module in the UI.
 func (p *Plugin) Icon() string { return "🎭" }
