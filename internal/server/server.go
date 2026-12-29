@@ -11,8 +11,9 @@
 // something when a page of another origin makes it
 // (http.CrossOriginProtection). The proxy refuses any request of such a
 // page, a read too, but a top-level navigation: the UIs of the stands sit
-// at addresses a page can guess, their sidecars check no origin of their
-// own, and some of their reads act, as GET /api/hurl/events runs suites.
+// at addresses a page can guess, a sidecar of an older stend checks no
+// origin of its own, and some of its reads act, as GET /api/hurl/events
+// runs suites.
 package server
 
 import (
@@ -23,9 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +40,7 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/environ/compose"
 	"github.com/assanoff/stend/internal/history"
+	"github.com/assanoff/stend/internal/origin"
 	"github.com/assanoff/stend/internal/stand"
 	"github.com/assanoff/stend/internal/ui/assets"
 	"github.com/assanoff/stend/internal/version"
@@ -354,7 +354,7 @@ func sameOrigin(h http.Handler) http.Handler {
 // a request without a browser's headers, as curl, hurl and stend send, pass.
 func ownOrigin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if foreign(r) {
+		if origin.Foreign(r) {
 			writeError(w, r, http.StatusForbidden,
 				"a page of another origin cannot use the UI of a stand, only open it in a tab")
 			return
@@ -362,40 +362,6 @@ func ownOrigin(h http.Handler) http.Handler {
 		h.ServeHTTP(w, r)
 	})
 }
-
-// foreign tells whether a page of another origin makes r, as its headers
-// show: a Sec-Fetch-Site of cross-site or same-site, unless r is a
-// top-level navigation, or an Origin whose host is not the Host of r.
-func foreign(r *http.Request) bool {
-	switch r.Header.Get("Sec-Fetch-Site") {
-	case "cross-site", "same-site":
-		if !topLevel(r) {
-			return true
-		}
-	}
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return false
-	}
-	u, err := url.Parse(origin)
-	return err != nil || !strings.EqualFold(u.Host, r.Host)
-}
-
-// topLevel tells whether r opens a page in a tab: a navigation by GET, as
-// a link or a redirect makes, whose answer is the document of the tab
-// rather than of a frame in another page. An event stream is no page: a
-// sidecar runs tests for it, so another site must not open one in a tab
-// either.
-func topLevel(r *http.Request) bool {
-	return r.Method == http.MethodGet &&
-		r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
-		r.Header.Get("Sec-Fetch-Dest") == "document" &&
-		path.Base(path.Clean(r.URL.Path)) != eventsPath
-}
-
-// eventsPath ends the path of every event stream of a sidecar that acts:
-// GET /api/hurl/events and GET /api/scenario/events run tests.
-const eventsPath = "events"
 
 // hostname returns the name of the host of a request, as host names
 // compare: in lower case, without the port, the brackets of an IPv6

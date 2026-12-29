@@ -45,6 +45,7 @@ Principles that decide design questions:
 | `internal/stand` | finds a stand that is up |
 | `internal/history` | runs, projects, stands (SQLite in `STEND_HOME`) |
 | `internal/server` | `stend server`: API, pages, proxy |
+| `internal/origin` | tells the requests of a page of another site; the sidecar and `stend server` refuse them |
 | `internal/scaffold`, `internal/coverage` | `stend init`; coverage reports |
 | `internal/ui` | shell, assets, SSE, API docs model |
 | `internal/golden`, `internal/standtest` | test helpers: goldens; real Docker |

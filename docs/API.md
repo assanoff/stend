@@ -22,6 +22,10 @@ Both listen on `STEND_HOST` (`--host`): `127.0.0.1` by default, every address in
 - Requests and responses are JSON unless stated otherwise. Errors are `{"error": "..."}`; the
   mock server uses `{"message": "..."}`.
 - Every API request is access-logged; a panicking handler returns 500. No CORS headers are set.
+- A request that a page of another origin makes in a browser gets **403** on the API port, whatever
+  its method, unless it opens a page in a tab: `{"error": "a page of another origin cannot use
+  stend, only open it in a tab"}`. Clients that are no browser, as curl and Hurl, send none of the
+  headers that tell it (`Sec-Fetch-Site`, `Origin`) and are not affected; section 12 lists them.
 - `QUERY` is the HTTP method for safe reads that carry a body. curl sends it with `-X QUERY`;
   Hurl accepts it as a method name.
 

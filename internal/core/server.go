@@ -19,6 +19,7 @@ import (
 	"github.com/assanoff/skit/rest/router"
 	"github.com/assanoff/skit/worker"
 
+	"github.com/assanoff/stend/internal/origin"
 	"github.com/assanoff/stend/internal/ui/apidocs"
 	"github.com/assanoff/stend/internal/ui/assets"
 	"github.com/assanoff/stend/internal/ui/shell"
@@ -76,7 +77,7 @@ func (s *Server) buildHandler() http.Handler {
 	// Use order is outermost-first. skit provides no gzip: the admin API returns
 	// small JSON, and the mock engine (:8080) keeps its own gzip logic in its
 	// own chain — a separate http.Server that this chain does not touch.
-	r.Use(middleware.AccessLog(s.log), middleware.Panics(s.log))
+	r.Use(middleware.AccessLog(s.log), middleware.Panics(s.log), ownOrigin)
 
 	r.Handle("GET /assets/", http.StripPrefix("/assets/", assets.Handler()))
 	r.HandleFunc("GET /{$}", redirectToUI)
@@ -89,6 +90,20 @@ func (s *Server) buildHandler() http.Handler {
 		p.Install(func(pattern string, h http.Handler) { r.Handle(pattern, h) })
 	}
 	return r
+}
+
+// ownOrigin returns h, which refuses with 403 any request that a page of
+// another origin makes, but a link opened in a tab. Reads too: some of them
+// run tests.
+func ownOrigin(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin.Foreign(r) {
+			RespondError(w, r, http.StatusForbidden,
+				"a page of another origin cannot use stend, only open it in a tab")
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // redirectToUI sends the root of the port to the main UI: the first item of
