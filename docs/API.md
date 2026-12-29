@@ -663,9 +663,10 @@ and is signed with `CENTRIFUGO_TOKEN_SECRET`; subscription tokens are signed wit
 ```
 
 - `user_id` is required and positive; `channel` defaults to `user#<user_id>`.
-- **200** `{"status": "connected", "user_id": 42, "channel": "user#42"}`
+- **200** `{"status": "connected", "user_id": 42, "channel": "user#42"}`, once Centrifugo has taken the
+  subscription: a message sent after the answer is recorded.
 - **400** invalid body or `user_id`; **409** this user is already connected; **500** token,
-  connection or subscription error.
+  connection or subscription error, with the reason, also when Centrifugo is silent for 5 s.
 
 ### `GET /api/websocket/messages?user_id=<id>`
 

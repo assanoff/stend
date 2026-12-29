@@ -2,7 +2,9 @@ package websocket
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,6 +22,12 @@ import (
 
 // maxMessages bounds the messages kept of a connection.
 const maxMessages = 1000
+
+// subscribeTimeout bounds the wait for Centrifugo to take a connection and its
+// subscription.
+const subscribeTimeout = 5 * time.Second
+
+var errSubscribeTimeout = fmt.Errorf("no answer in %s", subscribeTimeout)
 
 // connectionInstance is a user's connection with the messages it got.
 type connectionInstance struct {
@@ -80,8 +88,7 @@ func (p *Plugin) connectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := fmt.Sprintf("user#%d", req.UserID)
-	req.Channel = cmp.Or(req.Channel, user)
+	req.Channel = cmp.Or(req.Channel, userName(req.UserID))
 
 	p.mu.RLock()
 	_, exists := p.connections[req.UserID]
@@ -91,44 +98,23 @@ func (p *Plugin) connectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := sign(jwt.MapClaims{"sub": user}, p.tokenSecret)
+	instance, err := p.connect(r.Context(), req.UserID, req.Channel)
 	if err != nil {
-		slog.Error("Failed to create connection token", "error", err)
-		core.RespondError(w, r, http.StatusInternalServerError, "failed to create token")
-		return
-	}
-
-	client := centrifuge.NewJsonClient(p.wsURL, centrifuge.Config{Token: token})
-	if err := client.Connect(); err != nil {
-		slog.Error("Failed to connect", "error", err, "user_id", req.UserID)
-		core.RespondError(w, r, http.StatusInternalServerError, "failed to connect to centrifugo")
-		return
-	}
-
-	sub, err := client.NewSubscription(req.Channel, centrifuge.SubscriptionConfig{
-		GetToken: func(e centrifuge.SubscriptionTokenEvent) (string, error) {
-			return sign(jwt.MapClaims{"channel": e.Channel, "sub": user}, p.subscriptionSecret)
-		},
-	})
-	if err != nil {
-		client.Close()
-		slog.Error("Failed to create subscription", "error", err, "user_id", req.UserID)
-		core.RespondError(w, r, http.StatusInternalServerError, "failed to create subscription")
-		return
-	}
-
-	instance := &connectionInstance{client: client, channel: req.Channel}
-	sub.OnPublication(instance.record)
-	if err := sub.Subscribe(); err != nil {
-		client.Close()
-		slog.Error("Failed to subscribe", "error", err, "user_id", req.UserID)
-		core.RespondError(w, r, http.StatusInternalServerError, "failed to subscribe")
+		core.RespondError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	p.mu.Lock()
-	p.connections[req.UserID] = instance
+	_, exists = p.connections[req.UserID] // by a request at the same time
+	if !exists {
+		p.connections[req.UserID] = instance
+	}
 	p.mu.Unlock()
+	if exists {
+		instance.close()
+		core.RespondError(w, r, http.StatusConflict, "user already connected")
+		return
+	}
 
 	slog.Info("WebSocket connection established", "user_id", req.UserID, "channel", req.Channel)
 
@@ -137,6 +123,80 @@ func (p *Plugin) connectHandler(w http.ResponseWriter, r *http.Request) {
 		"user_id": req.UserID,
 		"channel": req.Channel,
 	}))
+}
+
+// connect connects a user to Centrifugo and returns when the subscription to the
+// channel is on: a message sent from then on is recorded. The error is the text
+// of the answer.
+func (p *Plugin) connect(ctx context.Context, userID int, channel string) (
+	_ *connectionInstance, err error,
+) {
+	user := userName(userID)
+	token, err := sign(jwt.MapClaims{"sub": user}, p.tokenSecret)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create token: %w", err)
+	}
+
+	client := centrifuge.NewJsonClient(p.wsURL, centrifuge.Config{Token: token})
+	defer func() {
+		if err != nil {
+			client.Close() // it would go on dialing
+		}
+	}()
+	// The client tells the outcome by events, and goes on telling: the first
+	// one counts.
+	outcome := make(chan error, 1)
+	settle := func(err error) {
+		select {
+		case outcome <- err:
+		default:
+		}
+	}
+	client.OnError(func(e centrifuge.ErrorEvent) { settle(e.Error) })
+	client.OnDisconnected(func(e centrifuge.DisconnectedEvent) {
+		settle(fmt.Errorf("disconnected: %s (%d)", e.Reason, e.Code))
+	})
+	if err := client.Connect(); err != nil {
+		slog.Error("Failed to connect", "error", err, "user_id", userID)
+		return nil, errors.New("failed to connect to centrifugo")
+	}
+
+	sub, err := client.NewSubscription(channel, centrifuge.SubscriptionConfig{
+		GetToken: func(e centrifuge.SubscriptionTokenEvent) (string, error) {
+			return sign(jwt.MapClaims{"channel": e.Channel, "sub": user}, p.subscriptionSecret)
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create subscription: %w", err)
+	}
+	instance := &connectionInstance{client: client, channel: channel}
+	sub.OnPublication(instance.record)
+	sub.OnSubscribed(func(centrifuge.SubscribedEvent) { settle(nil) })
+	sub.OnError(func(e centrifuge.SubscriptionErrorEvent) { settle(e.Error) })
+	sub.OnUnsubscribed(func(e centrifuge.UnsubscribedEvent) {
+		settle(fmt.Errorf("unsubscribed: %s (%d)", e.Reason, e.Code))
+	})
+	if err := sub.Subscribe(); err != nil {
+		return nil, fmt.Errorf("failed to subscribe: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeoutCause(ctx, subscribeTimeout, errSubscribeTimeout)
+	defer cancel()
+	select {
+	case err = <-outcome:
+	case <-ctx.Done():
+		err = context.Cause(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to subscribe to %s: %w", channel, err)
+	}
+	return instance, nil
+}
+
+// userName returns the name of a user in Centrifugo, which is the user's own
+// channel too.
+func userName(userID int) string {
+	return "user#" + strconv.Itoa(userID)
 }
 
 // messagesHandler answers with the messages of ?user_id=.
