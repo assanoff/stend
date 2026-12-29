@@ -19,9 +19,7 @@ func TestAPIDocExamples(t *testing.T) {
 			if c == nil {
 				t.Fatal("user 100 of the examples is not connected")
 			}
-			e := centrifuge.PublicationEvent{}
-			e.Data = []byte(`{"id": 1}`)
-			c.record(e)
+			c.record(centrifuge.PublicationEvent{Data: []byte(`{"id": 1}`)})
 		}
 		t.Run(route.Anchor, func(t *testing.T) {
 			golden.Example(t, h, route.ReqExample, route.RespExample)

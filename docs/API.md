@@ -296,9 +296,9 @@ Details:
 - `POST /mocks`: `reset=true` resets first (as `POST /reset`); `session=<name>` first starts a new
   session with that name. A mock that is not valid is a 400 for the whole request, which then changes
   nothing; `message` says what is wrong and where. Each mock gets an id in `state.id`. One mock may
-  be sent as a JSON object, which means the same as in a list. More JSON after the list or the object is a 400.
-  An object with dotted keys, such as `{"request.path": "/x"}`, and a form-encoded body are a short
-  form. It has only `request.method` (default `GET`), `request.path`, `response.status`,
+  be sent as a JSON object, which means the same as in a list. More JSON after the list or the
+  object is a 400. An object with dotted keys, such as `{"request.path": "/x"}`, and a form-encoded
+  body are a short form. It has only `request.method` (default `GET`), `request.path`, `response.status`,
   `response.body` and `context.times`.
 - `GET /history` filters: `path` is a regular expression on the request path, `method` a method
   in any case, `status` an exact response status, `only_failed=true` keeps responses with status
