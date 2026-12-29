@@ -525,7 +525,8 @@ functions: [Sprig](https://masterminds.github.io/sprig/) plus fake-data helpers:
 ```
 
 In Lua the request is the global `request` with the JSON field names of the history entry
-(`path`, `method`, `query_params`, `headers`, `body_string`, `body`). The `os`, `io`, `debug`
+(`path`, `method`, `query_params`, `headers`, `body_string`, `body`). A number of Lua holds integers
+up to 2^53: take a longer id from `body_string`. The `os`, `io`, `debug`
 and `coroutine` libraries are not available. A script that runs longer than 3 seconds is stopped,
 and the answer is 601.
 

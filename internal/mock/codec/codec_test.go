@@ -37,7 +37,7 @@ func TestMarshalIndentedUsesFourSpaces(t *testing.T) {
 }
 
 func TestParseAnyLastDuplicateWins(t *testing.T) {
-	v, err := ParseAny([]byte(`{"a":{"x":1},"a":{"y":2},"n":12345678901234567890}`))
+	v, err := ParseAny([]byte(`{"a":{"x":1},"a":{"y":2}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +46,23 @@ func TestParseAnyLastDuplicateWins(t *testing.T) {
 	if _, merged := a["x"]; merged || a["y"] != 2.0 {
 		t.Fatalf("duplicate object must replace, got %v", a)
 	}
-	if obj["n"] != 12345678901234567890.0 {
-		t.Fatalf("numbers decode as float64, got %T", obj["n"])
+}
+
+func TestParseAnyNumbers(t *testing.T) {
+	for in, want := range map[string]any{
+		"7":                      7.0,
+		"1.5":                    1.5,
+		"9007199254740992":       9007199254740992.0, // 1<<53
+		"9007199254740993":       int64(9007199254740993),
+		"-9007199254740993":      int64(-9007199254740993),
+		"12345678901234567890":   uint64(12345678901234567890),
+		"9007199254740993.0":     9007199254740992.0, // a fraction is a float64
+		"1e3":                    1000.0,
+		"1000000000000000000000": 1e21,
+	} {
+		if got, err := ParseAny([]byte(in)); err != nil || got != want {
+			t.Errorf("%s = %T %v, %v; want %T %v", in, got, got, err, want, want)
+		}
 	}
 }
 

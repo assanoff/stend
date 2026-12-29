@@ -104,6 +104,9 @@ func replyFromDoc(doc map[string]any) *mock.Reply {
 
 // wholeNumber returns v as an int64 when it is an integral number in range.
 func wholeNumber(v any) (int64, bool) {
+	if i, ok := v.(int64); ok {
+		return i, true
+	}
 	f, ok := v.(float64)
 	if !ok || f != math.Trunc(f) || f < math.MinInt64 || f >= -math.MinInt64 {
 		return 0, false
@@ -118,7 +121,7 @@ func readDelay(v any, d *mock.Delay) {
 	switch v := v.(type) {
 	case nil:
 		*d = mock.Delay{}
-	case float64:
+	case float64, int64:
 		if n, ok := wholeNumber(v); ok {
 			*d = mock.Delay{Min: time.Duration(n), Max: time.Duration(n)}
 		}

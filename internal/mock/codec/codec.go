@@ -76,8 +76,9 @@ func DecodeFirst(r io.Reader, v any) error {
 var errTrailing = errors.New("invalid character after top-level value")
 
 // ParseAny decodes a JSON document into plain Go values: map[string]any,
-// []any, string, float64, bool and nil. When an object repeats a name, the
-// last value wins.
+// []any, string, float64, bool and nil. An integer that a float64 may round
+// is an int64 or a uint64, so an id keeps its digits. When an object repeats
+// a name, the last value wins.
 func ParseAny(data []byte) (any, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data),
 		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
@@ -109,6 +110,22 @@ func ParseObject(data []byte) (map[string]any, error) {
 	return nil, errNotObject
 }
 
+// maxExact is the integer up to which a float64 holds every one.
+const maxExact = 1 << 53
+
+// number returns the value of a JSON number. The small integers stay float64:
+// the templates of mocks compare and print them as such.
+func number(text string) (any, error) {
+	if i, err := strconv.ParseInt(text, 10, 64); err == nil &&
+		(i > maxExact || i < -maxExact) {
+		return i, nil
+	}
+	if u, err := strconv.ParseUint(text, 10, 64); err == nil && u > maxExact {
+		return u, nil
+	}
+	return strconv.ParseFloat(text, 64)
+}
+
 func readValue(dec *jsontext.Decoder) (any, error) {
 	tok, err := dec.ReadToken()
 	if err != nil {
@@ -122,11 +139,7 @@ func readValue(dec *jsontext.Decoder) (any, error) {
 	case '"':
 		return tok.String(), nil
 	case '0':
-		f, err := strconv.ParseFloat(tok.String(), 64)
-		if err != nil {
-			return nil, err
-		}
-		return f, nil
+		return number(tok.String())
 	case '[':
 		list := []any{}
 		for dec.PeekKind() != ']' {

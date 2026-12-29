@@ -124,6 +124,33 @@ func TestScriptFailureIsReleased(t *testing.T) {
 	}
 }
 
+// TestLargeInteger: an id over 2^53 is the same id to a condition, to a template
+// and in the history.
+func TestLargeInteger(t *testing.T) {
+	const id = "9007199254740993"
+	s := newStore(t, &mock.Stub{
+		Expect: mock.Expect{Body: &mock.BodyCond{
+			Fields: map[string]mock.Cond{"id": mock.Equal(id)}}},
+		Script: &mock.Script{Engine: mock.EngineGoTemplateJSON,
+			Source: `{"body": {"id": {{ .Request.Body.id }}, "n": {{ printf "%.0f" .Request.Body.n }}}}`},
+	})
+	w := serve(New(s, nil), "POST", "/", `{"id": `+id+`, "n": 5}`)
+	if want := `{"id":` + id + `,"n":5}`; w.Code != 200 || w.Body.String() != want {
+		t.Fatalf("got %d %s, want %s", w.Code, w.Body, want)
+	}
+	hist, err := s.History(s.CurrentID())
+	if err != nil || len(hist) != 1 {
+		t.Fatalf("history has %d records, %v; want 1", len(hist), err)
+	}
+	for name, body := range map[string]any{
+		"request": hist[0].Request.Body, "response": hist[0].Response.Body} {
+		data, err := json.Marshal(body)
+		if err != nil || !strings.Contains(string(data), id) {
+			t.Errorf("%s in the history = %s, %v; want the id %s", name, data, err, id)
+		}
+	}
+}
+
 func TestForward(t *testing.T) {
 	upstream := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Seen", r.Header.Get("Authorization")+" "+r.URL.RawQuery)

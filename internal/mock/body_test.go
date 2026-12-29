@@ -45,6 +45,8 @@ func TestLookup(t *testing.T) {
 func TestTextOf(t *testing.T) {
 	for v, want := range map[any]string{
 		nil: "", true: "true", 1.5: "1.5", 1e21: "1000000000000000000000", "s": "s",
+		int64(-9007199254740993): "-9007199254740993",
+		uint64(1 << 63):          "9223372036854775808",
 	} {
 		if got := textOf(v); got != want {
 			t.Errorf("textOf(%v) = %q, want %q", v, got, want)

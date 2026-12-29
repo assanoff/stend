@@ -37,6 +37,9 @@ func TestOperators(t *testing.T) {
 		{"ShouldNotAlmostEqual", "1", "2", false},
 		{"ShouldEqualJSON", `{"b":[1,2.0],"a":null}`, `{"a":null,"b":[1,2]}`, true},
 		{"ShouldEqualJSON", `{"a":1}`, `{"a":"1"}`, false},
+		{"ShouldEqualJSON", `{"id":9007199254740992}`, `{"id":9007199254740993}`, false},
+		{"ShouldEqualJSON", `{"id":9007199254740993}`, `{"id": 9007199254740993}`, true},
+		{"ShouldEqualJSON", `[1e17]`, `[100000000000000000]`, true},
 		{"ShouldEqualJSON", ``, ``, false},
 		{"ShouldUnknown", "a", "a", false},
 	} {
