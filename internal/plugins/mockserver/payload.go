@@ -36,8 +36,8 @@ func readStubs(r *http.Request) ([]*mock.Stub, error) {
 		return nil, fail(http.StatusBadRequest, "empty payload")
 	}
 	ct := r.Header.Get("Content-Type")
-	if stubs := stubList(ct, body); len(stubs) > 0 {
-		return stubs, nil
+	if isList(ct, body) {
+		return stubList(ct, body)
 	}
 	st, err := editorStub(body)
 	if errors.Is(err, errNotEditorForm) {
@@ -52,20 +52,37 @@ func readStubs(r *http.Request) ([]*mock.Stub, error) {
 	return []*mock.Stub{st}, nil
 }
 
-// stubList decodes a list of stubs in the file format; anything else gives
-// none.
-func stubList(ct string, body []byte) []*mock.Stub {
+// isList reports whether a body, which is not blank, can only be a list of
+// stubs: the editor form and the short form in JSON are one object.
+func isList(ct string, body []byte) bool {
+	ct = strings.ToLower(ct)
+	first := bytes.TrimSpace(body)[0]
+	if strings.Contains(ct, "application/json") {
+		return first == '['
+	}
+	return (ct == "" || strings.Contains(ct, "yaml")) && first != '{'
+}
+
+// stubList decodes a list of stubs in the file format. What is wrong with a
+// stub of it is the error.
+func stubList(ct string, body []byte) ([]*mock.Stub, error) {
 	var list []*mock.Stub
-	err := decodeAs(ct, bytes.NewReader(body), &list)
-	if err == nil && strings.Contains(strings.ToLower(ct), "application/json") {
-		_, err = codec.ParseAny(body) // refuses a second value after the list
+	if err := decodeAs(ct, bytes.NewReader(body), &list); err != nil {
+		return nil, err
 	}
-	if err != nil {
-		return nil
+	if strings.Contains(strings.ToLower(ct), "application/json") {
+		// A second value after the list is refused.
+		if _, err := codec.ParseAny(body); err != nil {
+			return nil, fail(http.StatusBadRequest, err.Error())
+		}
 	}
-	return slices.DeleteFunc(list, func(st *mock.Stub) bool {
+	list = slices.DeleteFunc(list, func(st *mock.Stub) bool {
 		return st == nil
 	})
+	if len(list) == 0 {
+		return nil, fail(http.StatusBadRequest, errNoMock.Error())
+	}
+	return list, nil
 }
 
 // singleStub decodes a mock sent without a list. A JSON object is read as an
@@ -83,6 +100,9 @@ func singleStub(ct string, body []byte) (*mock.Stub, error) {
 	}
 	return &st, nil
 }
+
+// errNoMock reports a payload that has no mock in it.
+var errNoMock = errors.New("empty mock payload")
 
 // errNotEditorForm reports that a body is not a mock editor payload.
 var errNotEditorForm = errors.New("not a mock editor form")
@@ -409,7 +429,7 @@ func (s short) stub() (*mock.Stub, error) {
 	if !slices.ContainsFunc(shortFields, func(k string) bool {
 		return strings.TrimSpace(s[k]) != ""
 	}) {
-		return nil, errors.New("empty mock payload")
+		return nil, errNoMock
 	}
 	path := strings.TrimSpace(s["request.path"])
 	if path == "" {

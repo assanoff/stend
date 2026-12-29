@@ -202,13 +202,10 @@ func (u *ui) importSessions(w http.ResponseWriter, r *http.Request) error {
 		}
 		return templates.ImportResult(msg, false).Render(r.Context(), w)
 	}
-	var sessions []*mock.Session
-	if yaml.Unmarshal(data, &sessions) != nil {
-		sessions = nil
-		if codec.Unmarshal(data, &sessions) != nil {
-			return templates.ImportResult("Failed to parse the payload", false).
-				Render(r.Context(), w)
-		}
+	sessions, err := parseSessions(data)
+	if err != nil {
+		return templates.ImportResult("Failed to parse the payload: "+err.Error(), false).
+			Render(r.Context(), w)
 	}
 	sessions = slices.DeleteFunc(sessions, func(s *mock.Session) bool {
 		return s == nil
@@ -223,13 +220,33 @@ func (u *ui) importSessions(w http.ResponseWriter, r *http.Request) error {
 	return templates.ImportResult("Sessions imported", true).Render(r.Context(), w)
 }
 
+// parseSessions reads an export, YAML or JSON. The error is that of the format
+// the data looks like.
+func parseSessions(data []byte) ([]*mock.Session, error) {
+	var sessions []*mock.Session
+	yamlErr := yaml.Unmarshal(data, &sessions)
+	if yamlErr == nil {
+		return sessions, nil
+	}
+	sessions = nil
+	err := codec.Unmarshal(data, &sessions)
+	if err != nil && !bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		return nil, yamlErr
+	}
+	return sessions, err
+}
+
 var errNoPayload = errors.New("no file and no pasted text")
 
 // importPayload returns the uploaded file, or else the pasted text.
 func importPayload(r *http.Request) ([]byte, error) {
-	if file, _, err := r.FormFile("file"); err == nil {
+	file, _, err := r.FormFile("file")
+	switch {
+	case err == nil:
 		defer func() { _ = file.Close() }()
 		return io.ReadAll(file)
+	case !errors.Is(err, http.ErrMissingFile) && !errors.Is(err, http.ErrNotMultipart):
+		return nil, fmt.Errorf("read the upload: %w", err)
 	}
 	text := r.FormValue("payload")
 	if strings.TrimSpace(text) == "" {

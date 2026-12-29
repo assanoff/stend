@@ -89,7 +89,11 @@ func decodeAs(contentType string, body io.Reader, v any) error {
 			return fail(http.StatusBadRequest, err.Error())
 		}
 	case ct == "" || strings.Contains(ct, "yaml"):
-		if err := yaml.NewDecoder(body).Decode(v); err != nil {
+		err := yaml.NewDecoder(body).Decode(v)
+		if errors.Is(err, io.EOF) {
+			err = errors.New("empty payload") // nothing, or only comments
+		}
+		if err != nil {
 			return fail(http.StatusBadRequest, err.Error())
 		}
 	default:

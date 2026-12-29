@@ -211,6 +211,30 @@ func TestImportRefusesSessionID(t *testing.T) {
 	}
 }
 
+// The import page says why it could not read an export or an upload.
+func TestImportTellsReason(t *testing.T) {
+	const form = "application/x-www-form-urlencoded"
+	paste := func(text string) string {
+		return url.Values{"payload": {text}}.Encode()
+	}
+	for name, tt := range map[string]struct{ contentType, body, want string }{
+		"yaml": {form, paste("- id: a\n  mocks: {\n"), "line 2"},
+		"json": {form, paste(`[{"id": {}}]`), "/0/id"},
+		"cut upload": {"multipart/form-data; boundary=b",
+			"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.yaml\"\r\n\r\n- id",
+			"read the upload"},
+		"nothing": {form, paste(" "), "Upload a file or paste the data"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, h := newTestPlugin(t, "")
+			w := do(h, "POST", "/api/mockserver/fragments/import", tt.contentType, tt.body)
+			if !strings.Contains(w.Body.String(), tt.want) {
+				t.Errorf("no %q in the answer: %d %s", tt.want, w.Code, w.Body)
+			}
+		})
+	}
+}
+
 // TestAddMocksRefusedChangesNothing: a list with a mock that is not valid
 // neither resets the session nor starts the one it names.
 func TestAddMocksRefusedChangesNothing(t *testing.T) {

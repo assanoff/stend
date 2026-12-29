@@ -121,6 +121,36 @@ func TestReadStubsTwoLists(t *testing.T) {
 	}
 }
 
+// What is wrong with a mock of a list is the error, with its place: not that the
+// list is no short form either.
+func TestReadStubsBadList(t *testing.T) {
+	const js, yml = "application/json", "application/x-yaml"
+	const badStatus = "- request: {path: /a}\n  response:\n    status: abc\n"
+	const badRegexp = "- request: {path: {matcher: ShouldMatch, value: '/a['}}\n" +
+		"  response: {status: 200}\n"
+	for name, tc := range map[string]struct{ ct, body, want string }{
+		"yaml status":     {yml, badStatus, "line 3"},
+		"no content type": {"", badStatus, "line 3"},
+		"yaml syntax":     {yml, "- request: {path: /a\n", "line 1"},
+		"yaml regexp":     {yml, badRegexp, "missing closing ]"},
+		"yaml comment":    {yml, "# no mocks yet\n", "empty payload"},
+		"yaml empty list": {yml, "[]", "empty mock payload"},
+		"json status": {js, `[{"request":{"path":"/a"},"response":{"status":"abc"}}]`,
+			"/0/response/status"},
+		"json regexp": {js, `[{"request":{"path":{"matcher":"ShouldMatch","value":"/a["}},
+			"response":{"status":200}}]`, "missing closing ]"},
+		"json syntax": {js, `[{"request":{"path":"/a"}`, "unexpected EOF"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := post(tc.body, tc.ct)
+			if e, ok := errors.AsType[*apiError](err); !ok || e.status != http.StatusBadRequest ||
+				!strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want a 400 with %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadStubsShortForm(t *testing.T) {
 	stubs, err := post("request.path=/f&response.status=202&context.times=1",
 		"application/x-www-form-urlencoded")

@@ -137,9 +137,9 @@ func (c Cond) valid() error {
 		return fmt.Errorf("invalid matcher %q", c.Op)
 	}
 	if c.Op == opMatch || c.Op == opNotMatch {
-		if compiled(c.Arg) == nil {
-			return fmt.Errorf("invalid regular expression provided to %q operator: %v",
-				c.Op, c.Arg)
+		if _, err := regexp.Compile(c.Arg); err != nil {
+			return fmt.Errorf("invalid regular expression provided to %q operator: %v: %w",
+				c.Op, c.Arg, err)
 		}
 	}
 	return nil
