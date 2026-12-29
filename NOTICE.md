@@ -39,7 +39,8 @@ into it:
 
 The binary also holds the Go modules that `go version -m` prints for it, unchanged. Their sources
 and licenses are at the paths it names; the Docker image has the texts in
-`/usr/share/licenses/stend/modules`. One, `layeh.com/gopher-luar`, is under the MPL-2.0.
+`/usr/share/licenses/stend/modules`, the archives of a release in `licenses`. One,
+`layeh.com/gopher-luar`, is under the MPL-2.0.
 
 ## MIT
 

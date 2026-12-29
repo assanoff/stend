@@ -32,4 +32,7 @@ and the PostgreSQL, RabbitMQ and Centrifugo they need. It publishes its ports on
 you want to the same names without `.example`.
 
 Releases are tags, cut by [rel](https://github.com/assanoff/cmd/tree/master/rel): `rel next`, `rel auto`
-(`.rel.yaml` holds what it verifies first).
+(`.rel.yaml` holds what it verifies first). From the tag `.github/workflows/release.yml` publishes the
+image and, by [goreleaser](https://goreleaser.com) (`.goreleaser.yaml`), the release page: archives,
+checksums and the `feat:`, `fix:` and `perf:` commits. `goreleaser release --snapshot --clean` builds
+the archives in `dist/` and publishes nothing.

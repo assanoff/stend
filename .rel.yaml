@@ -12,5 +12,6 @@ suggest: [commits]
 message: "stend {version}"
 released:
   - the release workflow publishes ghcr.io/assanoff/stend:{number}
+  - and the archives on https://github.com/assanoff/stend/releases/tag/{version}
   - https://github.com/assanoff/stend/actions/workflows/release.yml
   - go install github.com/assanoff/stend/cmd/stend@{version}

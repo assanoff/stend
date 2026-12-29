@@ -18,9 +18,18 @@ runs and CI: **never expose it to an untrusted network.**
 go install github.com/assanoff/stend/cmd/stend@latest
 ```
 
-It needs Go 1.27 or later, and Docker with compose 2.24 or later. The tests run inside the
-stand, in the image `ghcr.io/assanoff/stend`, which has hurl. A stand takes the image of the same
-version as the binary, and Docker pulls it on the first run
+Without Go, take the archive of the [latest release](https://github.com/assanoff/stend/releases/latest)
+for Linux or macOS, `amd64` or `arm64`:
+
+```sh
+mkdir -p ~/.local/bin   # or another directory on PATH
+curl -fsSL https://github.com/assanoff/stend/releases/latest/download/stend_linux_amd64.tar.gz |
+  tar xz -C ~/.local/bin stend
+```
+
+stend needs Docker with compose 2.24 or later, and `go install` needs Go 1.27 or later. The tests
+run inside the stand, in the image `ghcr.io/assanoff/stend`, which has hurl. A stand takes the image
+of the same version as the binary, and Docker pulls it on the first run
 ([more about the image](docs/stands.md#the-image-of-the-sidecar)).
 
 The mock server alone needs no install, `docker run` is enough: see

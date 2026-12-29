@@ -1,0 +1,39 @@
+# The release page of a tag: archives for machines without Go, their checksums
+# and the changes. The tag is the work of rel, the image that of the image job in
+# .github/workflows/release.yml.
+version: 2
+project_name: stend
+
+builds:
+  - main: ./cmd/stend
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/assanoff/stend/internal/version.version=v{{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    targets: [linux_amd64, linux_arm64, darwin_amd64, darwin_arm64]
+    hooks:
+      post: scripts/licenses.sh "{{ .Path }}" "dist/licenses/{{ .Os }}_{{ .Arch }}"
+
+archives:
+  - formats: [tar.gz]
+    # No version: releases/latest/download/<name> stays the same link.
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE.md
+      - src: "dist/licenses/{{ .Os }}_{{ .Arch }}/**/*"
+        dst: licenses
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  filters:
+    include: ["^feat", "^fix", "^perf"]
+  groups:
+    - title: New
+      regexp: "^feat"
+      order: 0
+    - title: Fixed and faster
+      order: 1

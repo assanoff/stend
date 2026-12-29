@@ -20,19 +20,7 @@ COPY . .
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 make VERSION=$VERSION RELEASE=1 build
 # The licenses of Go and of the modules in the binary ask to go with it: their
 # texts and notices, by module. A module without one stops the build.
-RUN set -eu; \
-    mkdir -p licenses/go; \
-    cp "$(go env GOROOT)/LICENSE" licenses/go/; \
-    for mod in $(go version -m build/stend | awk '$1 == "dep" {print $2}'); do \
-        dir=$(go list -m -f '{{.Dir}}' "$mod"); \
-        files=$(cd "$dir" && find . -type f ! -path '*/testdata/*' ! -name '*.go' \
-            \( -iname 'licen[cs]e*' -o -iname 'notice*' -o -iname 'copying*' -o -iname 'patents*' \)); \
-        [ -n "$files" ] || { echo "no license in $mod" >&2; exit 1; }; \
-        for f in $files; do \
-            mkdir -p "licenses/$mod/$(dirname "$f")"; \
-            cp "$dir/$f" "licenses/$mod/$f"; \
-        done; \
-    done
+RUN scripts/licenses.sh build/stend licenses
 
 #############################
 # Final image

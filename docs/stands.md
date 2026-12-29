@@ -5,7 +5,8 @@ machine. This page is about starting, looking into and removing stands.
 
 ## Requirements
 
-- Docker with compose 2.24 or later, and Go 1.27 or later for `go install`.
+- Docker with compose 2.24 or later. Go 1.27 or later for `go install`; the
+  [archives of a release](../README.md#install) need no Go.
 - Go for [coverage reports](reports.md#coverage).
 - `hurl` on `PATH` only [without a manifest](tests.md#without-a-manifest) and for
   `stend scenario run`: in a project hurl runs inside the stand, in the image of stend.
