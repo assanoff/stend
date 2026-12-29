@@ -104,15 +104,40 @@ func sortedKeys(m map[string]any) []string {
 
 // normaliseArg adapts a JSON-decoded value to the pgx driver: an object or an
 // array is JSON text again, so callers can write JSONB columns such as
-// orders.metadata straight from the request body.
+// orders.metadata straight from the request body, and a number is the type that
+// keeps its digits.
 func normaliseArg(v any) any {
-	switch v.(type) {
+	switch v := v.(type) {
+	case json.Number:
+		return numberArg(v)
 	case []any, map[string]any:
 		if b, err := json.Marshal(v); err == nil {
 			return string(b)
 		}
 	}
 	return v
+}
+
+// numberArg returns the argument for a number: an int64, a float64 for a
+// fraction, and the text itself for what neither holds, such as a numeric of
+// thirty digits.
+func numberArg(n json.Number) any {
+	if i, err := n.Int64(); err == nil {
+		return i
+	}
+	if f, err := n.Float64(); err == nil && strings.ContainsAny(n.String(), ".eE") {
+		return f
+	}
+	return n.String()
+}
+
+// rawArgs returns the arguments of operation:"raw" for the driver.
+func (q *QuerierRequest) rawArgs() []any {
+	args := make([]any, len(q.Args))
+	for i, v := range q.Args {
+		args[i] = normaliseArg(v)
+	}
+	return args
 }
 
 // resolveSQL returns the SQL text for operation:"raw", honouring encoding. A

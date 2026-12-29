@@ -70,14 +70,14 @@ func (p *Plugin) runFragment(r *http.Request) (templ.Component, error) {
 	}
 
 	if isRead {
-		columns, rows, err := p.query(r.Context(), sqlText, req.Args)
+		columns, rows, err := p.query(r.Context(), sqlText, req.rawArgs())
 		if err != nil {
 			return nil, err
 		}
 		return templates.RowsResult(rowsView(columns, rows)), nil
 	}
 
-	n, err := p.exec(r.Context(), sqlText, req.Args)
+	n, err := p.exec(r.Context(), sqlText, req.rawArgs())
 	if err != nil {
 		return nil, err
 	}

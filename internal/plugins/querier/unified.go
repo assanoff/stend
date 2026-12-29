@@ -58,7 +58,9 @@ func decodeRequest(r *http.Request) (*QuerierRequest, error) {
 }
 
 // decodeJSON decodes one JSON value into v. A field v does not have is an error:
-// a misspelled "where" would make an update of some rows one of all.
+// a misspelled "where" would make an update of some rows one of all. A number
+// in a field of any type is a json.Number, which normaliseArg reads: as a
+// float64 an id over 2^53 would become another id.
 func decodeJSON(data []byte, v any) error {
 	// A Decoder takes the first value and leaves the rest: the whole text has
 	// to be JSON.
@@ -68,6 +70,7 @@ func decodeJSON(data []byte, v any) error {
 	}
 	dec := json.NewDecoder(bytes.NewReader(whole))
 	dec.DisallowUnknownFields()
+	dec.UseNumber()
 	return dec.Decode(v)
 }
 
@@ -85,7 +88,7 @@ func (p *Plugin) readHandler(w http.ResponseWriter, r *http.Request) {
 	case opSelect:
 		sqlText, args, err = buildSelect(req)
 	case opRaw:
-		args = req.Args
+		args = req.rawArgs()
 		sqlText, err = req.resolveSQL()
 	case opInsert, opUpdate, opTruncate:
 		err = fmt.Errorf("operation %q is a mutation — use POST /api/querier, not QUERY", req.Operation)
@@ -125,7 +128,7 @@ func (p *Plugin) writeHandler(w http.ResponseWriter, r *http.Request) {
 		p.truncateHandler(w, r, req)
 		return
 	case opRaw:
-		args = req.Args
+		args = req.rawArgs()
 		sqlText, err = req.resolveSQL()
 	case opSelect:
 		err = errors.New(`operation "select" is read-only — use QUERY /api/querier, not POST`)
