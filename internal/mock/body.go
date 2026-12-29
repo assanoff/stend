@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -29,6 +30,14 @@ type BodyCond struct {
 // before field conditions are checked.
 const formContentType = "application/x-www-form-urlencoded"
 
+// IsForm reports whether a Content-Type is that of a form-encoded body, in any
+// case and with any parameters: many clients add a charset.
+func IsForm(contentType string) bool {
+	// An error here is one of the parameters: the type is still known.
+	name, _, _ := mime.ParseMediaType(contentType)
+	return name == formContentType
+}
+
 // test reports whether a request body satisfies the condition. Field
 // conditions need a JSON object (a form-encoded body is converted first);
 // a field the document lacks is compared as an empty string.
@@ -37,7 +46,7 @@ func (b *BodyCond) test(h http.Header, raw string) bool {
 		return b.Whole.test(raw)
 	}
 	text := raw
-	if h.Get("Content-Type") == formContentType {
+	if IsForm(h.Get("Content-Type")) {
 		text = formToJSON(raw)
 	}
 	doc, err := codec.ParseObject([]byte(text))

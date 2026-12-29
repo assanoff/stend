@@ -67,12 +67,18 @@ func TestBodyCondFields(t *testing.T) {
 	if b.test(jsonHeaders, `[1]`) {
 		t.Fatal("a JSON array never matches field conditions")
 	}
-	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
-	if !b.test(form, "user_ids=1&scope=read&scope=write") {
-		t.Fatal("form body is read as JSON lists")
-	}
-	if b.test(http.Header{"Content-Type": {formContentType + "; charset=utf-8"}}, "user_ids=1&scope=read") {
-		t.Fatal("only the exact form content type is converted")
+	for ct, want := range map[string]bool{
+		"application/x-www-form-urlencoded":                true,
+		"application/x-www-form-urlencoded; charset=UTF-8": true,
+		"application/x-www-form-urlencoded; charset":       true,
+		"Application/X-WWW-Form-Urlencoded":                true,
+		"text/plain":                                       false,
+		"":                                                 false,
+	} {
+		form := http.Header{"Content-Type": {ct}}
+		if got := b.test(form, "user_ids=1&scope=read&scope=write"); got != want {
+			t.Errorf("form body as %q: match = %v, want %v", ct, got, want)
+		}
 	}
 
 	empty := BodyCond{Fields: map[string]Cond{"absent": {Op: "ShouldBeEmpty"}}}
