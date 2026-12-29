@@ -18,7 +18,10 @@ type mocksListCommand struct {
 	sidecarOpts
 }
 
-func (c *mocksListCommand) Execute(_ []string) error {
+func (c *mocksListCommand) Execute(args []string) error {
+	if err := noMore("mocks list", args); err != nil {
+		return err
+	}
 	return c.send("GET", "/api/mockserver/api/mocks", "", nil)
 }
 
@@ -31,7 +34,10 @@ type mocksLoadCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *mocksLoadCommand) Execute(_ []string) error {
+func (c *mocksLoadCommand) Execute(args []string) error {
+	if err := noMore("mocks load", args); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(c.Args.File)
 	if err != nil {
 		return err
@@ -54,7 +60,10 @@ type mocksResetCommand struct {
 	Force bool `long:"force" description:"also drop the locked mocks"`
 }
 
-func (c *mocksResetCommand) Execute(_ []string) error {
+func (c *mocksResetCommand) Execute(args []string) error {
+	if err := noMore("mocks reset", args); err != nil {
+		return err
+	}
 	path := "/api/mockserver/reset"
 	if c.Force {
 		path += "?force=true"

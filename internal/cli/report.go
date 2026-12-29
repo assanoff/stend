@@ -21,7 +21,10 @@ type reportOpenCommand struct {
 	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: open the report of the copy of the stand named NAME"`
 }
 
-func (c *reportOpenCommand) Execute(_ []string) error {
+func (c *reportOpenCommand) Execute(args []string) error {
+	if err := noMore("report open", args); err != nil {
+		return err
+	}
 	t, err := findTarget(c.Name, newStands)
 	if err != nil {
 		return err

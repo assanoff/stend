@@ -30,7 +30,10 @@ type coverageReportCommand struct {
 	Name  string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: build that of the copy of the stand named NAME"`
 }
 
-func (c *coverageReportCommand) Execute(_ []string) error {
+func (c *coverageReportCommand) Execute(args []string) error {
+	if err := noMore("coverage report", args); err != nil {
+		return err
+	}
 	t, err := findTarget(c.Name, newStands)
 	if err != nil {
 		return err
@@ -95,7 +98,10 @@ type coverageOpenCommand struct {
 	Name string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: open that of the copy of the stand named NAME"`
 }
 
-func (c *coverageOpenCommand) Execute(_ []string) error {
+func (c *coverageOpenCommand) Execute(args []string) error {
+	if err := noMore("coverage open", args); err != nil {
+		return err
+	}
 	t, err := findTarget(c.Name, newStands)
 	if err != nil {
 		return err

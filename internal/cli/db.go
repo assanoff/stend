@@ -25,7 +25,10 @@ type dbQueryCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *dbQueryCommand) Execute(_ []string) error {
+func (c *dbQueryCommand) Execute(args []string) error {
+	if err := noMore("db query", args); err != nil {
+		return err
+	}
 	return c.send("QUERY", "/api/querier", "text/plain", []byte(c.Args.SQL))
 }
 
@@ -38,7 +41,10 @@ type dbExecCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *dbExecCommand) Execute(_ []string) error {
+func (c *dbExecCommand) Execute(args []string) error {
+	if err := noMore("db exec", args); err != nil {
+		return err
+	}
 	return c.send("POST", "/api/querier", "text/plain", []byte(c.Args.SQL))
 }
 
@@ -52,7 +58,10 @@ type dbTruncateCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *dbTruncateCommand) Execute(_ []string) error {
+func (c *dbTruncateCommand) Execute(args []string) error {
+	if err := noMore("db truncate", args); err != nil {
+		return err
+	}
 	tables := splitCSV(c.Args.Tables)
 	if len(tables) == 0 {
 		return errors.New("no tables given")
@@ -67,12 +76,16 @@ func (c *dbTruncateCommand) Execute(_ []string) error {
 // dbInsertCommand is `stend db insert`.
 type dbInsertCommand struct{ dbMutateJSON }
 
-func (c *dbInsertCommand) Execute(_ []string) error { return c.run("insert") }
+func (c *dbInsertCommand) Execute(args []string) error {
+	return c.run("insert", args)
+}
 
 // dbUpdateCommand is `stend db update`.
 type dbUpdateCommand struct{ dbMutateJSON }
 
-func (c *dbUpdateCommand) Execute(_ []string) error { return c.run("update") }
+func (c *dbUpdateCommand) Execute(args []string) error {
+	return c.run("update", args)
+}
 
 // dbMutateJSON is a command whose argument is the JSON model of the querier
 // without its operation, which run adds.
@@ -84,7 +97,10 @@ type dbMutateJSON struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *dbMutateJSON) run(op string) error {
+func (c *dbMutateJSON) run(op string, args []string) error {
+	if err := noMore("db "+op, args); err != nil {
+		return err
+	}
 	var m map[string]any
 	if err := json.Unmarshal([]byte(c.Args.Body), &m); err != nil {
 		return fmt.Errorf("parse the JSON body: %w", err)

@@ -32,7 +32,10 @@ type serveCommand struct {
 
 // Execute starts the HTTP server with its modules and serves until SIGINT or
 // SIGTERM, which skit app handles.
-func (c *serveCommand) Execute(_ []string) error {
+func (c *serveCommand) Execute(args []string) error {
+	if err := noMore("serve", args); err != nil {
+		return err
+	}
 	config := core.LoadConfig(c.Options)
 
 	// The default logger too: the modules log with the package-level slog.

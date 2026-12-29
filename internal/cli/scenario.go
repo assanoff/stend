@@ -28,7 +28,10 @@ type scenarioImportCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *scenarioImportCommand) Execute(_ []string) error {
+func (c *scenarioImportCommand) Execute(args []string) error {
+	if err := noMore("scenario import", args); err != nil {
+		return err
+	}
 	data, err := scenario.Marshal(scenario.FromRef(c.Args.File))
 	if err != nil {
 		return err
@@ -45,7 +48,10 @@ type scenarioCompileCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *scenarioCompileCommand) Execute(_ []string) error {
+func (c *scenarioCompileCommand) Execute(args []string) error {
+	if err := noMore("scenario compile", args); err != nil {
+		return err
+	}
 	out, err := compileScenarioFile(c.Args.File)
 	if err != nil {
 		return err
@@ -76,7 +82,10 @@ type scenarioRunCommand struct {
 	} `positional-args:"yes" required:"yes"`
 }
 
-func (c *scenarioRunCommand) Execute(_ []string) error {
+func (c *scenarioRunCommand) Execute(args []string) error {
+	if err := noMore("scenario run", args); err != nil {
+		return err
+	}
 	// Ctrl-C or SIGTERM kills hurl, and the temporary files are removed.
 	ctx, stop := signalContext()
 	defer stop()

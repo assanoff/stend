@@ -17,7 +17,10 @@ type publishCommand struct {
 	Payload    string `long:"payload"     short:"p" required:"yes" value-name:"JSON|@FILE" description:"the JSON body, or @ and the file that holds it"`
 }
 
-func (c *publishCommand) Execute(_ []string) error {
+func (c *publishCommand) Execute(args []string) error {
+	if err := noMore("publish", args); err != nil {
+		return err
+	}
 	payload, err := readMaybeFile(c.Payload)
 	if err != nil {
 		return err

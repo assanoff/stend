@@ -3,10 +3,14 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -136,6 +140,55 @@ func TestExecute_TooManyArguments(t *testing.T) {
 				t.Errorf("%s wrote %s", args[0], entries[0].Name())
 			}
 		})
+	}
+}
+
+// TestExecute_TooManyArgumentsClient: so do the commands that take a set number
+// of them. `stend db truncate a b`, typed for a,b, emptied a alone and said
+// nothing.
+func TestExecute_TooManyArgumentsClient(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			_, _ = w.Write([]byte("{}"))
+		}))
+	defer srv.Close()
+	const row = `{"table":"a"}`
+	for _, tt := range []struct {
+		command string
+		args    []string // the ones it takes
+	}{
+		{"serve", nil},
+		{"version", nil},
+		{"db query", []string{"SELECT"}},
+		{"db exec", []string{"DELETE"}},
+		{"db truncate", []string{"a"}},
+		{"db insert", []string{row}},
+		{"db update", []string{row}},
+		{"mocks list", nil},
+		{"mocks load", []string{"mocks.yaml"}},
+		{"mocks reset", nil},
+		{"publish", []string{"-e", "x", "-k", "k", "-p", "{}"}},
+		{"scenario run", []string{"a.json"}},
+		{"scenario compile", []string{"a.json"}},
+		{"scenario import", []string{"a.hurl"}},
+		{"report open", nil},
+		{"coverage report", nil},
+		{"coverage open", nil},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			args := slices.Concat(strings.Fields(tt.command), tt.args, []string{"b"})
+			r := runStend(t, t.TempDir(), []string{"STEND_URL=" + srv.URL}, args...)
+			want := tt.command + ": too many arguments: b"
+			if r.code != 1 || !strings.Contains(r.stderr, want) {
+				t.Errorf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s",
+					r.code, want, r.stdout, r.stderr)
+			}
+		})
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("stend got %d requests, want none", n)
 	}
 }
 

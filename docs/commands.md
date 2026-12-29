@@ -181,7 +181,7 @@ stend sets `STEND_SOURCE` for the compose files and the build, and `STEND_COVER_
 | Code | When |
 |---|---|
 | 0 | success, and `--help` |
-| 1 | any failure: a failed file, an error, wrong flags, a report that could not be saved, no server for `stend server status` |
+| 1 | any failure: a failed file, an error, wrong flags, an argument too many, a report that could not be saved, no server for `stend server status` |
 | that of the command | `stend exec` |
 
 `stend down` without a stand to remove, `stend ps` with none up and `stend server stop` with no
