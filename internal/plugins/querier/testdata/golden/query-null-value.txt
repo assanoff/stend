@@ -1,0 +1,4 @@
+HTTP 400 Bad Request
+Content-Type: application/json
+
+{"error":"where op \"eq\" on column \"dt\" requires a value that is not null: a comparison with NULL is never true, use isnull or isnotnull"}

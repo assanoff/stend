@@ -150,7 +150,12 @@ Body formats, detected by the first non-whitespace character:
 
 `where` operators: `eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `like`, `ilike`, `isnull`,
 `isnotnull` (no `value`), `in` and `notin` (non-empty array), `between` (`[lo, hi]`). An empty
-`op` means `eq`. For nested conditions use `raw`. An `update` without `where` updates every row.
+`op` means `eq`. A value that is `null` or missing is a **400**, also inside a list: in SQL a
+comparison with `NULL` is never true. For nested conditions use `raw`. An `update` without `where`
+updates every row.
+
+A field the model does not have is a **400** that names it, so a misspelled `where` does not update
+the whole table.
 
 Safety: table and column names must match `^[a-zA-Z_][a-zA-Z0-9_]*$` and are quoted; values
 are always bound as parameters. Array and object values in `rows` and `set` are bound as JSON

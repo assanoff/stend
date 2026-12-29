@@ -7,7 +7,6 @@ package querier
 // the UI only renders HTML fragments instead of JSON.
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -173,7 +172,7 @@ func decodeField(text string, v any) error {
 	if text == "" {
 		return nil
 	}
-	return json.Unmarshal([]byte(text), v)
+	return decodeJSON([]byte(text), v)
 }
 
 // rowsView returns the rows of a read as text for the UI.

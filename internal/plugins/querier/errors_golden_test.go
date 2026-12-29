@@ -31,9 +31,19 @@ func TestErrorAnswers(t *testing.T) {
 		call("post-bad-truncate", http.MethodPost, `{"operation":"truncate","tables":["a;b"]}`),
 		call("post-empty-truncate", http.MethodPost, `{"operation":"truncate"}`),
 		call("post-unknown-operation", http.MethodPost, `{"operation":"drop"}`),
+		call("post-misspelled-where", http.MethodPost, `{"operation":"update","table":"users",`+
+			`"set":{"status":"x"},"wehre":[{"column":"id","value":1}]}`),
+		call("query-misspelled-value", "QUERY", `{"operation":"select","table":"users",`+
+			`"where":[{"column":"id","op":"neq","val":1}]}`),
+		call("query-null-value", "QUERY", `{"operation":"select","table":"users",`+
+			`"where":[{"column":"dt","value":null}]}`),
+		call("query-text-after-json", "QUERY", `{"operation":"raw","sql":"SELECT 1"} x`),
 		call("wrong-method", http.MethodDelete, ""),
 		{Name: "ui-preview-bad-table", Method: http.MethodPost,
 			Target: "/api/querier/ui/preview", ContentType: form,
 			Body: "operation=select&table=a%3Bb"},
+		{Name: "ui-preview-misspelled-value", Method: http.MethodPost,
+			Target: "/api/querier/ui/preview", ContentType: form,
+			Body: "operation=select&table=users&where=%5B%7B%22column%22%3A%22id%22%2C%22val%22%3A1%7D%5D"},
 	})
 }

@@ -7,6 +7,7 @@ package querier
 // and quoted.
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -281,6 +282,10 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 		}
 		col := quoteIdentifier(p.Column)
 		op := strings.ToLower(strings.TrimSpace(p.Op))
+		if op != "isnull" && op != "isnotnull" && hasNull(p.Value) {
+			return "", nil, fmt.Errorf("where op %q on column %q requires a value that is not null: "+
+				"a comparison with NULL is never true, use isnull or isnotnull", cmp.Or(op, "eq"), p.Column)
+		}
 		if sign, ok := comparison(op); ok {
 			frags = append(frags, col+" "+sign+" "+bind(p.Value))
 			continue
@@ -322,6 +327,13 @@ func buildWhere(preds []Predicate, match string, argOffset int) (string, []any, 
 	}
 
 	return strings.Join(frags, joiner), args, nil
+}
+
+// hasNull reports whether the value of a predicate is null, or a list with a
+// null: NOT IN (1, NULL) is never true either.
+func hasNull(v any) bool {
+	list, ok := v.([]any)
+	return v == nil || ok && slices.Contains(list, nil)
 }
 
 // comparison returns the SQL operator of a where op with one value; ok is false

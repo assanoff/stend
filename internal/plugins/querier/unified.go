@@ -47,7 +47,7 @@ func decodeRequest(r *http.Request) (*QuerierRequest, error) {
 	}
 
 	var req QuerierRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeJSON(body, &req); err != nil {
 		return nil, fmt.Errorf("invalid json: %w", err)
 	}
 	req.Operation = strings.ToLower(strings.TrimSpace(req.Operation))
@@ -55,6 +55,20 @@ func decodeRequest(r *http.Request) (*QuerierRequest, error) {
 		return nil, errors.New("'operation' is required")
 	}
 	return &req, nil
+}
+
+// decodeJSON decodes one JSON value into v. A field v does not have is an error:
+// a misspelled "where" would make an update of some rows one of all.
+func decodeJSON(data []byte, v any) error {
+	// A Decoder takes the first value and leaves the rest: the whole text has
+	// to be JSON.
+	var whole json.RawMessage
+	if err := json.Unmarshal(data, &whole); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(whole))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
 
 // readHandler serves QUERY /api/querier (read-only).

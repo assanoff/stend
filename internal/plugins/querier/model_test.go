@@ -58,6 +58,8 @@ func TestBuildSelect(t *testing.T) {
 		{name: "invalid table", req: QuerierRequest{Table: "bad;drop"}, wantErr: true},
 		{name: "invalid column", req: QuerierRequest{Table: "t", Columns: []string{"a", "b;c"}}, wantErr: true},
 		{name: "invalid where op", req: QuerierRequest{Table: "t", Where: []Predicate{{Column: "a", Op: "bogus", Value: 1}}}, wantErr: true},
+		{name: "comparison without a value", req: QuerierRequest{Table: "t", Where: []Predicate{{Column: "a", Op: "neq"}}}, wantErr: true},
+		{name: "null in a list", req: QuerierRequest{Table: "t", Where: []Predicate{{Column: "a", Op: "notin", Value: []any{"1", nil}}}}, wantErr: true},
 		{name: "in without array", req: QuerierRequest{Table: "t", Where: []Predicate{{Column: "a", Op: "in", Value: "1"}}}, wantErr: true},
 		{name: "limit over hard cap", req: QuerierRequest{Table: "t", Limit: new(9999)}, wantErr: true},
 		{name: "negative offset", req: QuerierRequest{Table: "t", Offset: new(-1)}, wantErr: true},
