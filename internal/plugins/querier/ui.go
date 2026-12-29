@@ -42,7 +42,7 @@ func (p *Plugin) previewFragment(r *http.Request) (templ.Component, error) {
 	if err != nil {
 		return nil, err
 	}
-	sqlText, _, err := buildForUI(req, write)
+	sqlText, _, _, err := buildForUI(req, write)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func (p *Plugin) runFragment(r *http.Request) (templ.Component, error) {
 	if err != nil {
 		return nil, err
 	}
-	sqlText, isRead, err := buildForUI(req, write)
+	sqlText, args, isRead, err := buildForUI(req, write)
 	if err != nil {
 		return nil, err
 	}
@@ -70,44 +70,45 @@ func (p *Plugin) runFragment(r *http.Request) (templ.Component, error) {
 	}
 
 	if isRead {
-		columns, rows, err := p.query(r.Context(), sqlText, req.rawArgs())
+		columns, rows, err := p.query(r.Context(), sqlText, args)
 		if err != nil {
 			return nil, err
 		}
 		return templates.RowsResult(rowsView(columns, rows)), nil
 	}
 
-	n, err := p.exec(r.Context(), sqlText, req.rawArgs())
+	n, err := p.exec(r.Context(), sqlText, args)
 	if err != nil {
 		return nil, err
 	}
 	return templates.ExecResult(templates.ExecView{Label: "ROWS AFFECTED", Value: strconv.FormatInt(n, 10)}), nil
 }
 
-// buildForUI builds the SQL for the operation and reports whether it is a read
-// or a mutation; write says which one operation:raw is.
-func buildForUI(req *QuerierRequest, write bool) (sqlText string, isRead bool, err error) {
+// buildForUI builds the SQL for the operation with the values of its $1…$n, and
+// reports whether it is a read or a mutation; write says which one operation:raw
+// is.
+func buildForUI(req *QuerierRequest, write bool) (sqlText string, args []any, isRead bool, err error) {
 	switch req.Operation {
 	case opSelect:
-		s, _, e := buildSelect(req)
-		return s, true, e
+		sqlText, args, err = buildSelect(req)
+		return sqlText, args, true, err
 	case opInsert:
-		s, _, e := buildInsert(req)
-		return s, false, e
+		sqlText, args, err = buildInsert(req)
+		return sqlText, args, false, err
 	case opUpdate:
-		s, _, e := buildUpdate(req)
-		return s, false, e
+		sqlText, args, err = buildUpdate(req)
+		return sqlText, args, false, err
 	case opTruncate:
-		tables, e := validateTruncateTables(req.Tables)
-		if e != nil {
-			return "", false, e
+		tables, err := validateTruncateTables(req.Tables)
+		if err != nil {
+			return "", nil, false, err
 		}
-		return buildTruncateSQL(tables, false), false, nil
+		return buildTruncateSQL(tables, false), nil, false, nil
 	case opRaw:
-		s, e := req.resolveSQL()
-		return s, !write, e
+		sqlText, err = req.resolveSQL()
+		return sqlText, req.rawArgs(), !write, err
 	default:
-		return "", false, fmt.Errorf("unknown operation: %q", req.Operation)
+		return "", nil, false, fmt.Errorf("unknown operation: %q", req.Operation)
 	}
 }
 
