@@ -932,8 +932,14 @@ func TestInit_NoGoCommand(t *testing.T) {
 		{name: "two commands", files: map[string]string{"go.mod": "module x\n",
 			"cmd/a/main.go": "package main\n", "cmd/b/main.go": "package main\n",
 			"Dockerfile": "FROM x\n"}},
-		{name: "no cmd", todo: true, files: map[string]string{
-			"go.mod": "module x\n", "main.go": "package main\n"}},
+		{name: "libraries", todo: true, files: map[string]string{
+			"go.mod": "module x\n", "x.go": "package x\n",
+			"gen.go":          "//go:build ignore\n\npackage main\n",
+			"cmd/cmd.go":      "package cmd\n",
+			"cmd/flags/x.go":  "package flags\n",
+			"cmd/empty/x.txt": ""}},
+		{name: "a command without go.mod", todo: true, files: map[string]string{
+			"main.go": "package main\n"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -957,6 +963,69 @@ func TestInit_NoGoCommand(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(root, composeFile))
 			if err != nil || strings.Contains(string(data), "dockerfile:") {
 				t.Errorf("%s:\n%s %v", composeFile, data, err)
+			}
+		})
+	}
+}
+
+// TestInit_GoCommand: build.run builds the main package of the module, in its
+// root or in cmd/; of several without a Dockerfile the first, with a TODO.
+func TestInit_GoCommand(t *testing.T) {
+	const main = "package main\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		run   string // the end of build.run
+		image string // the binary its image copies
+		todo  string // of build.run; "" is none
+	}{
+		{"root", map[string]string{"main.go": main, "Dockerfile": "FROM x\n"},
+			"-o bin/app .", "bin/app", ""},
+		{"root and a library in cmd", map[string]string{"main.go": main,
+			"cmd/root.go": "package cmd\n", "cmd/x/x.go": "package x\n"},
+			"-o bin/app .", "bin/app", ""},
+		{"a library beside the command", map[string]string{
+			"cmd/api/main.go": main, "cmd/flags/flags.go": "package flags\n"},
+			"-o bin/api ./cmd/api", "bin/api", ""},
+		{"root and a tool", map[string]string{"main.go": main,
+			"cmd/tool/main.go": main}, "-o bin/app .", "bin/app",
+			"check that . is the application: the module has also ./cmd/tool"},
+		{"several", map[string]string{"cmd/worker/main.go": main,
+			"cmd/api/main.go": main, "cmd/cron/main.go": main},
+			"-o bin/api ./cmd/api", "bin/api", "check that ./cmd/api is the " +
+				"application: the module has also ./cmd/cron, ./cmd/worker"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.files["go.mod"] = "module x\n"
+			root := emptyProject(t, tt.files)
+			r, err := Init(context.Background(), Options{Root: root,
+				Version: release})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := load(t, root).Build.Run
+			if len(run) != 1 || !strings.HasSuffix(run[0], tt.run) {
+				t.Errorf("build.run = %q, want the end %q", run, tt.run)
+			}
+			data, err := os.ReadFile(filepath.Join(root, dockerFile))
+			if err != nil || !strings.Contains(string(data), "COPY "+tt.image+" ") {
+				t.Errorf("%s:\n%s %v: want it to copy %s", dockerFile, data, err,
+					tt.image)
+			}
+			var got string
+			for _, line := range r.Todo {
+				if text, ok := strings.CutPrefix(line, manifestFile+": build.run: "); ok {
+					got = text
+				}
+			}
+			if got != tt.todo {
+				t.Errorf("todo of build.run = %q, want %q", got, tt.todo)
+			}
+			manifest, err := os.ReadFile(filepath.Join(root, manifestFile))
+			if err != nil || strings.Contains(string(manifest), "TODO: build.run") !=
+				(tt.todo != "") {
+				t.Errorf("%s:\n%s %v", manifestFile, manifest, err)
 			}
 		})
 	}

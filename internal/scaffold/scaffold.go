@@ -275,9 +275,10 @@ func (p *project) manifest() string {
 	}
 	if p.goCmd != "" {
 		t.line(0, "build:  # on this machine, before compose builds the images")
+		t.todo(1, "build.run")
 		t.line(1, "run:")
 		t.line(2, "- "+quote("go build -trimpath ${STEND_COVER_FLAGS} -o bin/"+
-			p.goCmd+" ./cmd/"+p.goCmd))
+			p.goCmd+" "+p.goPackage))
 		t.line(1, `env: { GOOS: linux, CGO_ENABLED: "0" }`)
 	}
 	t.line(0, "compose:")

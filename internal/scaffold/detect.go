@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"io/fs"
 	"maps"
 	"os"
@@ -72,10 +73,11 @@ type project struct {
 	// waits for then.
 	generated bool
 	dependsOn []dependency
-	// goCmd is the command in cmd/ that build.run builds for a generated
-	// application, whose image copies the binary; empty when the Dockerfile
-	// of the sources builds the image.
-	goCmd string
+	// goPackage is the main package that build.run builds for a generated
+	// application, "." or "./cmd/<name>", and goCmd the name of its binary,
+	// which the image copies; empty when the Dockerfile of the sources
+	// builds the image.
+	goPackage, goCmd string
 	// stend is the sidecar the compose files describe; empty when stend
 	// generates it.
 	stend     string
@@ -656,30 +658,59 @@ func literal(s string) string {
 
 var cmdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// goCommand returns the one command in cmd/ of a Go module in dir; empty
-// when dir has no go.mod, or cmd/ has none or several.
-func goCommand(dir string) string {
+// goCommands returns the main packages of a Go module in dir, as go build
+// takes them: "." for the root, then those of cmd/ by name. Without go.mod
+// there are none.
+func goCommands(dir string) []string {
 	if !isFile(filepath.Join(dir, "go.mod")) {
-		return ""
+		return nil
 	}
-	entries, err := os.ReadDir(filepath.Join(dir, "cmd"))
-	if err != nil {
-		return ""
+	var pkgs []string
+	if isMain(dir) {
+		pkgs = append(pkgs, ".")
 	}
-	var names []string
+	// no cmd/ is no command there
+	entries, _ := os.ReadDir(filepath.Join(dir, "cmd"))
 	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			names = append(names, e.Name())
+		if e.IsDir() && cmdName.MatchString(e.Name()) &&
+			isMain(filepath.Join(dir, "cmd", e.Name())) {
+			pkgs = append(pkgs, "./cmd/"+e.Name())
 		}
 	}
-	if len(names) != 1 || !cmdName.MatchString(names[0]) {
-		return ""
+	return pkgs
+}
+
+// isMain tells whether the Go files in dir are of a command as the stand
+// builds it, for Linux without cgo: not a tool that a build tag keeps out.
+func isMain(dir string) bool {
+	target := build.Default
+	target.GOOS, target.CgoEnabled = "linux", false
+	// the package has its name also when a file of it has an error
+	pkg, _ := target.ImportDir(dir, 0)
+	return pkg.IsCommand()
+}
+
+// findCommand sets the command that build.run builds. Of several it takes the
+// first and says so, unless the sources have a Dockerfile: that knows which
+// one is the application.
+func (p *project) findCommand(hasDockerfile bool) {
+	pkgs := goCommands(p.root)
+	if len(pkgs) == 0 || len(pkgs) > 1 && hasDockerfile {
+		return
 	}
-	return names[0]
+	p.goPackage, p.goCmd = pkgs[0], p.app
+	if name, ok := strings.CutPrefix(p.goPackage, "./cmd/"); ok {
+		p.goCmd = name
+	}
+	if len(pkgs) > 1 {
+		p.todof(manifestFile, "build.run", "build.run: check that %s is the "+
+			"application: the module has also %s", p.goPackage,
+			strings.Join(pkgs[1:], ", "))
+	}
 }
 
 // generate adds the application in .stend/compose.yml: built on this
-// machine by build.run for a Go module with one command, else from the
+// machine by build.run for a Go module with a command, else from the
 // Dockerfile of its sources. alone is set when the project has no compose
 // files of its own.
 func (p *project) generate(alone bool) {
@@ -688,10 +719,10 @@ func (p *project) generate(alone bool) {
 	p.port = defaultPort
 	p.todof(manifestFile, "app.port", "app.port: the port %s listens on, "+
 		"also in %s", p.app, composeFile)
-	if !p.shared {
-		p.goCmd = goCommand(p.root)
-	}
 	hasDockerfile := isFile(filepath.Join(p.sourceDir, "Dockerfile"))
+	if !p.shared {
+		p.findCommand(hasDockerfile)
+	}
 	if p.goCmd == "" && p.sourceDir != "" && !hasDockerfile {
 		p.todof(composeFile, "build", "the sources have no Dockerfile: write "+
 			"one, or give %s an image", p.app)

@@ -32,10 +32,12 @@ never overwrites a file, and stops when there is a manifest here or above.
 - It reads the compose files with `docker compose config`, so it needs Docker.
 - It adds the application in `.stend/compose.yml` when the project has no compose files, or when
   they lack the service `--app` names.
-- When it adds the application itself, without `--source`, and the project is a Go module with
-  exactly one `cmd/<name>`, it also writes `build.run`, `.stend/Dockerfile` and
+- When it adds the application itself, without `--source`, and the project is a Go module with a
+  `main` package in its root or in `cmd/<name>`, it also writes `build.run`, `.stend/Dockerfile` and
   `.stend/Dockerfile.dockerignore`. The build context is then the binary alone, whatever the
-  `.dockerignore` of the sources says.
+  `.dockerignore` of the sources says. Of several commands it takes the root, else the first by
+  name, and leaves a TODO with the others; when the sources have a `Dockerfile`, that builds the
+  image instead.
 
 ## Where the tests live
 
@@ -244,8 +246,8 @@ environment, `build.env`, and:
 | `STEND_COVER_FLAGS` | `-cover -coverpkg=<coverage.packages>` when the stand runs with coverage, else empty |
 | `GOARCH` | that of the Docker server, unless it is set |
 
-`stend init` writes `build.run` only for a single `cmd/<name>`. With the main package anywhere
-else, write it yourself, as `go build -trimpath ${STEND_COVER_FLAGS} -o bin/orders .`.
+`stend init` writes `build.run` for a `main` package in the root of the module or in `cmd/<name>`.
+With it anywhere else, write `build.run` yourself.
 
 ## Ports
 
