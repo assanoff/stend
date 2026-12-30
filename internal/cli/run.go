@@ -17,7 +17,7 @@ import (
 type runCommand struct {
 	Verbose bool     `long:"verbose" short:"v" description:"print verbose hurl output"`
 	Report  bool     `long:"report"  short:"r" description:"write HTML, JSON and JUnit (junit.xml) reports in report/; with .stend/stend.yaml in the report of the stand, .stend/state/report or .stend/state/envs/NAME/report"`
-	Vars    []string `long:"vars" value-name:"FILE" description:"take the variables of FILE in place of vars.env of the suite (repeatable, the later wins)"`
+	Vars    []string `long:"vars" value-name:"FILE" description:"take the variables of FILE in place of vars.env of the suite and over vars of the manifest (repeatable, the later wins)"`
 	Name    string   `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: run in the copy of the stand named NAME"`
 	Args    struct {
 		Path string `positional-arg-name:"suite|dir|file.hurl" required:"yes" description:"a suite (01.foo or tests/01.foo), a directory of .hurl files or one file"`
@@ -87,7 +87,9 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 		total += len(files)
 		o := opts
 		o.ExtraVars, o.Variant = v.Vars, v.Label
-		o = st.options(o)
+		if o, err = st.options(o); err != nil {
+			return err
+		}
 		for _, f := range files {
 			if ctx.Err() != nil {
 				break

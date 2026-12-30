@@ -327,6 +327,26 @@ func varFiles(file string, opts Options) []string {
 	return out
 }
 
+// VarNames returns the names of the variables of files, read as hurl reads a
+// --variables-file: name=value on a line, blank lines and those of # skipped.
+func VarNames(files []string) (map[string]bool, error) {
+	names := map[string]bool{}
+	for _, f := range files {
+		text, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("read variables: %w", err)
+		}
+		for line := range strings.Lines(string(text)) {
+			line = strings.TrimSpace(line)
+			name, _, ok := strings.Cut(line, "=")
+			if ok && !strings.HasPrefix(line, "#") {
+				names[name] = true
+			}
+		}
+	}
+	return names, nil
+}
+
 // hurlArgs builds the hurl command line of file with the vars files varFiles,
 // without the report of ModeReport.
 func hurlArgs(file string, varFiles []string, opts Options) []string {

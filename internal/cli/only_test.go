@@ -215,15 +215,15 @@ func TestTest_Only(t *testing.T) {
 }
 
 // TestVars_Precedence: --vars replaces vars.env of the suite, a later file
-// after an earlier one, and vars of the manifest and the matrix come after
-// them, for stend suite, stend test and stend run alike: hurl takes the last
-// value.
+// after an earlier one, and the matrix comes after them. hurl prefers a
+// --variable to a file, so of vars of the manifest it gets those the files do
+// not name. So do stend suite, stend test and stend run alike.
 func TestVars_Precedence(t *testing.T) {
 	vars := []string{"tests/a.env", "tests/b.env"}
-	const tail = " --variable host=app:8080 --variable locale=en"
-	const own = "--variables-file tests/01.m/vars.env" + tail
+	const own = "--variables-file tests/01.m/vars.env --variable db=shop " +
+		"--variable host=app:8080 --variable port=1 --variable locale=en"
 	const given = "--variables-file tests/a.env --variables-file " +
-		"tests/b.env" + tail
+		"tests/b.env --variable db=shop --variable locale=en"
 	commands := map[string]func(tc *testCase, vars []string) error{
 		"suite": func(tc *testCase, vars []string) error {
 			c := &suiteCommand{Vars: vars}
@@ -247,11 +247,12 @@ func TestVars_Precedence(t *testing.T) {
 		}{{"without", nil, own}, {"with", vars, given}} {
 			t.Run(name+"/"+tt.name, func(t *testing.T) {
 				tc := newTestCase(t, standManifest+
-					"vars: { host: \"app:8080\" }\n", "01.a.hurl", "", true)
+					"vars: { host: \"app:8080\", db: shop, port: \"1\" }\n",
+					"01.a.hurl", "", true)
 				writeTests(t, tc.root, map[string]string{
-					"a.env": "", "b.env": "",
+					"a.env": "# db=no\nhost=a:1\n", "b.env": "port=2\nlocale=de\n",
 					filepath.Join("01.m", "01.a.hurl"): "",
-					filepath.Join("01.m", "vars.env"):  "",
+					filepath.Join("01.m", "vars.env"):  "host=own:1\n",
 					filepath.Join("01.m", "suite.conf"): "before = none\n" +
 						"[matrix]\nlocale = en\n",
 				})

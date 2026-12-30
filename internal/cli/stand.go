@@ -60,7 +60,7 @@ type testedStand interface {
 	appEnv(ctx context.Context, vars []string) error
 	// options returns opts as the files of the stand run with them: where
 	// hurl runs, its variables and the report directory.
-	options(opts hurl.Options) hurl.Options
+	options(opts hurl.Options) (hurl.Options, error)
 	// saveReport puts the report of the files that ran into the report
 	// directory, also when ctx has ended. It warns of every attempt that
 	// failed; the error is that of the last one.
@@ -381,13 +381,23 @@ func resetAppEnv(ctx context.Context, st testedStand) error {
 
 // options runs hurl in the sidecar, with the vars of the manifest before
 // those of opts, the matrix, the report in the report directory of the
-// target and the output of hurl on that of the stand.
-func (s *manifestStand) options(opts hurl.Options) hurl.Options {
+// target and the output of hurl on that of the stand. hurl prefers a variable
+// to one of a file, so the vars that the files of --vars name are left out:
+// a flag wins over the manifest.
+func (s *manifestStand) options(opts hurl.Options) (hurl.Options, error) {
+	given, err := hurl.VarNames(opts.VarFiles)
+	if err != nil {
+		return opts, err
+	}
+	vars := slices.DeleteFunc(slices.Clone(s.vars), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return given[name]
+	})
 	opts.Remote = s.hurl
 	opts.Stdout, opts.Stderr = s.stdout, s.stderr
 	opts.ReportDir = s.report
-	opts.ExtraVars = slices.Concat(s.vars, opts.ExtraVars)
-	return opts
+	opts.ExtraVars = slices.Concat(vars, opts.ExtraVars)
+	return opts, nil
 }
 
 // saveReport copies the report out of the sidecar, once for all files: hurl

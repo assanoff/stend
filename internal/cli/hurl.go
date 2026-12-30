@@ -38,8 +38,8 @@ func (s makeStand) appEnv(_ context.Context, vars []string) error {
 	return s.make("app-env-set", "ENV="+strings.Join(vars, " "))
 }
 
-func (makeStand) options(opts hurl.Options) hurl.Options {
-	return opts
+func (makeStand) options(opts hurl.Options) (hurl.Options, error) {
+	return opts, nil
 }
 
 // saveReport does nothing: hurl on this machine writes the report where it

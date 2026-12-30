@@ -39,7 +39,7 @@ type suiteOpts struct {
 	Name    string `long:"name" value-name:"NAME" description:"with .stend/stend.yaml: test the copy of the stand named NAME"`
 
 	Only []string `long:"only" value-name:"SUITE" description:"run only this suite (02.orders) or .hurl file of a suite (02.orders/01.create.hurl), with the resets and the matrix of the suite (repeatable; they run in the order of the project); default: every suite"`
-	Vars []string `long:"vars" value-name:"FILE" description:"take the variables of FILE in place of vars.env of each suite (repeatable, the later wins)"`
+	Vars []string `long:"vars" value-name:"FILE" description:"take the variables of FILE in place of vars.env of each suite and over vars of the manifest (repeatable, the later wins)"`
 }
 
 // noSuites returns an error for the arguments args of the command cmd, which
@@ -247,7 +247,10 @@ func (c *suiteCommand) runSuites(ctx context.Context, t *target, st testedStand,
 		}
 		o := opts
 		o.ExtraVars, o.Variant = extra, variant
-		o = st.options(o)
+		o, err := st.options(o)
+		if err != nil {
+			return err
+		}
 		for i, f := range s.Files {
 			if i > 0 && s.Between != "none" && s.Between != "" {
 				if err := resetAndSeed(ctx, st, s.Between, s.Seed); err != nil {
