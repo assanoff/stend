@@ -22,34 +22,16 @@ up, runs Hurl files in it, lets the tests control what surrounds the service, an
 
 ## What exists today
 
-- **Stands.** `.stend/stend.yaml` describes the stand of a project. `stend up` builds the service on
-  the host and starts its compose files with a generated sidecar, on ephemeral ports of `127.0.0.1`:
-  stands of different projects, and named copies of one, run side by side.
-- **Runs.** `stend test` brings the stand up and runs every suite with its resets, seeds and matrix.
-  `--only` runs a part of them, `--vars` takes other variables, `--parallel N` spreads the suites
-  over copies of the stand. `stend suite --url` tests an environment stend did not start.
-- **Kubernetes.** The tests run against a cluster as [examples/kind](examples/kind/README.md) shows.
-- **What surrounds the service.** HTTP and gRPC mocks with the history of requests, SQL over HTTP, a
-  RabbitMQ publisher and consumer, a websocket client, Docker exec, logs, stop and start.
-- **gRPC.** Hurl files test a gRPC service too: the sidecar turns JSON into unary calls.
-- **Results.** The exit code, an HTML report, `report.json` and `junit.xml`, one of each for a
-  parallel run too, and the coverage of a service built with `go build -cover`.
-- **The UI of a stand.** Running files and suites live, with the resets of the suite, step by step
-  too, test cases, the mocks and their history, a query builder, the API reference.
-- **The history.** Every `stend suite` and `stend test` is recorded in `~/.stend/`. `stend runs`
-  prints the runs; `stend server` shows them live in a browser, with the UI of each stand at
-  `<project>.localhost`. It only shows: it has no queue and no agent, and starts no runs.
-- **Documentation.** [docs/](docs/README.md) for every subject, [examples/](examples/README.md) that
-  run as they are.
+Stands described by `.stend/stend.yaml`; suites of Hurl files with resets, seeds and a matrix, on
+one stand or on parallel copies of it; HTTP and gRPC mocks, SQL, RabbitMQ and a websocket beside the
+service; reports, coverage and a history of runs. [docs/](docs/README.md) has every subject, and
+[examples/](examples/README.md) run as they are.
 
-## Next, in this order
+## Next
 
-1. **The first public release**: a public repository with the history from the first commit, the
-   image for amd64 and arm64 and `go install` checked from the release.
-2. **Fixes**, with bugs and ideas in [issues](https://github.com/assanoff/stend/issues), and small
-   items: the `QUERY` method in the metrics and traces of skit, which label it `_OTHER`;
-   `http.MethodQuery` with Go 1.28; an OpenAPI document next to `/api/docs`; `truncate` without
-   `CASCADE`, if a suite needs it.
+Fixes and small additions: they are in [issues](https://github.com/assanoff/stend/issues), and a
+bug that makes a test pass wrongly goes first. One idea waits for somebody who needs it: an OpenAPI
+document next to `/api/docs`.
 
 Frozen, kept as they are and not developed without a concrete need: the scenario builder and the
 test editors of the UI.
