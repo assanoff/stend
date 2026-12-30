@@ -9,6 +9,16 @@ files in it. Inside the stand the tests control what surrounds the service:
 - a **RabbitMQ** publisher and consumer, a websocket client, Docker exec and logs;
 - **reports**: HTML, `junit.xml`, coverage of the service, and a history of runs.
 
+A test can say in plain words what it checks: a [test case](docs/cases.md) beside it holds the
+context, the steps, and what proves success or failure. The UI of the stand puts the cases, the
+requests and the live run in one place, so it shows what the application has to do and whether it
+does:
+
+![The UI of a stand during a run: the suites with their live results on the left, the tests of a suite with one failure in the middle, and the test case of that test with its steps, proof and requests on the right](docs/images/ui.png)
+
+*A run of [skit-x](https://github.com/assanoff/skit-x). The limit of an import was broken for the
+picture, and the test of the limit is red.*
+
 stend has no authentication, runs any SQL and can exec into containers. It is a tool for local
 runs and CI: **never expose it to an untrusted network.**
 
