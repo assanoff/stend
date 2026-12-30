@@ -91,6 +91,15 @@ stend:
   aliases: [prices]   # the mock server answers as http://prices:8080
 ```
 
+## Coverage
+
+For a Go service with the key `coverage` in its manifest, `stend test --report` also shows
+[which code the tests have run](docs/reports.md#coverage): by package, by file and by line. Here the
+tests change the price of a product, but none renames one, and none updates or deletes a product
+that does not exist:
+
+![The coverage of a Go file: the lines that the tests have run are green, the branches they never reached are red](docs/images/coverage.png)
+
 ## Where to go next
 
 - [examples/](examples/): small projects that run as they are. Start with `basic`.
