@@ -3,8 +3,10 @@ package hurl
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,11 +55,13 @@ func (m *module) docView(w http.ResponseWriter, r *http.Request) {
 		alertError(w, err.Error())
 		return
 	}
-	content := ""
-	exists := false
-	if b, err := os.ReadFile(path); err == nil {
-		content, exists = string(b), true
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// An empty form would replace the text that is there.
+		alertError(w, err.Error())
+		return
 	}
+	content, exists := string(b), err == nil
 	edit := r.URL.Query().Get("edit") == "1"
 
 	m.docHead(w, svc.Name, suite, exists, edit)

@@ -102,6 +102,7 @@ type ServiceView struct {
 	ConfigURL     string // /api/hurl/config?service=<name>: all configs
 	EnvProjectURL string // /api/hurl/config?service=<name>&file=.env.project: test config
 	NewSuiteURL   string // /api/hurl/suite?service=<name>: create a suite (hx-prompt)
+	Error         string // what of its tests cannot be read
 	LiveID        string // DOM id of the run status (LiveID)
 	Suites        []SuiteView
 }
@@ -119,6 +120,7 @@ type ConfigFile struct {
 	Content string
 	Mode    string // file permissions, e.g. "-rw-------"
 	Missing bool   // the file doesn't exist yet (created on save)
+	Error   string // why the file cannot be read; it is not edited then
 }
 
 // SuiteView is a suite row in the navigation: its name, labels and live status.

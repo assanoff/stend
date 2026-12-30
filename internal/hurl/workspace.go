@@ -9,11 +9,13 @@ import (
 
 // Service is one workspace service: a directory with a hurl test bundle
 // (<Dir>/tests/*.hurl) and its configs (.env, .env.project, per-suite vars.env).
-// Collection holds the suites under <Dir>/tests (same discovery as per-project).
+// Collection holds the suites under <Dir>/tests (same discovery as per-project),
+// and Error says what of them could not be read: those are not in Collection.
 type Service struct {
 	Name       string      `json:"name"`
 	Dir        string      `json:"dir"`
 	Collection *Collection `json:"collection"`
+	Error      string      `json:"error,omitempty"`
 }
 
 // Workspace is the set of services under a root. If the root itself contains
@@ -31,6 +33,8 @@ type Workspace struct {
 //   - otherwise the immediate subdirectories of root are scanned, and each one
 //     whose <sub>/tests contains suites becomes a service.
 //
+// So does one whose tests cannot be read, with the error.
+//
 // Services are sorted by name. Directories starting with a dot are skipped.
 func DiscoverWorkspace(root string) (*Workspace, error) {
 	abs, err := filepath.Abs(root)
@@ -40,8 +44,8 @@ func DiscoverWorkspace(root string) (*Workspace, error) {
 	ws := &Workspace{Root: abs}
 
 	// Single service: the root itself is a bundle (per-project mode).
-	if col := discoverIfBundle(abs); col != nil {
-		ws.Services = append(ws.Services, Service{Name: filepath.Base(abs), Dir: abs, Collection: col})
+	if svc, ok := discoverService(filepath.Base(abs), abs); ok {
+		ws.Services = append(ws.Services, svc)
 		return ws, nil
 	}
 
@@ -53,27 +57,31 @@ func DiscoverWorkspace(root string) (*Workspace, error) {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		dir := filepath.Join(abs, e.Name())
-		if col := discoverIfBundle(dir); col != nil {
-			ws.Services = append(ws.Services, Service{Name: e.Name(), Dir: dir, Collection: col})
+		if svc, ok := discoverService(e.Name(), filepath.Join(abs, e.Name())); ok {
+			ws.Services = append(ws.Services, svc)
 		}
 	}
 	return ws, nil
 }
 
-// discoverIfBundle returns the Collection if <dir>/tests exists and contains
-// at least one suite with *.hurl files; otherwise nil. A suite that cannot be read
-// is not among them.
-func discoverIfBundle(dir string) *Collection {
-	col, _ := Discover(dir)
+// discoverService returns the service in dir. ok is false when dir has no tests
+// directory, which may also be one that nobody can look into, and when no suite
+// there has *.hurl files.
+func discoverService(name, dir string) (svc Service, ok bool) {
+	fi, err := os.Stat(filepath.Join(dir, "tests"))
+	if err != nil || !fi.IsDir() {
+		return Service{}, false
+	}
+	col, err := Discover(dir)
 	if col == nil {
-		return nil
+		col = &Collection{Root: dir}
+	}
+	svc = Service{Name: name, Dir: dir, Collection: col}
+	if err != nil {
+		svc.Error = err.Error()
 	}
 	hasFiles := func(s Suite) bool { return len(s.Files) > 0 }
-	if !slices.ContainsFunc(col.Suites, hasFiles) {
-		return nil
-	}
-	return col
+	return svc, err != nil || slices.ContainsFunc(col.Suites, hasFiles)
 }
 
 // Service returns the service with the given name (nil if there is none).

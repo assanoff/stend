@@ -106,19 +106,26 @@ func (m *module) configFiles(svc *hurlcore.Service) []templates.ConfigFile {
 	return out
 }
 
-// readConfigFile reads a file's content and permissions (empty if it doesn't exist).
+// readConfigFile reads a file's content and permissions. A file that is not there
+// is empty; one that cannot be read has the error, and no content to save.
 func readConfigFile(serviceDir, rel, label string) templates.ConfigFile {
 	cf := templates.ConfigFile{Name: label, RelPath: rel, Mode: "new"}
 	abs := filepath.Join(serviceDir, rel)
 	fi, err := os.Stat(abs)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		cf.Missing = true
 		return cf
 	}
-	cf.Mode = fi.Mode().String()
-	if b, err := os.ReadFile(abs); err == nil {
-		cf.Content = string(b)
+	if err != nil {
+		cf.Mode, cf.Error = "unreadable", err.Error()
+		return cf
 	}
+	cf.Mode = fi.Mode().String()
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		cf.Error = err.Error()
+	}
+	cf.Content = string(b)
 	return cf
 }
 

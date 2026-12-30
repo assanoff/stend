@@ -524,7 +524,10 @@ func LoadSuite(root, name string) (Suite, error) {
 // suiteDirs returns the names of the directories in testsDir, sorted, minus
 // those of its .suiteignore.
 func suiteDirs(testsDir string) ([]string, error) {
-	ignore := loadSuiteignore(filepath.Join(testsDir, suiteIgnore))
+	ignore, err := loadSuiteignore(filepath.Join(testsDir, suiteIgnore))
+	if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(testsDir) // sorted by name
 	if err != nil {
 		return nil, err
@@ -547,13 +550,16 @@ func (c *Collection) Outside() ([]string, error) {
 		return nil, nil
 	}
 	testsDir := filepath.Join(c.Root, "tests")
-	ignore := loadSuiteignore(filepath.Join(testsDir, suiteIgnore))
+	ignore, err := loadSuiteignore(filepath.Join(testsDir, suiteIgnore))
+	if err != nil {
+		return nil, err
+	}
 	suites := map[string]bool{}
 	for _, s := range c.Suites {
 		suites[filepath.Join(testsDir, s.Name)] = true
 	}
 	var out []string
-	err := filepath.WalkDir(testsDir, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(testsDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -600,14 +606,17 @@ func readListLines(file string) ([]string, error) {
 	return out, sc.Err()
 }
 
-func loadSuiteignore(file string) map[string]bool {
-	m := map[string]bool{}
-	if lines, err := readListLines(file); err == nil {
-		for _, l := range lines {
-			m[l] = true
-		}
+// loadSuiteignore returns the names in file, none when there is no file.
+func loadSuiteignore(file string) (map[string]bool, error) {
+	lines, err := readListLines(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
-	return m
+	m := map[string]bool{}
+	for _, l := range lines {
+		m[l] = true
+	}
+	return m, nil
 }
 
 // LoadMatrix reads the [matrix] section from <suiteDir>/suite.conf.

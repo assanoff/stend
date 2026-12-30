@@ -847,7 +847,7 @@ when there is only one):
 | Route | Purpose |
 |---|---|
 | `GET /api/hurl` | runner page; `suite=<name>` opens the panel of that suite and its overview, `file=<file.hurl>` (a file of the suite) its view instead |
-| `GET /api/hurl/tree` | discovered workspace as JSON (services, suites, files) |
+| `GET /api/hurl/tree` | discovered workspace as JSON (services, suites, files); `error` of a service says which of its tests cannot be read |
 | `GET /api/hurl/nav` | navigation fragment |
 | `GET /api/hurl/file`, `POST /api/hurl/file` | file view; create a file |
 | `GET /api/hurl/run` | run view; `suite=<name>\|all` or `file=<path>`, optional `index=<n>` (one step), `mode=http` (no asserts), `reset=none` (on the current data) |

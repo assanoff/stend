@@ -169,6 +169,9 @@ templ serviceSection(s ServiceView) {
 				</button>
 			</span>
 		</div>
+		if s.Error != "" {
+			<div class="alert alert-error">{ s.Error }</div>
+		}
 		<ul class="suite-list">
 			for _, su := range s.Suites {
 				@suiteRow(su)

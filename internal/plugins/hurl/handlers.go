@@ -215,6 +215,7 @@ func (m *module) buildPageView(selected string) templates.PageView {
 			ConfigURL:     "/api/hurl/config?service=" + esc,
 			EnvProjectURL: "/api/hurl/config?service=" + esc + "&file=.env.project",
 			NewSuiteURL:   "/api/hurl/suite?service=" + esc,
+			Error:         s.Error,
 			LiveID:        templates.LiveID(s.Name),
 		}
 		for _, suite := range serviceSuites(s) {
@@ -866,6 +867,9 @@ func (m *module) requestedSuites(r *http.Request) ([]hurlcore.Suite, error) {
 		}
 		s.Files, s.Matrix = []string{clean}, nil
 		return []hurlcore.Suite{s}, nil
+	}
+	if name == "all" && svc.Error != "" { // not all of them are known
+		return nil, errors.New(svc.Error)
 	}
 	var suites []hurlcore.Suite
 	for _, s := range svc.Collection.Suites {

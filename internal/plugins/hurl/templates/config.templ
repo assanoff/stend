@@ -32,17 +32,21 @@ templ configFileForm(service string, i int, f ConfigFile) {
 				<span class="tag tag-warning">missing</span>
 			}
 		</summary>
-		<form class="cfg-form" hx-post="/api/hurl/config/file" hx-encoding="application/json" hx-target={ "#cfg-status-" + strconv.Itoa(i) } hx-swap="innerHTML">
-			<input type="hidden" name="service" value={ service }/>
-			<input type="hidden" name="name" value={ f.RelPath }/>
-			<textarea class="code-editor cfg-editor" name="content" spellcheck="false" autocomplete="off">{ f.Content }</textarea>
-			<div class="cfg-actions">
-				<button type="submit" class="btn btn-sm btn-primary">
-					@shell.Icon("save", false, "")
-					Save
-				</button>
-				<div id={ "cfg-status-" + strconv.Itoa(i) }></div>
-			</div>
-		</form>
+		if f.Error != "" {
+			<div class="alert alert-error">{ f.Error }</div>
+		} else {
+			<form class="cfg-form" hx-post="/api/hurl/config/file" hx-encoding="application/json" hx-target={ "#cfg-status-" + strconv.Itoa(i) } hx-swap="innerHTML">
+				<input type="hidden" name="service" value={ service }/>
+				<input type="hidden" name="name" value={ f.RelPath }/>
+				<textarea class="code-editor cfg-editor" name="content" spellcheck="false" autocomplete="off">{ f.Content }</textarea>
+				<div class="cfg-actions">
+					<button type="submit" class="btn btn-sm btn-primary">
+						@shell.Icon("save", false, "")
+						Save
+					</button>
+					<div id={ "cfg-status-" + strconv.Itoa(i) }></div>
+				</div>
+			</form>
+		}
 	</details>
 }

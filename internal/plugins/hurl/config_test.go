@@ -1,8 +1,11 @@
 package hurl
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +71,63 @@ func TestWriteConfigFile_PreservesMode(t *testing.T) {
 	}
 	if fi2.Mode().Perm() != 0o644 {
 		t.Errorf("new file permissions: %v (want 0644)", fi2.Mode().Perm())
+	}
+}
+
+// TestEditorsOfUnreadableFile: a file that is there and cannot be read is
+// answered with the error, not with an empty form whose Save would erase it.
+func TestEditorsOfUnreadableFile(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	root := t.TempDir()
+	newProject(t, root)
+	for _, name := range []string{".env", "tests/01.s/vars.env", "tests/01.s/doc.md"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("A=1\n"), 0o200); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &module{workspaceRoot: root}
+	for target, view := range map[string]http.HandlerFunc{
+		"/api/hurl/config":                m.configList,
+		"/api/hurl/config?file=.env":      m.configList,
+		"/api/hurl/config?suite=01.s":     m.configList,
+		"/api/hurl/doc?suite=01.s":        m.docView,
+		"/api/hurl/doc?suite=01.s&edit=1": m.docView,
+	} {
+		t.Run(target, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			view(w, httptest.NewRequest(http.MethodGet, target, nil))
+			page := w.Body.String()
+			if !strings.Contains(page, "permission denied") ||
+				strings.Contains(page, "<textarea") || strings.Contains(page, "no doc.md yet") {
+				t.Errorf("want the error and no form, got\n%s", page)
+			}
+		})
+	}
+}
+
+// TestUnreadableTests: the page says which service has tests that cannot be
+// read, and a run of all of them is refused: some would be left out.
+func TestUnreadableTests(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	root := t.TempDir()
+	newProject(t, root)
+	ignore := filepath.Join(root, "tests", ".suiteignore")
+	if err := os.WriteFile(ignore, []byte("02.wip\n"), 0o200); err != nil {
+		t.Fatal(err)
+	}
+	m := &module{workspaceRoot: root, live: newLive()}
+
+	w := httptest.NewRecorder()
+	m.navFragment(w, httptest.NewRequest(http.MethodGet, "/api/hurl/nav", nil))
+	if !strings.Contains(w.Body.String(), "permission denied") {
+		t.Errorf("no error in the navigation:\n%s", w.Body)
+	}
+	_, err := m.resolveRun(httptest.NewRequest(http.MethodGet, "/api/hurl/events?suite=all", nil))
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("run of all suites: %v, want the error of .suiteignore", err)
 	}
 }
