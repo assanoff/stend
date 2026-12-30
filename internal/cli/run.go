@@ -60,7 +60,10 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 
 	// The files run once for every combination of the matrix of the suite, as
 	// in stend suite; without a matrix once.
-	matrix := hurl.LoadMatrix(suiteDir)
+	matrix, err := hurl.LoadMatrix(suiteDir)
+	if err != nil {
+		return fmt.Errorf("suite %s: %w", filepath.Base(suiteDir), err)
+	}
 	variants, dropped := hurl.ExpandMatrix(matrix)
 	if dropped > 0 {
 		_, _ = fmt.Fprintf(t.stderr, "[WARN] matrix truncated to %d variants, "+

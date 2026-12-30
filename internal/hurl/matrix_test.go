@@ -120,7 +120,10 @@ func TestReadConf_MatrixEmptyValue(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "suite.conf"),
 				"[matrix]\n"+tt.line+"\n")
-			m := LoadMatrix(dir)
+			m, err := LoadMatrix(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
 			variants, _ := ExpandMatrix(m)
 			var got [][]string
 			for _, v := range variants {

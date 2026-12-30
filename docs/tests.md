@@ -175,7 +175,8 @@ reset:
 
 Without `suite.conf` a suite uses `before = remigrate`. When a suite needs `remigrate` and the
 manifest has no `reset.remigrate`, the run stops before anything runs. An unknown reset falls back
-to `remigrate` with a warning. The UI cannot `remigrate`: it does not start such a suite, and shows
+to `remigrate` with a warning; a key, a section or a line of `suite.conf` that stend does not know is
+an error, and nothing runs. The UI cannot `remigrate`: it does not start such a suite, and shows
 the `stend suite --only` that runs it.
 
 ### Mocks and their history

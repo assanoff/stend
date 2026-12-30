@@ -96,6 +96,9 @@ type Suite struct {
 	AppEnv  []string    // matrix keys applied as application env
 	Seed    []string    // seeds/<name>.sql to load after a reset, in order
 	Files   []string
+	// ConfErr says what of suite.conf is not understood. Such a suite must not
+	// run: the fields above may be the defaults rather than what it asks for.
+	ConfErr error
 }
 
 // MatrixVar is one matrix variable ([matrix] section of suite.conf): a name
@@ -441,10 +444,14 @@ const (
 	suiteIgnore = ".suiteignore"
 )
 
+// suiteConf is the file of a suite with its resets, seeds and matrix.
+const suiteConf = "suite.conf"
+
 // Discover finds the suites under <root>/tests: those of tests/suite.list, in
 // its order and also without files, or without it the directories tests/*/ that
 // have *.hurl files, sorted, minus those of tests/.suiteignore. A suite that
-// cannot be read is an error, which comes with the collection of the others.
+// cannot be read is an error, which comes with the collection of the others; so
+// is a suite.conf that is not understood, whose suite is in the collection.
 func Discover(root string) (*Collection, error) {
 	testsDir := filepath.Join(root, "tests")
 	list := filepath.Join(testsDir, suiteList)
@@ -469,18 +476,24 @@ func Discover(root string) (*Collection, error) {
 		}
 		if listed || len(s.Files) > 0 {
 			c.Suites = append(c.Suites, s)
+			if s.ConfErr != nil {
+				errs = append(errs, s.ConfErr)
+			}
 		}
 	}
 	return c, errors.Join(errs...)
 }
 
 // LoadSuite returns the suite <root>/tests/<name> with its files and what its
-// suite.conf says, whether or not Discover lists it.
+// suite.conf says, whether or not Discover lists it. A suite.conf that is not
+// understood is in the ConfErr of the suite.
 func LoadSuite(root, name string) (Suite, error) {
 	dir := filepath.Join(root, "tests", name)
-	s := parseConf(filepath.Join(dir, "suite.conf"))
+	s, err := parseConf(filepath.Join(dir, suiteConf))
+	if err != nil {
+		s.ConfErr = fmt.Errorf("suite %s: %w", name, err)
+	}
 	s.Name = name
-	var err error
 	s.Files, err = SortedHurlFiles(dir)
 	if err != nil {
 		return Suite{}, fmt.Errorf("read the suite %s: %w", name, err)
@@ -578,40 +591,71 @@ func loadSuiteignore(file string) map[string]bool {
 }
 
 // LoadMatrix reads the [matrix] section from <suiteDir>/suite.conf.
-// Empty dir, missing file or missing section → nil. Used by the CLI `stend run`.
-func LoadMatrix(suiteDir string) []MatrixVar {
+// Empty dir, missing file or missing section → nil. A suite.conf that is not
+// understood is an error. Used by the CLI `stend run`.
+func LoadMatrix(suiteDir string) ([]MatrixVar, error) {
 	if suiteDir == "" {
-		return nil
+		return nil, nil
 	}
-	return parseConf(filepath.Join(suiteDir, "suite.conf")).Matrix
+	s, err := parseConf(filepath.Join(suiteDir, suiteConf))
+	return s.Matrix, err
 }
 
 // parseConf returns what suite.conf says of a suite, without its name and its
 // files: before/between, `env =` and `seed =` (outside sections) plus the
 // [matrix] section (lines `name = v1, v2, …`, see matrixValues). The defaults,
-// also without the file, are before=remigrate and between=none.
-func parseConf(file string) Suite {
+// also without the file, are before=remigrate and between=none. The error names
+// every line that is not understood: passed over, a misspelled reset would
+// recreate the database, and a misspelled section leave the matrix out.
+func parseConf(file string) (Suite, error) {
 	c := Suite{Before: "remigrate", Between: "none"}
 	f, err := os.Open(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
 	if err != nil {
-		return c
+		return c, err
 	}
 	defer func() { _ = f.Close() }()
+	var errs []error
+	n := 0 // the line
+	wrong := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf("%s:%d: %s", suiteConf, n,
+			fmt.Sprintf(format, args...)))
+	}
 	section := ""
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
+		n++
 		line, _, _ := strings.Cut(sc.Text(), "#")
-		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			section = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.TrimSpace(line[1 : len(line)-1])
+			if section != matrixSection {
+				wrong("unknown section [%s]: the only one is [%s]", section,
+					matrixSection)
+			}
+			continue
+		}
+		if section != "" && section != matrixSection {
+			continue // its name is the mistake
 		}
 		key, val, ok := strings.Cut(line, "=")
 		if !ok {
+			wrong("%q is neither key = value nor a [section]", line)
 			continue
 		}
 		key = strings.TrimSpace(key)
 
-		if section == "matrix" {
+		if section == matrixSection {
+			if key == "before" || key == "between" {
+				wrong("%s is not a variable of the matrix: write it above [%s]",
+					key, matrixSection)
+				continue
+			}
 			if values := matrixValues(val); key != "" && len(values) > 0 {
 				c.Matrix = append(c.Matrix, MatrixVar{Name: key, Values: values})
 			}
@@ -628,10 +672,20 @@ func parseConf(file string) Suite {
 			c.Before = cmp.Or(reset, c.Before)
 		case "between":
 			c.Between = cmp.Or(reset, c.Between)
+		default:
+			wrong("unknown key %q: the keys are before, between, env and seed",
+				key)
 		}
 	}
-	return c
+	if err := sc.Err(); err != nil {
+		errs = append(errs, fmt.Errorf("read %s after line %d: %w", suiteConf,
+			n, err))
+	}
+	return c, errors.Join(errs...)
 }
+
+// matrixSection is the section of suite.conf with the variables of the matrix.
+const matrixSection = "matrix"
 
 // emptyValue is the empty string as a value of the [matrix] section.
 const emptyValue = `""`

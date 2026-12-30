@@ -1,6 +1,7 @@
 package hurl
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -142,6 +143,76 @@ func TestDiscover_DirsWithConfAndIgnore(t *testing.T) {
 	// a suite that Discover leaves out still loads by its name
 	if skip, err := LoadSuite(root, "03.skip"); err != nil || skip.Name != "03.skip" || len(skip.Files) != 1 || skip.Before != "remigrate" {
 		t.Errorf("03.skip: %+v, want its file and the defaults", skip)
+	}
+}
+
+// TestDiscover_ConfMistakes: a suite.conf with a line that means nothing is an
+// error with the line, not a suite with the defaults, whose reset recreates the
+// database. The UI still gets the suite, with the error.
+func TestDiscover_ConfMistakes(t *testing.T) {
+	tests := []struct {
+		name string
+		conf string
+		want []string // the lines of the error, none for no error
+	}{
+		{"known", "# a comment\n\nbefore = none # why\nbetween = none\nenv = A\n" +
+			"seed = s\n [ matrix ]\nA = 1, 2\nseed = x, y\n", nil},
+		{"key", "befor = none\n",
+			[]string{`suite.conf:1: unknown key "befor": the keys are before, between, env and seed`}},
+		{"section", "before = none\n[matrx]\nmode = a, b\n",
+			[]string{"suite.conf:2: unknown section [matrx]: the only one is [matrix]"}},
+		{"no value", "before none\n",
+			[]string{`suite.conf:1: "before none" is neither key = value nor a [section]`}},
+		{"reset in the matrix", "[matrix]\nmode = off, on\nbefore = none\n",
+			[]string{"suite.conf:3: before is not a variable of the matrix: write it above [matrix]"}},
+		{"every line", "befor = none\nbetwen = none\n", []string{
+			`suite.conf:1: unknown key "befor"`, `suite.conf:2: unknown key "betwen"`}},
+		{"a line too long", "before = none\nseed = " + strings.Repeat("s", bufio.MaxScanTokenSize),
+			[]string{"read suite.conf after line 1: "}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "tests", "01.a")
+			writeFile(t, filepath.Join(dir, "01.a.hurl"), "")
+			writeFile(t, filepath.Join(dir, "suite.conf"), tt.conf)
+			col, err := Discover(root)
+			_, errMatrix := LoadMatrix(dir)
+			if col == nil || len(col.Suites) != 1 {
+				t.Fatalf("Discover() = %+v, want the suite", col)
+			}
+			if tt.want == nil {
+				if err != nil || errMatrix != nil || col.Suites[0].ConfErr != nil {
+					t.Fatalf("errors %v, %v, %v, want none", err, errMatrix,
+						col.Suites[0].ConfErr)
+				}
+				return
+			}
+			for _, got := range []error{err, errMatrix, col.Suites[0].ConfErr} {
+				for _, want := range tt.want {
+					if got == nil || !strings.Contains(got.Error(), want) {
+						t.Errorf("error %v, want %q", got, want)
+					}
+				}
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), "suite 01.a: ") {
+				t.Errorf("error %v does not name the suite", err)
+			}
+		})
+	}
+}
+
+// TestDiscover_ConfUnreadable: a suite.conf that cannot be read is an error,
+// not a suite without one.
+func TestDiscover_ConfUnreadable(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "tests", "01.a", "01.a.hurl"), "")
+	conf := filepath.Join(root, "tests", "01.a", "suite.conf")
+	if err := os.Mkdir(conf, 0o755); err != nil { // fails for root too
+		t.Fatal(err)
+	}
+	if _, err := Discover(root); err == nil || !strings.Contains(err.Error(), "suite.conf") {
+		t.Errorf("Discover() error = %v, want one that names suite.conf", err)
 	}
 }
 

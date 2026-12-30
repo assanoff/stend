@@ -828,8 +828,24 @@ func (m *module) reportFiles() http.Handler {
 
 // resolveRun returns the suites to run, at least one and each with a file: the
 // one of ?suite=, all of them for suite=all, or that of ?file= with this file
-// alone, without its matrix. The file must be inside <serviceDir>/tests.
+// alone, without its matrix. The file must be inside <serviceDir>/tests. A
+// suite whose suite.conf is not understood is an error.
 func (m *module) resolveRun(r *http.Request) ([]hurlcore.Suite, error) {
+	suites, err := m.requestedSuites(r)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range suites {
+		if s.ConfErr != nil {
+			return nil, s.ConfErr
+		}
+	}
+	return suites, nil
+}
+
+// requestedSuites returns the suites of resolveRun, also those whose
+// suite.conf is not understood.
+func (m *module) requestedSuites(r *http.Request) ([]hurlcore.Suite, error) {
 	svc, err := m.resolveService(r)
 	if err != nil {
 		return nil, err

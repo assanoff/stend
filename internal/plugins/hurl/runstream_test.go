@@ -3,6 +3,7 @@ package hurl
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,4 +145,21 @@ func TestRunStreamError(t *testing.T) {
 	}
 	assertHas(t, "log", msgs[0], "alert-error", "suite not found: 99.none")
 	assertHas(t, "done", part(msgs, "done"), "run did not start")
+}
+
+// TestRunConfMistake: a suite, or a file of it, whose suite.conf is not
+// understood does not run with the defaults: the log says what is wrong there.
+func TestRunConfMistake(t *testing.T) {
+	stend := newCallLog(t, http.StatusOK)
+	root := newResetProject(t, stend.URL, map[string]string{
+		"1.good": "before = none\n", "2.typo": "before = none\n[matrx]\nlocale = en\n"})
+	file := url.QueryEscape(filepath.Join(root, "tests", "2.typo", "a.hurl"))
+	for _, query := range []string{"suite=2.typo", "suite=all", "file=" + file} {
+		msgs := runEvents(t, newModule(root, stend.URL), query)
+		assertHas(t, query, msgs[0], "alert-error",
+			"suite 2.typo: suite.conf:2: unknown section [matrx]")
+	}
+	if len(stend.calls) > 0 {
+		t.Errorf("calls = %q, want none", stend.calls)
+	}
 }

@@ -308,6 +308,28 @@ func TestSuite_ListTypo(t *testing.T) {
 	}
 }
 
+// TestConfMistake: a suite.conf that is not understood stops stend suite and
+// stend run before anything runs: the typo is of the line that asks for no
+// reset.
+func TestConfMistake(t *testing.T) {
+	srv, path := fakeStend(t)
+	root := t.TempDir()
+	writeTests(t, root, map[string]string{"01.s/01.a.hurl": "",
+		"01.s/suite.conf": "befor = none\n"})
+	const want = `suite 01.s: suite.conf:1: unknown key "befor"`
+	for _, args := range [][]string{
+		{"suite", "--url", srv.URL}, {"suite", "--url", srv.URL, "--only", "01.s"},
+		{"run", "01.s"},
+	} {
+		r := runStend(t, root, []string{path, "STEND_HOME=" + t.TempDir()}, args...)
+		if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, want) ||
+			strings.Contains(r.stderr, "Running") {
+			t.Errorf("%q: exit %d\nstdout:\n%s\nstderr:\n%s\nwant 1 and %s",
+				args, r.code, r.stdout, r.stderr, want)
+		}
+	}
+}
+
 // TestSuite_WarnsOfTestsOutside: a run of all suites names the tests that are in
 // none, a run of a part does not.
 func TestSuite_WarnsOfTestsOutside(t *testing.T) {
