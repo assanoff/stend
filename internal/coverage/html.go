@@ -50,8 +50,9 @@ background:var(--miss);border-radius:5px;overflow:hidden}
 .bar>i{position:absolute;inset:0 auto 0 0;background:var(--hit-b);display:block}
 .legend{display:flex;gap:14px;align-items:center;font-size:12px;color:var(--muted);margin:10px 0 0}
 .swatch{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px}
-pre.src{margin:0;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-x:auto}
-.src table{border-collapse:collapse;width:auto;min-width:100%;table-layout:auto}
+.src{overflow-x:auto}
+.src table{border-collapse:collapse;width:auto;min-width:100%;table-layout:auto;
+font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .src td{border:0;padding:0 8px;white-space:pre;overflow:visible}
 .src tbody tr{background:transparent}
 .ln{color:var(--muted);text-align:right;user-select:none;width:1%;
