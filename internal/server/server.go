@@ -154,7 +154,7 @@ func checkAddr(addr string) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
-	if isServerHost(hostname(host)) {
+	if isServerHost(origin.Hostname(host)) {
 		return nil
 	}
 	return fmt.Errorf("listen on %s: not a loopback address: stend server has no authentication, so it listens only on 127.0.0.1, [::1] or localhost",
@@ -305,7 +305,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 func dispatch(routes, proxy http.Handler) http.Handler {
 	routes, proxy = sameOrigin(routes), ownOrigin(proxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch h := hostname(r.Host); {
+		switch h := origin.Hostname(r.Host); {
 		case isServerHost(h):
 			routes.ServeHTTP(w, r)
 		case strings.HasSuffix(h, proxyDomain):
@@ -318,7 +318,7 @@ func dispatch(routes, proxy http.Handler) http.Handler {
 	})
 }
 
-// isServerHost tells whether h, a host name as hostname returns it, is one
+// isServerHost tells whether h, a host name as origin.Hostname returns it, is one
 // of the server: localhost or a loopback address. A page of another site
 // cannot make a browser send an address as the Host: DNS rebinding gives a
 // name.
@@ -361,19 +361,6 @@ func ownOrigin(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
-}
-
-// hostname returns the name of the host of a request, as host names
-// compare: in lower case, without the port, the brackets of an IPv6
-// address and a final dot.
-func hostname(host string) string {
-	h := strings.ToLower(host)
-	if name, _, err := net.SplitHostPort(h); err == nil { // h has a port
-		h = name
-	} else {
-		h = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
-	}
-	return strings.TrimSuffix(h, ".")
 }
 
 // writeError answers r with status and a JSON error saying msg.

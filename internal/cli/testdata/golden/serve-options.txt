@@ -1,6 +1,7 @@
 -C env= default=
 --host env=STEND_HOST default=127.0.0.1
 --port env=STEND_PORT default=8081
+--allow-host env=STEND_ALLOW_HOST default=
 --log-level env=STEND_LOG_LEVEL default=info
 --mocks-dir env=STEND_MOCKS_DIR default=
 --initial-mocks env=STEND_INITIAL_MOCKS default=

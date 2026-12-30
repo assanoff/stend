@@ -23,12 +23,13 @@ const DefaultHost = "127.0.0.1"
 // files (postgres.env/rabbitmq.env/centrifugo.env/grpc.env) — see
 // loadPluginsConfig.
 type Options struct {
-	Host         string `long:"host"          env:"STEND_HOST"          default:"127.0.0.1" description:"address to listen on, for the API and the mocks; 0.0.0.0: every address, as the image of stend sets"`
-	Port         int    `long:"port"          env:"STEND_PORT"          default:"8081" description:"HTTP server port (admin + API)"`
-	LogLevel     string `long:"log-level"     env:"STEND_LOG_LEVEL"     default:"info" description:"log level: debug|info|warn|error"`
-	MocksDir     string `long:"mocks-dir"     env:"STEND_MOCKS_DIR"     description:"mock persistence directory (default: sessions)"`
-	InitialMocks string `long:"initial-mocks" env:"STEND_INITIAL_MOCKS" description:"initial mocks file"`
-	Workspace    string `long:"workspace"     env:"STEND_WORKSPACE"     description:"workspace root: dir with per-service test bundles (default: cwd). Single dir with tests/ = one service."`
+	Host         string   `long:"host"          env:"STEND_HOST"          default:"127.0.0.1" description:"address to listen on, for the API and the mocks; 0.0.0.0: every address, as the image of stend sets"`
+	Port         int      `long:"port"          env:"STEND_PORT"          default:"8081" description:"HTTP server port (admin + API)"`
+	AllowHosts   []string `long:"allow-host" env:"STEND_ALLOW_HOST" env-delim:"," value-name:"NAME" description:"answer to this host name too (repeatable; in the variable separated by commas), as that of an ingress; by default only to addresses, names without a dot and those of a private network"`
+	LogLevel     string   `long:"log-level"     env:"STEND_LOG_LEVEL"     default:"info" description:"log level: debug|info|warn|error"`
+	MocksDir     string   `long:"mocks-dir"     env:"STEND_MOCKS_DIR"     description:"mock persistence directory (default: sessions)"`
+	InitialMocks string   `long:"initial-mocks" env:"STEND_INITIAL_MOCKS" description:"initial mocks file"`
+	Workspace    string   `long:"workspace"     env:"STEND_WORKSPACE"     description:"workspace root: dir with per-service test bundles (default: cwd). Single dir with tests/ = one service."`
 }
 
 // Config holds the global application configuration.
@@ -38,6 +39,10 @@ type Config struct {
 
 	// Port is the HTTP server port (admin UI and API).
 	Port int
+
+	// AllowHosts are the host names the server answers to beside those that
+	// no public site can have (origin.PrivateHost).
+	AllowHosts []string
 
 	// LogLevel is the log level.
 	LogLevel string
@@ -136,11 +141,12 @@ func LoadConfig(opts Options) *Config {
 	// STEND_HOST= in the environment, is the default.
 	opts.Host = cmp.Or(opts.Host, DefaultHost)
 	return &Config{
-		Host:      opts.Host,
-		Port:      opts.Port,
-		LogLevel:  opts.LogLevel,
-		Workspace: opts.Workspace,
-		Plugins:   loadPluginsConfig(opts),
+		Host:       opts.Host,
+		Port:       opts.Port,
+		AllowHosts: opts.AllowHosts,
+		LogLevel:   opts.LogLevel,
+		Workspace:  opts.Workspace,
+		Plugins:    loadPluginsConfig(opts),
 	}
 }
 

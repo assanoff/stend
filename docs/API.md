@@ -26,6 +26,8 @@ Both listen on `STEND_HOST` (`--host`): `127.0.0.1` by default, every address in
   its method, unless it opens a page in a tab: `{"error": "a page of another origin cannot use
   stend, only open it in a tab"}`. Clients that are no browser, as curl and Hurl, send none of the
   headers that tell it (`Sec-Fetch-Site`, `Origin`) and are not affected; section 12 lists them.
+- A request to a host name that a public site may have gets **421** on the API port, from any
+  client: [sidecar.md](sidecar.md#host-names) says which names pass and how to allow another.
 - `QUERY` is the HTTP method for safe reads that carry a body. curl sends it with `-X QUERY`;
   Hurl accepts it as a method name.
 

@@ -374,6 +374,7 @@ whatever else listens there.
 |---|---|---|---|
 | `--host` | `STEND_HOST` | `127.0.0.1` | the address to listen on, for both ports |
 | `--port` | `STEND_PORT` | `8081` | the API and the UI |
+| `--allow-host` | `STEND_ALLOW_HOST` | none | a host name the API and the UI answer to as well, see [below](#host-names); repeat the flag, or separate names by commas in the variable |
 | `--log-level` | `STEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `--workspace` | `STEND_WORKSPACE` | working directory | the root of the tests of the UI |
 | `--mocks-dir` | `STEND_MOCKS_DIR` | `sessions` | where mock sessions are kept |
@@ -381,6 +382,21 @@ whatever else listens there.
 
 For a Service named `stend` Kubernetes sets `STEND_PORT=tcp://…` in the pods of its namespace: stend
 does not use such a value, and warns of it.
+
+### Host names
+
+The API and the UI answer to `localhost`, to an address, to a name without a dot, as `stend` in a
+stand, and to names under `.localhost`, `.local`, `.internal`, `.test` and `.svc`. A request to any
+other name gets a 421: a site could point its name at your machine, and its page would then use stend
+as one of its own. To open stend under a name of yours, as that of an ingress, allow it:
+
+```sh
+STEND_ALLOW_HOST=stend.example.com stend serve
+```
+
+The port of the mocks answers to any name.
+
+### Variables and editing
 
 `HURL_VAR_<name>` is passed as `--variable <name>=<value>` to the runs started in the UI, on top of
 `vars.env`. To edit tests in the UI of a `stend serve` on this machine, have `hurlfmt` on `PATH`: it

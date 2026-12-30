@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -65,5 +66,51 @@ func TestForeignPage(t *testing.T) {
 					w.Code, w.Body, p.requests, tt.status)
 			}
 		})
+	}
+}
+
+// TestForeignHost: a site that points its own name at this machine does not
+// reach the plugins or the pages, though its page is of the same origin as the
+// request; a name that is allowed does.
+func TestForeignHost(t *testing.T) {
+	const run, page = "/api/acting/run", "/api/acting"
+	allow := []string{"Stend.Example.com", " tests.example.com:8443"}
+	for _, tt := range []struct {
+		host   string
+		allow  []string
+		status int
+	}{
+		{"evil.example:8081", nil, http.StatusMisdirectedRequest},
+		{"evil.example:8081", allow, http.StatusMisdirectedRequest},
+		{"a.stend.example.com", allow, http.StatusMisdirectedRequest},
+		{"stend.example.com", nil, http.StatusMisdirectedRequest},
+		{"stend.example.com", allow, http.StatusOK},
+		{"tests.example.com", allow, http.StatusOK},
+		{"127.0.0.1:8081", nil, http.StatusOK},
+		{"orders.localhost:7070", nil, http.StatusOK},
+		{"stend:8081", nil, http.StatusOK},
+	} {
+		s := NewServer(LoadConfig(Options{Port: 8081, AllowHosts: tt.allow}),
+			slog.New(slog.DiscardHandler))
+		p := &actingPlugin{name: "acting"}
+		if err := s.RegisterPlugin(p, nil); err != nil {
+			t.Fatal(err)
+		}
+		h := s.buildHandler()
+		for _, req := range [][2]string{{"POST", run}, {"GET", page}} {
+			r := httptest.NewRequestWithContext(t.Context(), req[0],
+				"http://"+tt.host+req[1], http.NoBody)
+			r.Header.Set("Origin", "http://"+tt.host)
+			w := httptest.NewRecorder()
+			p.requests = 0
+			h.ServeHTTP(w, r)
+			if w.Code != tt.status || (p.requests > 0) != (tt.status == http.StatusOK) {
+				t.Errorf("%s %s of %q, allowed %q: got %d %s, want %d", req[0],
+					req[1], tt.host, tt.allow, w.Code, w.Body, tt.status)
+			}
+			if w.Code != http.StatusOK && !strings.Contains(w.Body.String(), "--allow-host") {
+				t.Errorf("the answer does not say how to allow the name: %s", w.Body)
+			}
+		}
 	}
 }

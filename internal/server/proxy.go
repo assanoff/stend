@@ -34,6 +34,7 @@ import (
 	"github.com/assanoff/stend/internal/environ"
 	"github.com/assanoff/stend/internal/history"
 	"github.com/assanoff/stend/internal/manifest"
+	"github.com/assanoff/stend/internal/origin"
 	"github.com/assanoff/stend/internal/stand"
 )
 
@@ -49,7 +50,7 @@ const (
 )
 
 // standOfHost returns the environ ID of the stand whose UI is at the host
-// name h, as hostname returns it: stend-<project> for <project>.localhost
+// name h, as origin.Hostname returns it: stend-<project> for <project>.localhost
 // and stend-<project>_<name> for <name>.<project>.localhost. ok is false
 // for a name of another form, or with a project or a copy name that no
 // stand can have.
@@ -139,7 +140,7 @@ func (p *proxy) close() {
 // ServeHTTP sends r to the sidecar of the stand of its host, or answers
 // why it cannot.
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	id, ok := standOfHost(hostname(r.Host))
+	id, ok := standOfHost(origin.Hostname(r.Host))
 	if !ok {
 		writeError(w, r, http.StatusMisdirectedRequest, fmt.Sprintf(
 			"unknown host %q: the UI of a stand is at <project>.localhost, "+

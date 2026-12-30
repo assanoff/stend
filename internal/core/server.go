@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/assanoff/skit/app"
@@ -77,7 +78,8 @@ func (s *Server) buildHandler() http.Handler {
 	// Use order is outermost-first. skit provides no gzip: the admin API returns
 	// small JSON, and the mock engine (:8080) keeps its own gzip logic in its
 	// own chain — a separate http.Server that this chain does not touch.
-	r.Use(middleware.AccessLog(s.log), middleware.Panics(s.log), ownOrigin)
+	r.Use(middleware.AccessLog(s.log), middleware.Panics(s.log),
+		s.knownHost, ownOrigin)
 
 	r.Handle("GET /assets/", http.StripPrefix("/assets/", assets.Handler()))
 	r.HandleFunc("GET /{$}", redirectToUI)
@@ -90,6 +92,26 @@ func (s *Server) buildHandler() http.Handler {
 		p.Install(func(pattern string, h http.Handler) { r.Handle(pattern, h) })
 	}
 	return r
+}
+
+// knownHost returns h, which refuses with 421 a request to a host name that a
+// public site may have, unless the config allows it. ownOrigin takes a page of
+// such a site for one of stend when the site points its name at this machine.
+func (s *Server) knownHost(h http.Handler) http.Handler {
+	allowed := map[string]bool{}
+	for _, name := range s.config.AllowHosts {
+		allowed[origin.Hostname(strings.TrimSpace(name))] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := origin.Hostname(r.Host)
+		if !origin.PrivateHost(r.Host) && !allowed[name] {
+			RespondError(w, r, http.StatusMisdirectedRequest, fmt.Sprintf(
+				"unknown host %q: if it is a name of this stend, allow it with "+
+					"stend serve --allow-host %s or STEND_ALLOW_HOST", name, name))
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // ownOrigin returns h, which refuses with 403 any request that a page of

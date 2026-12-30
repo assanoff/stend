@@ -448,21 +448,3 @@ func TestDispatch_CrossOrigin(t *testing.T) {
 		}
 	}
 }
-
-// TestHostname: the name of the host of a request.
-func TestHostname(t *testing.T) {
-	tests := map[string]string{
-		"LocalHost:7070":     "localhost",
-		"localhost.":         "localhost",
-		"[::1]:7070":         "::1",
-		"[::1]":              "::1",
-		"::1":                "::1",
-		"B.Orders.Localhost": "b.orders.localhost",
-		"":                   "",
-	}
-	for host, want := range tests {
-		if got := hostname(host); got != want {
-			t.Errorf("hostname(%q) = %q, want %q", host, got, want)
-		}
-	}
-}
