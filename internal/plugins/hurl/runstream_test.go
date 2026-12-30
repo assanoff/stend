@@ -156,6 +156,9 @@ func TestRunConfMistake(t *testing.T) {
 	file := url.QueryEscape(filepath.Join(root, "tests", "2.typo", "a.hurl"))
 	for _, query := range []string{"suite=2.typo", "suite=all", "file=" + file} {
 		msgs := runEvents(t, newModule(root, stend.URL), query)
+		if len(msgs) == 0 {
+			t.Fatalf("%s: no messages", query)
+		}
 		assertHas(t, query, msgs[0], "alert-error",
 			"suite 2.typo: suite.conf:2: unknown section [matrx]")
 	}
