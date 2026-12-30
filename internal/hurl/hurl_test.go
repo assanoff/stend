@@ -349,7 +349,7 @@ func TestRun_RemoteArgs(t *testing.T) {
 		},
 		{
 			name: "verbose",
-			opts: Options{Mode: ModeVerbose, VarFiles: []string{missing}},
+			opts: Options{Verbose: true, VarFiles: []string{missing}},
 			want: []string{"--test", "--jobs", "1", "--verbose",
 				"tests/01.s/01.a.hurl"},
 		},

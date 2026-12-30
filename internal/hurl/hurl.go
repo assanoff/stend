@@ -33,9 +33,8 @@ type Mode int
 
 // The output modes of hurl.
 const (
-	ModeTest    Mode = iota // --test
-	ModeVerbose             // --test --verbose
-	ModeReport              // --test with the HTML, JSON and JUnit reports in <dir>
+	ModeTest   Mode = iota // --test
+	ModeReport             // --test with the HTML, JSON and JUnit reports in <dir>
 )
 
 // Options are the parameters for running a single file.
@@ -49,6 +48,7 @@ type Options struct {
 	ReportDir     string   // HTML report directory for ModeReport; empty → "report"
 	ExtraVars     []string // extra "name=value" variables → --variable (override vars files)
 	IgnoreAsserts bool     // --no-assert: don't fail on asserts ("plain HTTP" mode)
+	Verbose       bool     // --verbose: print the requests and responses, without bodies
 	VeryVerbose   bool     // --very-verbose: show request/response (bodies) in the log
 	ToEntry       int      // --to-entry N (1-based): run the file up to entry N; 0 runs it all
 	// Variant is the label of the matrix variant of the run, which names it
@@ -331,7 +331,7 @@ func varFiles(file string, opts Options) []string {
 // without the report of ModeReport.
 func hurlArgs(file string, varFiles []string, opts Options) []string {
 	args := []string{"--test", "--jobs", "1"}
-	if opts.Mode == ModeVerbose {
+	if opts.Verbose {
 		args = append(args, "--verbose")
 	}
 	if opts.IgnoreAsserts {

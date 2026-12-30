@@ -82,7 +82,7 @@ the root of a workspace, and `remigrate` without a manifest. See [stands.md](sta
 |---|---|---|
 | `--name NAME` | all | the copy; needs a manifest |
 | `-r`, `--report` | `test`, `suite`, `run` | leave the HTML, JSON and JUnit reports |
-| `-v`, `--verbose` | `test`, `suite`, `run` | verbose hurl output; does nothing with `--report` |
+| `-v`, `--verbose` | `test`, `suite`, `run` | verbose hurl output: the requests and responses |
 | `--source DIR` | `test` | the sources, over the manifest and `~/.stend/config.yaml` |
 | `--no-build` | `test` | test a stand that is up as it runs |
 | `--parallel N` | `test` | run the suites on N copies, 1 to 8; default: `parallel` of the manifest, else 1 |

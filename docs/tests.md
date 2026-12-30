@@ -21,9 +21,9 @@ stend run 03.prices/01.request.hurl   # run one file or suite, without resets
 | recorded in the [history](history.md) | yes | yes | no | no |
 | runs a part | `--only` | `--only` | its argument | a suite or a file |
 
-`--report` leaves the [HTML report and `junit.xml`](reports.md), `-v` prints verbose hurl output (not
-together with `--report`, which wins), `--name N` tests a [copy](stands.md#named-copies). Exit code
-0 means that every file passed. Ctrl-C stops the run.
+`--report` leaves the [HTML report and `junit.xml`](reports.md), `-v` prints every request and
+response, `--name N` tests a [copy](stands.md#named-copies). Exit code 0 means that every file
+passed. Ctrl-C stops the run.
 
 `stend run` looks a suite or a file up in the working directory, then in `dir` and in `tests/` of
 `dir`. It runs on the data that is there; for a run with resets use `--only`.

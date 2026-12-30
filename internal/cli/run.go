@@ -125,16 +125,13 @@ func (c *runCommand) run(ctx context.Context, t *target) error {
 var errInterrupted = errors.New("interrupted")
 
 // hurlOptions returns the options of hurl for the flags --vars, --verbose and
-// --report; --report wins over --verbose.
+// --report.
 func hurlOptions(varFiles []string, verbose, report bool) hurl.Options {
 	mode := hurl.ModeTest
-	switch {
-	case report:
+	if report {
 		mode = hurl.ModeReport
-	case verbose:
-		mode = hurl.ModeVerbose
 	}
-	return hurl.Options{Mode: mode, VarFiles: varFiles}
+	return hurl.Options{Mode: mode, Verbose: verbose, VarFiles: varFiles}
 }
 
 // resolveHurlPath expands the argument into a list of .hurl files and the suite
