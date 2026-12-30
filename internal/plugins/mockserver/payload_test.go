@@ -35,6 +35,44 @@ func TestReadStubsFileFormat(t *testing.T) {
 	}
 }
 
+// TestOneYAMLDocument: mocks after a --- were dropped with a 200. An empty
+// document at the end holds none.
+func TestOneYAMLDocument(t *testing.T) {
+	const one = "- request: { path: /one }\n  response: { status: 200 }\n"
+	const two = "- request: { path: /two }\n  response: { status: 200 }\n"
+	path := writeTemp(t, one)
+	p, h := newTestPlugin(t, path)
+	p.loadInitialMocks()
+	id := onlyStub(t, p).Meta.ID
+	const api = "/api/mockserver/api/mocks"
+	for _, tc := range []struct {
+		method, target, body string
+		status               int
+	}{
+		{"POST", api, one + "---\n" + two, 400},
+		{"POST", api, one + "---\n---\n" + two, 400},
+		{"POST", api, one + "---\n[", 400},
+		{"PUT", api + "/" + id, one[2:] + "---\n" + two[2:], 400},
+		{"PUT", api + "/" + id, "---\n" + strings.ReplaceAll(one[2:], "\n  ", "\n") +
+			"---\n# the end\n", 200},
+		{"POST", api + "?reset=true", "---\n" + one + "---\n", 200},
+	} {
+		w := do(h, tc.method, tc.target, "application/x-yaml", tc.body)
+		if w.Code != tc.status {
+			t.Errorf("%s %q: %d %s, want %d", tc.method, tc.body, w.Code, w.Body, tc.status)
+		}
+		onlyStub(t, p) // a refused request adds nothing
+	}
+
+	// at the start of a stand
+	p, _ = newTestPlugin(t, writeTemp(t, one+"---\n"+two))
+	status := p.loadInitialMocks()
+	if n := len(p.store.Current().Mocks); status.Success || n != 0 ||
+		!strings.Contains(status.Message, "more than one YAML document") {
+		t.Errorf("start: %+v with %d mocks, want none and the reason", status, n)
+	}
+}
+
 // A single JSON object keeps every field: it is read as the element of a list
 // is, method and path included.
 func TestReadStubsSingleObject(t *testing.T) {

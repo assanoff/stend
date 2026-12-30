@@ -261,7 +261,7 @@ The mock server has two parts: an admin API on the API port and the mock engine 
     is not made, and the answer is a **409** with the reason; load the file, corrected if need be.
     `POST /mocks?reset=true` replaces the mocks that stend had loaded.
 - Request bodies: JSON with `Content-Type: application/json`, YAML with `application/x-yaml` or
-  no `Content-Type`.
+  no `Content-Type`: one document, a second after `---` is a **400**.
 - Responses are JSON; send `Accept: application/x-yaml` to get YAML. Errors are
   `{"message": "..."}`.
 

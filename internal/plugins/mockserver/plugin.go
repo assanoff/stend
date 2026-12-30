@@ -21,8 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/assanoff/stend/internal/core"
 	"github.com/assanoff/stend/internal/grpctypes"
 	"github.com/assanoff/stend/internal/mock"
@@ -168,8 +166,8 @@ func (p *Plugin) loadInitialMocks() loadStatus {
 		slog.Warn("Failed to read initial mocks file", "file", path, "error", err)
 		return loadStatus{Message: fmt.Sprintf("Failed to read initial mocks (%s)", err)}
 	}
-	var stubs []*mock.Stub
-	if err := yaml.Unmarshal(data, &stubs); err != nil {
+	stubs, err := decodeSource(data)
+	if err != nil {
 		slog.Warn("Failed to parse initial mocks file", "file", path, "error", err)
 		return loadStatus{Message: fmt.Sprintf("Failed to parse initial mocks (%s)", err)}
 	}

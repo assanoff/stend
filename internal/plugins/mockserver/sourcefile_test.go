@@ -440,7 +440,7 @@ func TestWriteBackLeavesFileNotLoaded(t *testing.T) {
 			"  dynamic_response: { engine: luaa, script: \"\" }\n", "line 4: The dynamic response engine"},
 		"mock without an answer": {good + "- request: { path: /b }\n", "line 4: The route must define"},
 		"entry without a mock":   {good + "-\n", "line 4: The route must define"},
-		"second document":        {good + "---\n" + good, "only the first of its YAML documents"},
+		"second document":        {good + "---\n" + good, "more than one YAML document"},
 		"not a list":             {"mocks:\n  - a\n", "not a list of mocks"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -503,7 +503,7 @@ func TestLoadTellsSkippedMocks(t *testing.T) {
 		"no valid mock": {"- request: { path: /b }\n",
 			"line 1: The route must define at least a response", true},
 		"second document": {good + "---\n" + last,
-			"only the first of its YAML documents is loaded", true},
+			"more than one YAML document", false},
 		"typo in a matcher": {good + "- request: { path: { matcher: No } }\n",
 			"line 3: invalid matcher", false},
 		"broken YAML": {good + "- [\n", "yaml: line", false},

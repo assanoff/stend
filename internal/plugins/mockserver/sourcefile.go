@@ -1,6 +1,7 @@
 package mockserver
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -30,8 +31,8 @@ import (
 // leaves none; a stub that fails Prepare is among them, for the store to skip.
 func decodeSource(text []byte) ([]*mock.Stub, error) {
 	var stubs []*mock.Stub
-	err := yaml.Unmarshal(text, &stubs)
-	if err == nil {
+	err := decodeYAML(bytes.NewReader(text), &stubs)
+	if err == nil || errors.Is(err, io.EOF) { // nothing, or only comments
 		return stubs, nil
 	}
 	if _, _, named := parseSource(string(text)); named != nil {
@@ -85,7 +86,7 @@ func parseSource(text string) (*yaml.Node, []*mock.Stub, error) {
 		return nil, nil, err
 	default:
 		if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-			return nil, nil, errors.New("only the first of its YAML documents is loaded")
+			return nil, nil, errDocuments
 		}
 	}
 	list := doc.Content[0]

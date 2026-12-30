@@ -89,7 +89,7 @@ func decodeAs(contentType string, body io.Reader, v any) error {
 			return fail(http.StatusBadRequest, err.Error())
 		}
 	case ct == "" || strings.Contains(ct, "yaml"):
-		err := yaml.NewDecoder(body).Decode(v)
+		err := decodeYAML(body, v)
 		if errors.Is(err, io.EOF) {
 			err = errors.New("empty payload") // nothing, or only comments
 		}
@@ -100,6 +100,30 @@ func decodeAs(contentType string, body io.Reader, v any) error {
 		return fail(http.StatusUnsupportedMediaType, "unsupported media type")
 	}
 	return nil
+}
+
+// errDocuments refuses a second YAML document: its mocks would be lost.
+var errDocuments = errors.New("more than one YAML document: write all of it " +
+	"in one, without ---")
+
+// decodeYAML decodes the only YAML document of r. Empty ones after it, as a
+// last --- leaves, are no harm. An input without any yields io.EOF.
+func decodeYAML(r io.Reader, v any) error {
+	dec := yaml.NewDecoder(r)
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	for {
+		var next any
+		switch err := dec.Decode(&next); {
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			return err
+		case next != nil:
+			return errDocuments
+		}
+	}
 }
 
 // decodeBody decodes the request body by its content type (see decodeAs).
