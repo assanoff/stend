@@ -1755,8 +1755,9 @@ func TestWriteCoverage(t *testing.T) {
 	}
 }
 
-// TestReportOpen: report open looks for the report in report/, or with a
-// manifest in the report directory of the stand.
+// TestReportOpen: report open and coverage open look for the report in report/,
+// or with a manifest in the report directory of the stand, and say how to get
+// one that is not there.
 func TestReportOpen(t *testing.T) {
 	t.Setenv("STEND_HOME", t.TempDir())
 	t.Setenv(manifest.ManifestVar, "")
@@ -1779,6 +1780,12 @@ func TestReportOpen(t *testing.T) {
 		if err == nil || err.Error() != want {
 			t.Errorf("err = %v, want %s", err, want)
 		}
+		err = (&coverageOpenCommand{Name: tt.name}).Execute(nil)
+		want = "coverage report not found: " + filepath.Join(tt.report,
+			"coverage", "index.html") + " (run `stend coverage report` first)"
+		if err == nil || err.Error() != want {
+			t.Errorf("err = %v, want %s", err, want)
+		}
 	}
 }
 
@@ -1791,7 +1798,8 @@ func TestOpenInBrowser(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	dir := filepath.Join(t.TempDir(), "run #1 ?a=b %s 100%")
-	writeProject(t, dir, map[string]string{"report/index.html": ""})
+	writeProject(t, dir, map[string]string{"report/index.html": "",
+		"report/coverage/index.html": ""})
 	t.Chdir(dir)
 	var opened [][2]string
 	start := startOpener
