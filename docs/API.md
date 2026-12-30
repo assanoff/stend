@@ -412,11 +412,11 @@ Status codes of the engine itself:
 | 666 | no mock matched | `{"message": "No mock found matching the request", "request": {...}}` |
 | 666 | only exhausted mocks matched | `{"message": "Matching mock found but was exceeded", "request": {...}, "nearest": [...]}` |
 | 601 | dynamic response failed | `{"message": "Error during template engine execution: ...", "request": {...}}` |
+| 601 | the mock has a `status` that HTTP does not have, such as 42 | `{"message": "The mock has a status HTTP does not have: 42", "request": {...}}` |
 | 602 | proxy request failed | `{"message": "Error during request redirection: ...", "request": {...}}` |
 | 603 | a gRPC call has no answer (5.10); only in the history | `{"message": "Error during gRPC answering: ...", "request": {...}}` |
 
-Every request is recorded in the session history, matched or not. The exception is a mock with a
-`status` that HTTP does not have, such as 42: the client gets an empty 500 and the history nothing.
+Every request is recorded in the session history, matched or not.
 
 ### 5.6 History entry
 

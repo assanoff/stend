@@ -33,6 +33,7 @@ const (
 	msgExceeded      = "Matching mock found but was exceeded"
 	msgScriptFailed  = "Error during template engine execution"
 	msgForwardFailed = "Error during request redirection"
+	msgBadStatus     = "The mock has a status HTTP does not have"
 )
 
 // handler answers HTTP requests from the stubs of store.
@@ -75,6 +76,12 @@ func (h *handler) answer(ctx context.Context, w http.ResponseWriter, req *mock.I
 	if failed != nil {
 		return refuse(w, hit, failed)
 	}
+	status := cmp.Or(reply.Status, http.StatusOK)
+	if status < 100 || status > 999 { // net/http panics on it
+		h.store.Release(claim.SessionID, hit.MockID)
+		return refuse(w, hit, &failure{status: StatusScriptFailed, Request: req,
+			Message: fmt.Sprintf("%s: %d", msgBadStatus, status)})
+	}
 	for name, list := range reply.Headers {
 		for _, item := range list {
 			w.Header().Add(name, item)
@@ -84,7 +91,6 @@ func (h *handler) answer(ctx context.Context, w http.ResponseWriter, req *mock.I
 		hit.Delay = d.String()
 		pause(ctx, d)
 	}
-	status := cmp.Or(reply.Status, http.StatusOK)
 	w.WriteHeader(status)
 	body := []byte(reply.Body)
 	if _, err := w.Write(body); err != nil {

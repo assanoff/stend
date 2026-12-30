@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -178,16 +179,52 @@ func TestForward(t *testing.T) {
 }
 
 func TestPanicIsAnEmpty500(t *testing.T) {
-	s := newStore(t, &mock.Stub{
-		Expect: mock.Expect{Path: mock.Equal("/bad")},
-		Reply:  &mock.Reply{Status: 42},
-	})
-	w := serve(New(s, nil), "GET", "/bad", "")
-	if w.Code != 500 || w.Body.Len() != 0 {
+	h := guard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}))
+	if w := serve(h, "GET", "/bad", ""); w.Code != 500 || w.Body.Len() != 0 {
 		t.Fatalf("got %d %q", w.Code, w.Body)
 	}
-	if hist, _ := s.History(s.CurrentID()); len(hist) != 0 {
-		t.Fatal("a crashed answer is not recorded")
+}
+
+// TestImpossibleStatus: a status net/http panics on, of a stub or of a script,
+// is a 601 with the reason in the answer and in the history, where verify finds
+// it. It used to be an empty 500 that the history did not have. The stub keeps
+// its quota.
+func TestImpossibleStatus(t *testing.T) {
+	for _, status := range []int{-1, 42, 99, 1000} {
+		for kind, st := range map[string]*mock.Stub{
+			"static": {Reply: &mock.Reply{Status: status,
+				Headers: mock.Headers{"X-Stub": {"1"}}}},
+			"dynamic": {Script: &mock.Script{Engine: mock.EngineGoTemplateJSON,
+				Source: fmt.Sprintf(`{"status": %d}`, status)}},
+		} {
+			st.Expect.Path, st.Quota = mock.Equal("/bad"), &mock.Quota{Times: 1}
+			s := newStore(t, st)
+			w := serve(New(s, nil), "GET", "/bad", "")
+			want := fmt.Sprintf(`{"message":"The mock has a status HTTP does not have: %d",`, status)
+			if w.Code != StatusScriptFailed || !strings.HasPrefix(w.Body.String(), want) ||
+				w.Header().Get("X-Stub") != "" {
+				t.Errorf("%s %d: got %d %s %v", kind, status, w.Code, w.Body, w.Header())
+			}
+			hist, err := s.History(s.CurrentID())
+			if err != nil || len(hist) != 1 || hist[0].Hit.MockType != kind ||
+				hist[0].Response.Status != StatusScriptFailed {
+				t.Errorf("%s %d: history %+v, %v", kind, status, hist, err)
+			}
+			if rep, err := s.Verify(""); err != nil || rep.History.Verified {
+				t.Errorf("%s %d: verified %+v, %v", kind, status, rep, err)
+			}
+			if stubs, err := s.Stubs(s.CurrentID()); err != nil || stubs[0].Meta.Hits != 0 {
+				t.Errorf("%s %d: the quota is used: %+v, %v", kind, status, stubs, err)
+			}
+		}
+	}
+	for _, status := range []int{200, 599, 999} {
+		s := newStore(t, &mock.Stub{Reply: &mock.Reply{Status: status}})
+		if w := serve(New(s, nil), "GET", "/any", ""); w.Code != status {
+			t.Errorf("status %d: got %d", status, w.Code)
+		}
 	}
 }
 

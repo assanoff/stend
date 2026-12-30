@@ -49,8 +49,8 @@ const (
 )
 
 // New returns the handler of the mock port, which answers HTTP requests and
-// gRPC calls. A panic while answering a request (for example a stub status
-// net/http refuses) yields an empty 500 and no history record. A call is
+// gRPC calls. A panic while answering a request yields an empty 500 and no
+// history record. A call is
 // matched as the request it is on the wire, POST /package.Service/Method, with
 // its message as JSON; find knows the types of the messages.
 func New(store *mock.Store, find grpctypes.Finder) http.Handler {
