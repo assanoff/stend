@@ -1751,6 +1751,12 @@ summary.case-head::-webkit-details-marker {
   overflow-wrap: anywhere;
 }
 
+.history-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
 .history-actions {
   text-align: right;
 }

@@ -121,7 +121,11 @@ templ HistoryRow(sessionID string, entry mock.Record) {
 		<td class="code text-muted">{ formatTime(entry.Request.Date) }</td>
 		<td><span class={ "tag", getMethodClass(entry.Request.Method) }>{ entry.Request.Method }</span></td>
 		<td class="code history-path">{ entry.Request.Path }</td>
-		<td><span class={ "tag", getStatusClass(entry.Response.Status) }>{ fmt.Sprintf("%d", entry.Response.Status) }</span></td>
+		<td>
+			<div class="history-status">
+				@responseStatus(entry.Response)
+			</div>
+		</td>
 		<td class="code">
 			if entry.Hit.MockID != "" {
 				<span title={ entry.Hit.MockID }>{ shortID(entry.Hit.MockID) }</span>
@@ -143,6 +147,15 @@ templ HistoryRow(sessionID string, entry mock.Record) {
 	</tr>
 }
 
+// responseStatus is the HTTP status of an answer and, for a gRPC call that was
+// refused, the gRPC status: the HTTP status of such a call is 200.
+templ responseStatus(answer mock.Outgoing) {
+	<span class={ "tag", getStatusClass(answer.Status) }>{ fmt.Sprintf("%d", answer.Status) }</span>
+	if code := answer.Headers.Get("Grpc-Status"); code != "" && code != "OK" && code != "0" {
+		<span class="tag tag-error">gRPC { code }</span>
+	}
+}
+
 templ HistoryDetail(entry mock.Record) {
 	<div class="modal-overlay" role="dialog" aria-modal="true" onclick="if(event.target===this)this.remove()">
 		<div class="modal">
@@ -154,7 +167,7 @@ templ HistoryDetail(entry mock.Record) {
 				<div class="detail-head">
 					<span class={ "tag", getMethodClass(entry.Request.Method) }>{ entry.Request.Method }</span>
 					<span class="code">{ entry.Request.Path }</span>
-					<span class={ "tag", getStatusClass(entry.Response.Status) }>{ fmt.Sprintf("%d", entry.Response.Status) }</span>
+					@responseStatus(entry.Response)
 					<span class="text-muted code">{ entry.Request.Date.Format("2006-01-02 15:04:05.000") }</span>
 				</div>
 				<div class="section-label">Request headers</div>

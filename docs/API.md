@@ -596,9 +596,10 @@ A mock answers it with the same fields as an HTTP request:
 ```
 
 A call that a mock answered has `response.status` 200 in the history, also when `grpc-status` is an
-error: assert on `response.headers['Grpc-Status'][0]`; `only_failed` does not find it. When the mock
-itself has no answer, the client gets a code of gRPC with a message that starts with `stend:`, and
-the history a status above 600, so `sessions/verify` reports it:
+error: assert on `response.headers['Grpc-Status'][0]`; `only_failed` does not find it, and the UI
+shows the code beside the 200. When the mock itself has no answer, the client gets a code of gRPC
+with a message that starts with `stend:`, and the history a status above 600, so `sessions/verify`
+reports it:
 
 | When | The client gets | History |
 |---|---|---|
