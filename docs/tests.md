@@ -29,7 +29,9 @@ passed. Ctrl-C stops the run.
 `dir`. It runs on the data that is there; for a run with resets use `--only`.
 
 `stend suite` and `stend run` use the stand as it is. After a change of the manifest, such as a new
-name in `stend.aliases`, run `stend test` or `stend up`; `vars` and `reset` apply without it.
+name in `stend.aliases`, run `stend test` or `stend up`; `vars` and `reset` apply without it. A run
+warns when the manifest, with its variables expanded, is not the one of the last `stend up`. It does
+not look into the compose files and the env files.
 
 ### Run a part
 

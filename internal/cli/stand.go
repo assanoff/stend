@@ -256,7 +256,8 @@ func (t *target) openStand(ctx context.Context) (*manifestStand, error) {
 }
 
 // openTests is openStand for a run of test files: it refuses a sidecar that
-// has not the test files of the project, and gives the application its own
+// has not the test files of the project, warns when the manifest describes
+// another stand than the one that is up, and gives the application its own
 // environment back when a run that was killed left that of a matrix.
 func (t *target) openTests(ctx context.Context) (*manifestStand, error) {
 	st, err := t.openStand(ctx)
@@ -265,6 +266,14 @@ func (t *target) openTests(ctx context.Context) (*manifestStand, error) {
 	}
 	if err := stand.CheckDirs(t.env, st.sidecar); err != nil {
 		return nil, err
+	}
+	changed, err := t.env.ManifestChanged()
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		_, _ = fmt.Fprintf(t.stderr, "[WARN] the manifest is not the one "+
+			"%s was started with: stend up applies the change\n", t.env.ID())
 	}
 	if app := t.env.Manifest.App.Service; compose.EnvChanged(t.env, app) {
 		_, _ = fmt.Fprintf(t.stderr, "[WARN] %s has the environment of a "+

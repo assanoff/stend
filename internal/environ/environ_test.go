@@ -152,3 +152,57 @@ func TestNames(t *testing.T) {
 		t.Error("Names over a file: no error")
 	}
 }
+
+// TestManifestChanged: a change of what describes the stand is told, one of
+// what a run reads by itself is not.
+func TestManifestChanged(t *testing.T) {
+	three := 3
+	tests := []struct {
+		name   string
+		change func(m *manifest.Manifest)
+		want   bool
+	}{
+		{"nothing", func(*manifest.Manifest) {}, false},
+		{"alias", func(m *manifest.Manifest) {
+			m.Stend.Aliases = []string{"prices"}
+		}, true},
+		{"build", func(m *manifest.Manifest) {
+			m.Build.Run = []string{"go build ."}
+		}, true},
+		{"what a run reads", func(m *manifest.Manifest) {
+			m.Vars = map[string]string{"host": "app:8080"}
+			m.Reset.Seed = manifest.Step{Service: "app", Run: "seed"}
+			m.Report, m.Parallel = "out", &three
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := &Env{Manifest: &manifest.Manifest{Project: "orders",
+				Paths: manifest.Paths{Root: t.TempDir()}}}
+			if got, err := env.ManifestChanged(); got || err != nil {
+				t.Fatalf("before up: %v, %v", got, err)
+			}
+			if err := env.SaveStarted(); err != nil {
+				t.Fatal(err)
+			}
+			tt.change(env.Manifest)
+			if got, err := env.ManifestChanged(); got != tt.want || err != nil {
+				t.Errorf("got %v, %v, want %v", got, err, tt.want)
+			}
+		})
+	}
+
+	// the record of a stend that did not write the manifest into it
+	env := &Env{Manifest: &manifest.Manifest{
+		Paths: manifest.Paths{Root: t.TempDir()}}}
+	if err := os.MkdirAll(env.StateDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(env.StateDir(), "started.json")
+	if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := env.ManifestChanged(); got || err != nil {
+		t.Errorf("an older record: %v, %v, want no change", got, err)
+	}
+}

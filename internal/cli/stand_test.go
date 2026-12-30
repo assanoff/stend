@@ -1068,6 +1068,32 @@ func TestOpenTests(t *testing.T) {
 	if _, _, err = open(t, replaced, openStand); err != nil {
 		t.Errorf("openStand with replaced directories: %v", err)
 	}
+
+	// the manifest that stend up started the stand with, and another one
+	for _, changed := range []bool{false, true} {
+		started := func(_ *testbed, root string) {
+			m, err := manifest.Load(manifest.Paths{Root: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Expand(os.LookupEnv); err != nil {
+				t.Fatal(err)
+			}
+			if changed {
+				m.Stend.Aliases = append(m.Stend.Aliases, "prices")
+			}
+			if err := (&environ.Env{Manifest: m}).SaveStarted(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tb, _, err := open(t, started, openTests)
+		const warning = "[WARN] the manifest is not the one stend-orders-api " +
+			"was started with: stend up applies the change\n"
+		if err != nil || strings.Contains(tb.err.String(), warning) != changed {
+			t.Errorf("manifest changed %v: err = %v, stderr:\n%s", changed,
+				err, tb.err)
+		}
+	}
 }
 
 // TestSuite_AppEnvResetFails: an application that does not come back with

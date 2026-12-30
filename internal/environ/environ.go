@@ -171,14 +171,22 @@ type started struct {
 	Source     string `json:"source,omitempty"`
 	FixedPorts bool   `json:"fixed_ports,omitempty"`
 	Cover      bool   `json:"cover,omitempty"`
+	// Manifest is the fingerprint of the manifest; "" of a stand that a
+	// stend before v0.14 started.
+	Manifest string `json:"manifest,omitempty"`
 }
 
 // SaveStarted writes Source, FixedPorts and Cover of e into its state
 // directory: stend up starts the stand with them, which may come from its
-// flags, and the commands after it read them back with LoadStarted.
+// flags, and the commands after it read them back with LoadStarted. It also
+// writes what ManifestChanged compares the manifest with.
 func (e *Env) SaveStarted() error {
-	st := started{Source: e.Source, FixedPorts: e.FixedPorts, Cover: e.Cover}
-	data, err := json.Marshal(st)
+	sum, err := e.Manifest.StandFingerprint()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(started{Source: e.Source,
+		FixedPorts: e.FixedPorts, Cover: e.Cover, Manifest: sum})
 	if err != nil {
 		return err
 	}
@@ -192,20 +200,40 @@ func (e *Env) SaveStarted() error {
 // LoadStarted sets Source, FixedPorts and Cover of e as the last stend up
 // of the stand saved them; ok is false when none did, and e is as it was.
 func (e *Env) LoadStarted() (ok bool, err error) {
-	path := filepath.Join(e.StateDir(), startedFile)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
+	st, ok, err := e.readStarted()
+	if !ok || err != nil {
 		return false, err
-	}
-	var st started
-	if err := json.Unmarshal(data, &st); err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
 	}
 	e.Source, e.FixedPorts, e.Cover = st.Source, st.FixedPorts, st.Cover
 	return true, nil
+}
+
+// ManifestChanged tells whether the manifest describes another stand than the
+// one the last stend up started. A stand without a record of it has not
+// changed.
+func (e *Env) ManifestChanged() (bool, error) {
+	st, ok, err := e.readStarted()
+	if !ok || err != nil || st.Manifest == "" {
+		return false, err
+	}
+	sum, err := e.Manifest.StandFingerprint()
+	return err == nil && sum != st.Manifest, err
+}
+
+// readStarted returns what SaveStarted wrote; ok is false when it did not.
+func (e *Env) readStarted() (st started, ok bool, err error) {
+	path := filepath.Join(e.StateDir(), startedFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return started{}, false, nil
+	}
+	if err != nil {
+		return started{}, false, err
+	}
+	if err := json.Unmarshal(data, &st); err != nil {
+		return started{}, false, fmt.Errorf("%s: %w", path, err)
+	}
+	return st, true, nil
 }
 
 // CheckName checks the name of a stand (--name): "" is the default stand;
