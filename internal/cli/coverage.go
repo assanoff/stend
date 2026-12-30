@@ -10,6 +10,7 @@ import (
 
 	"github.com/assanoff/stend/internal/coverage"
 	"github.com/assanoff/stend/internal/environ"
+	"github.com/assanoff/stend/internal/hurl"
 )
 
 // coverageCommand is `stend coverage`: a report on how much of the service code
@@ -110,6 +111,10 @@ func (c *coverageOpenCommand) Execute(args []string) error {
 	abs, err := filepath.Abs(filepath.Join(out, "index.html"))
 	if err != nil {
 		return err
+	}
+	if !hurl.FileExists(abs) {
+		return fmt.Errorf("coverage report not found: %s "+
+			"(run `stend coverage report` first)", abs)
 	}
 	return openReport(t.stdout, abs)
 }

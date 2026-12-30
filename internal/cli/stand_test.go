@@ -1791,7 +1791,10 @@ func TestOpenInBrowser(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	dir := filepath.Join(t.TempDir(), "run #1 ?a=b %s 100%")
-	writeProject(t, dir, map[string]string{"report/index.html": ""})
+	writeProject(t, dir, map[string]string{
+		"report/index.html":          "",
+		"report/coverage/index.html": "",
+	})
 	t.Chdir(dir)
 	var opened [][2]string
 	start := startOpener

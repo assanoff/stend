@@ -107,6 +107,19 @@ func TestExecute_Exit(t *testing.T) {
 	}
 }
 
+func TestExecute_CoverageOpenMissingReport(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "custom-coverage")
+	r := runStend(t, dir, []string{"PATH=" + t.TempDir()},
+		"coverage", "open", "--out", out)
+	want := "coverage report not found: " + filepath.Join(out, "index.html") +
+		" (run `stend coverage report` first)"
+	if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, want) {
+		t.Errorf("exit %d, want 1; stdout %q, want empty; stderr %q, want %q",
+			r.code, r.stdout, r.stderr, want)
+	}
+}
+
 // TestExecute_TooManyArguments: the commands that take no argument refuse
 // one before they look for the project, so that `stend down -v b`, typed
 // for --name b, does not remove the default stand, nor `stend init b`
