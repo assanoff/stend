@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/assanoff/stend/internal/environ"
 )
@@ -49,9 +50,22 @@ type Pruner struct {
 
 // Stands returns the stands of this machine, sorted by ID: the compose
 // projects with a container that carries environ.ManagedLabel. Projects
-// without such a container are not looked at.
+// without such a container are not looked at. It refuses a Docker daemon not
+// reached through a socket of this machine: the directories of its stands may
+// be on another machine, and every one of them would look gone.
 func (p *Pruner) Stands(ctx context.Context) ([]Stand, error) {
 	docker := &Command{Environ: p.Environ, Runner: p.Runner}
+	host, err := docker.docker(ctx, "docker context inspect", "context",
+		"inspect", "--format", "{{.Endpoints.docker.Host}}")
+	if err != nil {
+		return nil, err
+	}
+	host = strings.TrimSpace(host)
+	if !strings.HasPrefix(host, "unix://") && !strings.HasPrefix(host, "npipe://") {
+		return nil, fmt.Errorf("find the stands whose directory is gone: docker "+
+			"runs at %s, and the directories may be on another machine: run "+
+			"stend prune there", host)
+	}
 	ids, err := docker.dockerPS(ctx, environ.ManagedLabel+"=true",
 		labelField(projectLabel))
 	if err != nil {

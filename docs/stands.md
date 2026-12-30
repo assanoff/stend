@@ -114,6 +114,10 @@ stend prune       # the stands of this machine whose project directory is gone
 - `down -v` keeps the latest report of the default stand.
 - `prune` asks first, unless `-y`. It touches only compose projects all of whose containers carry
   the label `stend.io/managed`.
+- `prune` works only with the Docker of this machine, reached through its socket. With a daemon at
+  `tcp://` or `ssh://` it stops: the project directories are on another machine and would all look
+  gone. For the same reason do not run it in a container that has the socket of its host mounted:
+  stend cannot tell that case.
 
 Neither removes the images compose built. List them with:
 

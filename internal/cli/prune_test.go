@@ -34,6 +34,10 @@ type machine struct {
 
 func (m *machine) run(_ context.Context, c compose.Cmd) (int, error) {
 	m.calls = append(m.calls, strings.Join(c.Args, " "))
+	if c.Args[0] == "context" {
+		_, _ = fmt.Fprintln(c.Stdout, "unix:///var/run/docker.sock")
+		return 0, nil
+	}
 	if c.Args[0] == "compose" {
 		project := c.Args[2] // compose --project-name <ID> down ...
 		if r, ok := m.down[project]; ok {

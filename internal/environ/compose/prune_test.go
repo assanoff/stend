@@ -26,7 +26,10 @@ type hostContainer struct {
 func pruneHost(down reply, containers ...hostContainer) func(string) reply {
 	return func(line string) reply {
 		fields := strings.Fields(line)
-		if fields[0] != "ps" {
+		switch fields[0] {
+		case "context":
+			return reply{stdout: "unix:///var/run/docker.sock\n"}
+		case "compose":
 			return down
 		}
 		key, value, _ := strings.Cut(strings.TrimPrefix(fields[3], "label="),
@@ -89,13 +92,14 @@ func TestPruner_Stands(t *testing.T) {
 	lines := s.lines()
 	wantFirst := `ps --all --filter label=stend.io/managed=true --format ` +
 		`{{.Label "com.docker.compose.project"}}`
-	if len(lines) != 6 || lines[0] != wantFirst {
-		t.Fatalf("commands %q, want the stands by label first", lines)
+	if len(lines) != 7 || !strings.HasPrefix(lines[0], "context inspect ") ||
+		lines[1] != wantFirst {
+		t.Fatalf("commands %q, want the daemon, then the stands by label", lines)
 	}
 	if want := `ps --all --filter label=com.docker.compose.project=billing ` +
 		`--format {{.Label "stend.io/managed"}}` + "\t" +
-		`{{.Label "com.docker.compose.project.working_dir"}}`; lines[1] != want {
-		t.Errorf("command %q, want %q", lines[1], want)
+		`{{.Label "com.docker.compose.project.working_dir"}}`; lines[2] != want {
+		t.Errorf("command %q, want %q", lines[2], want)
 	}
 	for _, line := range lines {
 		if strings.Contains(line, "e2e-orders") {
@@ -112,8 +116,8 @@ func TestPruner_Stands_None(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Errorf("stands %+v, %v; want none", got, err)
 	}
-	if len(s.calls) != 1 {
-		t.Errorf("commands %q, want the one by label", s.lines())
+	if len(s.calls) != 2 {
+		t.Errorf("commands %q, want the daemon and the one by label", s.lines())
 	}
 }
 
@@ -123,14 +127,17 @@ func TestPruner_Stands_Fails(t *testing.T) {
 		return reply{code: 1, stderr: "Cannot connect to the Docker daemon"}
 	}}
 	_, err := (&Pruner{Runner: s.run}).Stands(ctx)
-	want := "docker ps: Cannot connect to the Docker daemon"
+	want := "docker context inspect: Cannot connect to the Docker daemon"
 	if err == nil || err.Error() != want {
 		t.Errorf("err = %v, want %q", err, want)
 	}
 
 	// the containers of a stand cannot be listed
 	s.answer = func(line string) reply {
-		if strings.Contains(line, "project=a") {
+		switch {
+		case strings.HasPrefix(line, "context "):
+			return reply{stdout: "unix:///var/run/docker.sock\n"}
+		case strings.Contains(line, "project=a"):
 			return reply{code: 1, stderr: "boom"}
 		}
 		return reply{stdout: "a\n"}
@@ -279,5 +286,37 @@ func TestGone(t *testing.T) {
 		if got := gone(tt.dir); got != tt.want {
 			t.Errorf("gone(%q) = %v, want %v", tt.dir, got, tt.want)
 		}
+	}
+}
+
+// TestPruner_Stands_RemoteDaemon: the directories of the stands of another
+// machine are not here, and none of them is taken for gone.
+func TestPruner_Stands_RemoteDaemon(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	for host, refused := range map[string]bool{
+		"unix:///var/run/docker.sock":    false,
+		"npipe:////./pipe/docker_engine": false,
+		"tcp://build.example.com:2376":   true,
+		"ssh://ci@build.example.com":     true,
+		"tcp://127.0.0.1:2375":           true, // may be a tunnel
+		"":                               true,
+	} {
+		t.Run(host, func(t *testing.T) {
+			ps := pruneHost(reply{}, hostContainer{"orders-api", "true", gone})
+			s := &script{answer: func(line string) reply {
+				if strings.HasPrefix(line, "context ") {
+					return reply{stdout: host + "\n"}
+				}
+				return ps(line)
+			}}
+			got, err := (&Pruner{Runner: s.run}).Stands(t.Context())
+			if refused != (err != nil) || refused != (len(got) == 0) {
+				t.Errorf("stands %+v, %v; want refused %v", got, err, refused)
+			}
+			if refused && (len(s.calls) != 1 || !strings.Contains(err.Error(), host)) {
+				t.Errorf("commands %q, error %v; want only the look at the "+
+					"daemon, and its address", s.lines(), err)
+			}
+		})
 	}
 }
