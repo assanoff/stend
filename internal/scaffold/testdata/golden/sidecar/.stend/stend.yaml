@@ -16,6 +16,7 @@ stend:
   port: 9000
 vars:  # variables of the hurl files, inside the stand
   host: orders-api:8080
+  stend_host: localhost:9000  # stend itself: mocks, SQL, history
 # reset:  # what remigrate of suite.conf runs
 #   remigrate:
 #     - { service: orders-api, run: <a command that recreates the database> }

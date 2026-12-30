@@ -73,14 +73,12 @@ jsonpath "$[0].total" == 1350
 ````
 
 To run it, save it beside the smoke suite of `stend init` as `02.orders/01.create.hurl`, with a
-`02.orders/suite.conf` that says `before = truncate:orders`. Then add two keys, which `stend init`
-does not write, to `stend` and `vars` of `.stend/stend.yaml`, and run `stend test`:
+`02.orders/suite.conf` that says `before = truncate:orders`. Then add a key, which `stend init`
+does not write, to `.stend/stend.yaml`, and run `stend test`:
 
 ```yaml
 stend:
-  aliases: [prices]            # the mock server answers as http://prices:8080
-vars:
-  stend_host: localhost:8081   # stend itself; hurl runs inside the stand
+  aliases: [prices]   # the mock server answers as http://prices:8080
 ```
 
 ## Where to go next

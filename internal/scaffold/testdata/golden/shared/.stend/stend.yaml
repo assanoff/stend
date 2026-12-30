@@ -14,6 +14,7 @@ app:
   # health: /health  # answers 2xx once the application is ready
 vars:  # variables of the hurl files, inside the stand
   host: orders:8080
+  stend_host: localhost:8081  # stend itself: mocks, SQL, history
 # reset:  # what remigrate of suite.conf runs
 #   remigrate:
 #     - { service: orders, run: <a command that recreates the database> }

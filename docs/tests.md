@@ -134,8 +134,9 @@ vars: { host: "app:8080", stend_host: "localhost:8081" }   # .stend/stend.yaml
 ```
 
 hurl runs inside the stand, so these are addresses inside it: the service and port of the compose
-files, and `localhost:<stend.port>` for stend itself. `stend_host` is a convention: stend does not
-set it, and until you do a test that uses it fails with "you must set the variable stend_host".
+files, and `localhost:<stend.port>` for stend itself. `stend init` writes both. `stend_host` is a
+convention: without it in `vars` a test that uses it fails with "you must set the variable
+stend_host".
 
 Each file runs as
 

@@ -24,6 +24,7 @@ stend:
   # consumers: [{ name: orders, exchange: orders, queue: stend.orders }]
 vars:  # variables of the hurl files, inside the stand
   host: app:8080
+  stend_host: localhost:8081  # stend itself: mocks, SQL, history
 # reset:  # what remigrate of suite.conf runs
 #   remigrate:
 #     - { service: app, run: <a command that recreates the database> }

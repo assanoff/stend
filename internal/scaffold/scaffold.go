@@ -4,6 +4,7 @@
 package scaffold
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -289,6 +290,9 @@ func (p *project) manifest() string {
 	p.stendSection(t)
 	t.line(0, "vars:  # variables of the hurl files, inside the stand")
 	t.line(1, "host: "+quote(p.app+":"+strconv.Itoa(p.port)))
+	stendPort := cmp.Or(p.stendPort, manifest.DefaultStendPort)
+	t.line(1, "stend_host: "+quote("localhost:"+strconv.Itoa(stendPort))+
+		"  # stend itself: mocks, SQL, history")
 	t.line(0, "# reset:  # what remigrate of suite.conf runs")
 	t.line(0, "#   remigrate:")
 	t.line(0, "#     - { service: "+p.app+", run: <a command that recreates "+

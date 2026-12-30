@@ -18,6 +18,7 @@ stend:
     DB_NAME: postgres
 vars:  # variables of the hurl files, inside the stand
   host: api:8080
+  stend_host: localhost:8081  # stend itself: mocks, SQL, history
 # reset:  # what remigrate of suite.conf runs
 #   remigrate:
 #     - { service: api, run: <a command that recreates the database> }
