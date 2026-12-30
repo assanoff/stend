@@ -3,9 +3,9 @@
 **One binary for end-to-end tests of an API service.** All it needs is Docker.
 
 stend starts a stand by docker compose (the service, its database and broker, and stend itself
-beside them), runs [Hurl](https://hurl.dev) files in it and shows the run in its UI. The command, the
-mock server, the UI and the reports are the same binary, with nothing else to set up. Inside the
-stand the tests control what surrounds the service:
+beside them), runs [Hurl](https://hurl.dev) files in it and shows the run in its UI. The command,
+the mock server, the UI and the reports are the same binary, with nothing else to set up. Inside
+the stand the tests control what surrounds the service:
 
 - a **mock server** for its outbound HTTP and gRPC calls, with the history of requests;
 - **SQL over HTTP** against its PostgreSQL, to seed, reset and check state;
