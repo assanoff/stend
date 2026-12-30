@@ -59,7 +59,7 @@ func (p *Plugin) APIDoc() apidocs.Group {
 				Method:      "PUT",
 				Path:        "/api/mockserver/api/mocks/{id}",
 				Anchor:      "mock-update",
-				Desc:        "Replace a mock by id. It keeps its context: the times it answers.",
+				Desc:        "Replace a mock by id. It keeps its context, the times it answers, when the body has none.",
 				ParamsLabel: "Body — Mock",
 				ParamsHead:  "Field",
 				Params: []apidocs.Param{

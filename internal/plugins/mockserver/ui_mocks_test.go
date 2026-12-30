@@ -237,13 +237,49 @@ func TestEditorSetsTimes(t *testing.T) {
 	if got := readText(t, path); !strings.Contains(got, "times: 5") {
 		t.Errorf("the file has the old times:\n%s", got)
 	}
-	// A form without the field, and the API, leave the times alone.
+	// A form without the field leaves the times alone.
 	save(editor, editorJSON(t, map[string]string{"request.path.value": "/a"}), 5)
-	save("/api/mockserver/api/mocks/", `{"request":{"path":"/a"},"response":{"status":200},
-		"context":{"times":9}}`, 5)
 	save(editor, form("0"), 0)
 	if got := readText(t, path); strings.Contains(got, "times") {
 		t.Errorf("the file has times, want none:\n%s", got)
+	}
+}
+
+// TestUpdateSetsTimes: PUT takes the context of the body, and without one the
+// mock keeps its own; the hits stay. Under /api/mockserver the file gets it too.
+func TestUpdateSetsTimes(t *testing.T) {
+	path := writeTemp(t, "- request: { path: /a }\n  response: { status: 200 }\n"+
+		"  context: { times: 2 }\n")
+	p, h := newTestPlugin(t, path)
+	if w := do(h, "POST", "/api/mockserver/mocks/reload", "", ""); w.Code != 200 {
+		t.Fatalf("reload: %d %s", w.Code, w.Body)
+	}
+	p.store.Claim(&mock.Incoming{Method: "GET", Path: "/a"})
+	const mocks, api = "/api/mockserver/mocks/", "/api/mockserver/api/mocks/"
+	for _, tc := range []struct {
+		base, context string
+		times         int
+		file          string // what it has of the times
+	}{
+		{api, `,"context":{"times":9}`, 9, "times: 2"},
+		{api, ``, 9, "times: 2"},
+		{mocks, `,"context":{"times":7}`, 7, "times: 7"},
+		{mocks, ``, 7, "times: 7"},
+		{mocks, `,"context":{}`, 0, ""},
+	} {
+		body := `{"request":{"path":"/a"},"response":{"status":200}` + tc.context + `}`
+		w := do(h, "PUT", tc.base+onlyStub(t, p).Meta.ID, "application/json", body)
+		if w.Code != 200 {
+			t.Fatalf("%s%s: %d %s", tc.base, body, w.Code, w.Body)
+		}
+		if st := onlyStub(t, p); st.Quota.Times != tc.times || st.Meta.Hits != 1 {
+			t.Errorf("%s%s: %d of %d hits, want 1 of %d", tc.base, body,
+				st.Meta.Hits, st.Quota.Times, tc.times)
+		}
+		got := readText(t, path)
+		if !strings.Contains(got, tc.file) || strings.Contains(got, "times") != (tc.file != "") {
+			t.Errorf("%s%s: the file has, want %q:\n%s", tc.base, body, tc.file, got)
+		}
 	}
 }
 
