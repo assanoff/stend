@@ -16,7 +16,7 @@ import (
 	"strings"
 	"sync"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/mock/codec"
@@ -41,8 +41,9 @@ func CheckID(id string) error {
 }
 
 // Load reads the sessions saved in dir. An empty dir means no archive.
-// Any missing or broken file fails the whole load. A session whose id CheckID
-// refuses is left out: Load returns the others together with the error.
+// Without its index nothing is loaded. A session whose id CheckID refuses, or
+// whose mocks cannot be read, is left out, and one whose history cannot be read
+// has none: Load returns the sessions together with the error.
 func Load(dir string) ([]*mock.Session, error) {
 	if dir == "" {
 		return nil, nil
@@ -56,28 +57,33 @@ func Load(dir string) ([]*mock.Session, error) {
 	if err := readYAML(root, indexFile, &sessions); err != nil {
 		return nil, fmt.Errorf("read the session index: %w", err)
 	}
-	var refused []error
+	var errs []error
 	sessions = slices.DeleteFunc(sessions, func(s *mock.Session) bool {
 		if s == nil { // names no session and no directory
 			return true
 		}
 		err := CheckID(s.ID)
 		if err != nil {
-			refused = append(refused, fmt.Errorf("leave out a session: %w", err))
+			errs = append(errs, fmt.Errorf("leave out a session: %w", err))
 		}
 		return err != nil
 	})
-	for _, sess := range sessions {
-		if err := readYAML(root, filepath.Join(sess.ID, historyFile), &sess.History); err != nil {
-			return nil, fmt.Errorf("read the history of session %q: %w", sess.ID, err)
-		}
-		if err := readYAML(root, filepath.Join(sess.ID, stubsFile), &sess.Mocks); err != nil {
-			return nil, fmt.Errorf("read the mocks of session %q: %w", sess.ID, err)
+	sessions = slices.DeleteFunc(sessions, func(s *mock.Session) bool {
+		err := readYAML(root, filepath.Join(s.ID, stubsFile), &s.Mocks)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("leave out session %q: read its mocks: %w", s.ID, err))
+			return true
 		}
 		// The file lists stubs oldest first; the session matches newest first.
-		slices.Reverse(sess.Mocks)
-	}
-	return sessions, errors.Join(refused...)
+		slices.Reverse(s.Mocks)
+		err = readYAML(root, filepath.Join(s.ID, historyFile), &s.History)
+		if err != nil {
+			s.History = nil // not the part that was read
+			errs = append(errs, fmt.Errorf("leave out the history of session %q: %w", s.ID, err))
+		}
+		return false
+	})
+	return sessions, errors.Join(errs...)
 }
 
 func readYAML(root *os.Root, name string, v any) error {

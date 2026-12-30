@@ -6,7 +6,7 @@
 // (internal/hurl).
 package scenario
 
-import "go.yaml.in/yaml/v3"
+import "go.yaml.in/yaml/v4"
 
 // Scenario is a bundle: name, description, variables (config) and ordered steps.
 type Scenario struct {

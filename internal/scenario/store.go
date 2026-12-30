@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Marshal serializes the scenario to YAML (Step's omitempty fields keep it

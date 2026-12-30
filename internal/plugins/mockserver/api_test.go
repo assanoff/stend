@@ -218,7 +218,7 @@ func TestImportTellsReason(t *testing.T) {
 		return url.Values{"payload": {text}}.Encode()
 	}
 	for name, tt := range map[string]struct{ contentType, body, want string }{
-		"yaml": {form, paste("- id: a\n  mocks: {\n"), "line 2"},
+		"yaml": {form, paste("- id: a\n  mocks: {\n"), "line 3"},
 		"json": {form, paste(`[{"id": {}}]`), "/0/id"},
 		"cut upload": {"multipart/form-data; boundary=b",
 			"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.yaml\"\r\n\r\n- id",

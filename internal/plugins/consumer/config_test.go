@@ -93,9 +93,9 @@ func TestLoadConfig_Errors(t *testing.T) {
 		{"no consumers", "consumers: []", "no consumers in "},
 		{"two of a name", "consumers: [{name: a}, {name: a}]",
 			"duplicate consumer name in "},
-		{"not yaml", "consumers:\n  - name: a\n\tqueue: b\n", "yaml: line 2: "},
-		{"a wrong type", "consumers:\n  - name: [a]\n", "yaml: unmarshal errors:\n" +
-			"  line 2: cannot unmarshal !!seq into string"},
+		{"not yaml", "consumers:\n  - name: a\n\tqueue: b\n", "yaml: line 3: "},
+		{"a wrong type", "consumers:\n  - name: [a]\n", "yaml: construct errors: " +
+			"line 2: cannot construct !!seq into string"},
 		{"a key twice", "consumers:\n  - name: a\n    name: b\n",
 			`line 3: mapping key "name" already defined at line 2`},
 	}

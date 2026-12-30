@@ -169,7 +169,7 @@ func TestReadStubsBadList(t *testing.T) {
 	for name, tc := range map[string]struct{ ct, body, want string }{
 		"yaml status":     {yml, badStatus, "line 3"},
 		"no content type": {"", badStatus, "line 3"},
-		"yaml syntax":     {yml, "- request: {path: /a\n", "line 1"},
+		"yaml syntax":     {yml, "- request: {path: /a\n", "line 2"},
 		"yaml regexp":     {yml, badRegexp, "missing closing ]"},
 		"yaml comment":    {yml, "# no mocks yet\n", "empty payload"},
 		"yaml empty list": {yml, "[]", "empty mock payload"},

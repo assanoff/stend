@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/mock/codec"

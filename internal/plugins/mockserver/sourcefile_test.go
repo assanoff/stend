@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/assanoff/stend/internal/mock"
 	"github.com/assanoff/stend/internal/projectfile"
@@ -434,7 +434,7 @@ func TestWriteBackLeavesFileNotLoaded(t *testing.T) {
 	const good = "# kept\n- request: { path: /a }\n  response: { status: 200 }\n"
 	for name, tc := range map[string]struct{ file, why string }{
 		"typo in a matcher": {good + "- request:\n    path: { matcher: ShouldMach, value: /b }\n" +
-			"  response: { status: 200 }\n", `line 4: invalid matcher "ShouldMach"`},
+			"  response: { status: 200 }\n", `line 5: invalid matcher "ShouldMach"`},
 		"broken YAML": {good + "- [\n", "yaml: line"},
 		"unknown engine": {good + "- request: { path: /b }\n" +
 			"  dynamic_response: { engine: luaa, script: \"\" }\n", "line 4: The dynamic response engine"},

@@ -343,3 +343,42 @@ func TestResetKeepsForeignFiles(t *testing.T) {
 		t.Errorf("the history of the dropped session: %v, want it removed", err)
 	}
 }
+
+// TestLoadBrokenSession: a session that cannot be read does not take the
+// others with it, and a history that cannot be read does not take the mocks.
+func TestLoadBrokenSession(t *testing.T) {
+	const (
+		mocks  = "- request: {method: GET, path: /x}\n  response: {status: 200}\n"
+		broken = "- request:\n    body: |\n      \tname\n- {\n"
+	)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		indexFile:              "- id: good\n- id: no-history\n- id: no-mocks\n- id: last\n",
+		"good/mocks.yml":       mocks,
+		"good/history.yml":     "[]\n",
+		"no-history/mocks.yml": mocks, "no-history/history.yml": broken,
+		"no-mocks/mocks.yml": broken, "no-mocks/history.yml": "[]\n",
+		"last/mocks.yml":   mocks,
+		"last/history.yml": "[]\n",
+	})
+
+	sessions, err := Load(dir)
+
+	var ids []string
+	for _, s := range sessions {
+		ids = append(ids, s.ID)
+		if len(s.Mocks) != 1 || len(s.History) != 0 {
+			t.Errorf("session %q has %d mocks and %d records, want 1 and 0",
+				s.ID, len(s.Mocks), len(s.History))
+		}
+	}
+	if want := []string{"good", "no-history", "last"}; !slices.Equal(ids, want) {
+		t.Errorf("sessions = %q, want %q", ids, want)
+	}
+	for _, want := range []string{`the history of session "no-history"`,
+		`leave out session "no-mocks"`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want %s in it", err, want)
+		}
+	}
+}

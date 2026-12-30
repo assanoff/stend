@@ -3,8 +3,11 @@ package codec
 import (
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v4"
 )
 
 func TestMarshalKeepsWireConventions(t *testing.T) {
@@ -114,5 +117,29 @@ func TestYAMLTwoSpace(t *testing.T) {
 	}
 	if string(out) != "- a:\n    - b\n" {
 		t.Fatalf("got %q", out)
+	}
+}
+
+// TestYAMLRoundTrip: what the engine writes it also reads: a text that starts
+// with a tab, a space or a line feed, and the key "<<", which is not a merge.
+func TestYAMLRoundTrip(t *testing.T) {
+	want := []any{
+		"\tname\tprice\ntea\t450\n", "\n- item", " a\nb", "\n  query Q\n",
+		"\u2028a\nb", "a\r\nb", "\xff\xfe",
+		map[string]any{"<<": 1},
+		map[string]any{"text": "\tHello,\nworld", "\ta\nb": "key"},
+	}
+	for _, encode := range []func(any) ([]byte, error){YAML, YAMLTwoSpace} {
+		for _, v := range want {
+			data, err := encode([]any{v})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			err = yaml.Unmarshal(data, &got)
+			if err != nil || !reflect.DeepEqual(got, []any{v}) {
+				t.Errorf("%q is read back as %q, %v, from %q", v, got, err, data)
+			}
+		}
 	}
 }

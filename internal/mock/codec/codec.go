@@ -16,7 +16,7 @@ import (
 	"io"
 	"strconv"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // writing holds the options for every JSON document the engine produces.

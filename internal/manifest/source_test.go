@@ -101,7 +101,7 @@ func TestLoadConfig_Errors(t *testing.T) {
 		name, content, want string
 	}{
 		{"unknown key", "source_dir: ~/src\n", "field source_dir not found"},
-		{"wrong kind", "sources: [a, b]\n", "cannot unmarshal"},
+		{"wrong kind", "sources: [a, b]\n", "cannot construct"},
 		{"bad yaml", "sources: {\n", "config.yaml"},
 	}
 	for _, tt := range tests {
